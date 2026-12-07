@@ -3252,6 +3252,18 @@ class Engine:
             routing_method = "ai_context"
         return selector, routing_method
 
+    @staticmethod
+    def _outbound_routing_snapshot_missing(meta: Optional[Dict[str, Any]]) -> bool:
+        """Return True when attempt metadata lacks a valid persisted routing snapshot."""
+        if not isinstance(meta, dict):
+            return False
+        if meta.get("routing_snapshot_missing") is True:
+            return True
+        if "routing_method" in meta:
+            method = str(meta.get("routing_method") or "").strip().lower()
+            return method not in {"ai_agent", "ai_context"}
+        return False
+
     def _warn_outbound_daily_window_rejected(
         self,
         *,
@@ -4540,6 +4552,21 @@ class Engine:
                 "outbound custom_vars metadata is invalid after answer",
             )
             return
+        if self._outbound_routing_snapshot_missing(meta):
+            logger.warning(
+                "Outbound attempt routing snapshot missing after answer; failing closed",
+                channel_id=channel_id,
+                attempt_id=attempt_id,
+                campaign_id=str(meta.get("campaign_id") or ""),
+                lead_id=str(meta.get("lead_id") or ""),
+            )
+            await self._reject_outbound_answered_attempt(
+                channel_id,
+                attempt_id,
+                meta,
+                "outbound attempt routing snapshot unavailable after answer",
+            )
+            return
 
         # Track for early-failure correlation (answer could race with mapping).
         previous_channel_id = str(meta.get("channel_id") or "")
@@ -4974,6 +5001,22 @@ class Engine:
                 attempt_id,
                 meta,
                 "outbound custom_vars metadata is invalid after AMD",
+                gate_result=gate_result,
+            )
+            return
+        if self._outbound_routing_snapshot_missing(meta):
+            logger.warning(
+                "Outbound attempt routing snapshot missing after AMD; failing closed",
+                channel_id=channel_id,
+                attempt_id=attempt_id,
+                campaign_id=str(meta.get("campaign_id") or ""),
+                lead_id=str(meta.get("lead_id") or ""),
+            )
+            await self._reject_outbound_answered_attempt(
+                channel_id,
+                attempt_id,
+                meta,
+                "outbound attempt routing snapshot unavailable after AMD",
                 gate_result=gate_result,
             )
             return
@@ -8211,11 +8254,12 @@ class Engine:
 
             # If outbound, pull outbound metadata from channel vars (set during origination).
             if is_outbound:
+                outbound_routing_error: Optional[str] = None
+                outbound_attempt_id: Optional[str] = None
+                outbound_meta: Optional[Dict[str, Any]] = None
                 try:
                     # If we can resolve outbound attempt meta, set context_name immediately so
                     # downstream prompt/greeting resolution does not depend on channel vars.
-                    outbound_attempt_id = None
-                    outbound_meta: Optional[Dict[str, Any]] = None
                     try:
                         resp = await self.ari_client.send_command(
                             "GET",
@@ -8239,7 +8283,11 @@ class Engine:
                             )
                             if callable(get_runtime_ctx):
                                 outbound_meta = await get_runtime_ctx(outbound_attempt_id)
-                        if outbound_meta and outbound_meta.get("context"):
+                        if self._outbound_routing_snapshot_missing(outbound_meta):
+                            outbound_routing_error = (
+                                "outbound attempt routing snapshot unavailable on caller attach"
+                            )
+                        elif outbound_meta and outbound_meta.get("context"):
                             session.context_name = str(outbound_meta.get("context") or "").strip() or session.context_name
                             session.routing_method = str(
                                 outbound_meta.get("routing_method") or "ai_context"
@@ -8260,74 +8308,106 @@ class Engine:
                     except Exception:
                         logger.debug("Failed to pre-seed outbound context from attempt meta", call_id=caller_channel_id, exc_info=True)
 
-                    outbound_channel_vars: Dict[str, str] = {}
-                    for var_name in [
-                        "AAVA_OUTBOUND_PHONE",
-                        "AAVA_CAMPAIGN_ID",
-                        "AAVA_LEAD_ID",
-                        "AAVA_ATTEMPT_ID",
-                    ]:
-                        resp = await self.ari_client.send_command(
-                            "GET",
-                            f"channels/{caller_channel_id}/variable",
-                            params={"variable": var_name},
-                            tolerate_statuses=[404],
-                        )
-                        if isinstance(resp, dict):
-                            value = (resp.get("value") or "").strip()
-                            if value:
-                                outbound_channel_vars[var_name] = value
-
-                    if outbound_attempt_id and not outbound_channel_vars.get("AAVA_ATTEMPT_ID"):
-                        outbound_channel_vars["AAVA_ATTEMPT_ID"] = outbound_attempt_id
-                    if outbound_meta is None and outbound_channel_vars.get("AAVA_ATTEMPT_ID"):
-                        attempt_key = outbound_channel_vars["AAVA_ATTEMPT_ID"]
-                        outbound_meta = self._outbound_attempt_meta_by_attempt_id.get(attempt_key)
-                        if outbound_meta is None:
-                            get_runtime_ctx = getattr(
-                                getattr(self, "outbound_store", None),
-                                "get_active_attempt_runtime_context",
-                                None,
+                    if not outbound_routing_error:
+                        outbound_channel_vars: Dict[str, str] = {}
+                        for var_name in [
+                            "AAVA_OUTBOUND_PHONE",
+                            "AAVA_CAMPAIGN_ID",
+                            "AAVA_LEAD_ID",
+                            "AAVA_ATTEMPT_ID",
+                        ]:
+                            resp = await self.ari_client.send_command(
+                                "GET",
+                                f"channels/{caller_channel_id}/variable",
+                                params={"variable": var_name},
+                                tolerate_statuses=[404],
                             )
-                            if callable(get_runtime_ctx):
-                                try:
-                                    outbound_meta = await get_runtime_ctx(attempt_key)
-                                except Exception:
-                                    outbound_meta = None
-                    if isinstance(outbound_meta, dict):
-                        for var_name, meta_key in (
-                            ("AAVA_CAMPAIGN_ID", "campaign_id"),
-                            ("AAVA_LEAD_ID", "lead_id"),
-                            ("AAVA_OUTBOUND_PHONE", "phone_number"),
-                            ("AAVA_ATTEMPT_ID", "attempt_id"),
-                        ):
-                            if not outbound_channel_vars.get(var_name):
-                                fallback_val = str(outbound_meta.get(meta_key) or "").strip()
-                                if fallback_val:
-                                    outbound_channel_vars[var_name] = fallback_val
+                            if isinstance(resp, dict):
+                                value = (resp.get("value") or "").strip()
+                                if value:
+                                    outbound_channel_vars[var_name] = value
 
-                    self._apply_outbound_session_metadata(session, outbound_channel_vars)
-                    resp = await self.ari_client.send_command(
-                        "GET",
-                        f"channels/{caller_channel_id}/variable",
-                        params={"variable": "AAVA_CUSTOM_VARS_JSON"},
-                        tolerate_statuses=[404],
-                    )
-                    if isinstance(resp, dict):
-                        raw = (resp.get("value") or "").strip()
-                        if raw:
-                            try:
-                                data = json.loads(raw)
-                                if isinstance(data, dict):
-                                    session.outbound_custom_vars = data
-                            except Exception:
-                                pass
-                    # Improve call history readability: store outbound phone as caller_name too.
-                    if session.caller_number and (session.caller_name or "").strip() in ("", self._outbound_extension_identity):
-                        session.caller_name = f"Outbound {session.caller_number}"
-                    await self._save_session(session, require_current=True)
+                        if outbound_attempt_id and not outbound_channel_vars.get("AAVA_ATTEMPT_ID"):
+                            outbound_channel_vars["AAVA_ATTEMPT_ID"] = outbound_attempt_id
+                        if outbound_meta is None and outbound_channel_vars.get("AAVA_ATTEMPT_ID"):
+                            attempt_key = outbound_channel_vars["AAVA_ATTEMPT_ID"]
+                            outbound_attempt_id = attempt_key
+                            outbound_meta = self._outbound_attempt_meta_by_attempt_id.get(attempt_key)
+                            if outbound_meta is None:
+                                get_runtime_ctx = getattr(
+                                    getattr(self, "outbound_store", None),
+                                    "get_active_attempt_runtime_context",
+                                    None,
+                                )
+                                if callable(get_runtime_ctx):
+                                    try:
+                                        outbound_meta = await get_runtime_ctx(attempt_key)
+                                    except Exception:
+                                        outbound_meta = None
+                        if self._outbound_routing_snapshot_missing(outbound_meta):
+                            outbound_routing_error = (
+                                "outbound attempt routing snapshot unavailable on caller attach"
+                            )
+                        else:
+                            if isinstance(outbound_meta, dict):
+                                for var_name, meta_key in (
+                                    ("AAVA_CAMPAIGN_ID", "campaign_id"),
+                                    ("AAVA_LEAD_ID", "lead_id"),
+                                    ("AAVA_OUTBOUND_PHONE", "phone_number"),
+                                    ("AAVA_ATTEMPT_ID", "attempt_id"),
+                                ):
+                                    if not outbound_channel_vars.get(var_name):
+                                        fallback_val = str(outbound_meta.get(meta_key) or "").strip()
+                                        if fallback_val:
+                                            outbound_channel_vars[var_name] = fallback_val
+
+                            self._apply_outbound_session_metadata(session, outbound_channel_vars)
+                            resp = await self.ari_client.send_command(
+                                "GET",
+                                f"channels/{caller_channel_id}/variable",
+                                params={"variable": "AAVA_CUSTOM_VARS_JSON"},
+                                tolerate_statuses=[404],
+                            )
+                            if isinstance(resp, dict):
+                                raw = (resp.get("value") or "").strip()
+                                if raw:
+                                    try:
+                                        data = json.loads(raw)
+                                        if isinstance(data, dict):
+                                            session.outbound_custom_vars = data
+                                    except Exception:
+                                        pass
+                            # Improve call history readability: store outbound phone as caller_name too.
+                            if session.caller_number and (session.caller_name or "").strip() in ("", self._outbound_extension_identity):
+                                session.caller_name = f"Outbound {session.caller_number}"
+                            await self._save_session(session, require_current=True)
                 except Exception:
                     logger.debug("Failed to read outbound channel vars", call_id=caller_channel_id, exc_info=True)
+
+                if outbound_routing_error:
+                    failed_attempt_id = str(
+                        (outbound_meta or {}).get("attempt_id")
+                        or outbound_attempt_id
+                        or ""
+                    ).strip()
+                    logger.warning(
+                        "Outbound attempt routing snapshot missing on caller attach; failing closed",
+                        call_id=caller_channel_id,
+                        attempt_id=failed_attempt_id,
+                        campaign_id=str((outbound_meta or {}).get("campaign_id") or ""),
+                        lead_id=str((outbound_meta or {}).get("lead_id") or ""),
+                    )
+                    session.context_resolution_error = outbound_routing_error
+                    session.error_message = outbound_routing_error
+                    session.call_outcome = "failed"
+                    await self._save_session(session, require_current=True)
+                    await self._reject_outbound_answered_attempt(
+                        caller_channel_id,
+                        failed_attempt_id,
+                        outbound_meta,
+                        outbound_routing_error,
+                    )
+                    return
             
             # Record call start time for duration tracking
             _call_start_times[caller_channel_id] = time.time()

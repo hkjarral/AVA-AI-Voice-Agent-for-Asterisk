@@ -344,6 +344,45 @@ class OutboundStore:
                 cur.execute("ALTER TABLE outbound_attempts ADD COLUMN context TEXT")
             if "agent_routing_method" not in acols:
                 cur.execute("ALTER TABLE outbound_attempts ADD COLUMN agent_routing_method TEXT")
+                if (
+                    {"ended_at_utc", "lead_id", "campaign_id"}.issubset(acols)
+                    and {"context_override", "campaign_id"}.issubset(lcols)
+                ):
+                    # Backfill unfinished attempts from the routing in effect at
+                    # migration time so later campaign edits cannot rebind them.
+                    cur.execute(
+                        """
+                        UPDATE outbound_attempts
+                        SET agent_routing_method = (
+                            SELECT
+                                CASE
+                                    WHEN LOWER(TRIM(COALESCE(
+                                        CASE
+                                            WHEN TRIM(COALESCE(l.context_override, '')) != ''
+                                            THEN l.agent_routing_method
+                                            ELSE c.agent_routing_method
+                                        END,
+                                        ''
+                                    ))) IN ('ai_agent', 'ai_context')
+                                    THEN LOWER(TRIM(
+                                        CASE
+                                            WHEN TRIM(COALESCE(l.context_override, '')) != ''
+                                            THEN l.agent_routing_method
+                                            ELSE c.agent_routing_method
+                                        END
+                                    ))
+                                    ELSE 'ai_context'
+                                END
+                            FROM outbound_leads l
+                            JOIN outbound_campaigns c ON c.id = l.campaign_id
+                            WHERE l.id = outbound_attempts.lead_id
+                              AND c.id = outbound_attempts.campaign_id
+                            LIMIT 1
+                        )
+                        WHERE ended_at_utc IS NULL
+                          AND agent_routing_method IS NULL
+                        """
+                    )
             if "provider" not in acols:
                 cur.execute("ALTER TABLE outbound_attempts ADD COLUMN provider TEXT")
         except Exception:
@@ -1703,7 +1742,7 @@ class OutboundStore:
         if not self._enabled:
             raise RuntimeError("OutboundStore disabled")
 
-        normalized_routing_method = (
+        explicit_routing_method = (
             _normalize_agent_routing_method(routing_method)
             if _as_str(routing_method).strip()
             else None
@@ -1715,6 +1754,33 @@ class OutboundStore:
             with self._lock:
                 conn = self._get_connection()
                 try:
+                    snapshot_routing_method = explicit_routing_method
+                    if snapshot_routing_method is None:
+                        routing_row = conn.execute(
+                            """
+                            SELECT
+                                l.context_override AS lead_context_override,
+                                l.agent_routing_method AS lead_agent_routing_method,
+                                c.agent_routing_method AS campaign_agent_routing_method
+                            FROM outbound_leads l
+                            JOIN outbound_campaigns c ON c.id = l.campaign_id
+                            WHERE l.id = ? AND c.id = ?
+                            LIMIT 1
+                            """,
+                            (lead_id, campaign_id),
+                        ).fetchone()
+                        if routing_row is not None:
+                            lead_override = _as_str(
+                                routing_row["lead_context_override"]
+                            ).strip()
+                            raw_method = (
+                                routing_row["lead_agent_routing_method"]
+                                if lead_override
+                                else routing_row["campaign_agent_routing_method"]
+                            )
+                            snapshot_routing_method = _normalize_agent_routing_method(
+                                raw_method, "ai_context"
+                            )
                     conn.execute(
                         """
                         INSERT INTO outbound_attempts (
@@ -1728,7 +1794,7 @@ class OutboundStore:
                             lead_id,
                             now,
                             context,
-                            normalized_routing_method,
+                            snapshot_routing_method,
                             provider,
                         ),
                     )
@@ -1763,10 +1829,7 @@ class OutboundStore:
                             a.ari_channel_id AS channel_id,
                             l.phone_number,
                             l.name AS lead_name,
-                            l.custom_vars_json,
-                            l.context_override AS lead_context_override,
-                            l.agent_routing_method AS lead_agent_routing_method,
-                            c.agent_routing_method AS campaign_agent_routing_method
+                            l.custom_vars_json
                         FROM outbound_attempts a
                         JOIN outbound_leads l ON l.id = a.lead_id
                         JOIN outbound_campaigns c ON c.id = a.campaign_id
@@ -1792,27 +1855,17 @@ class OutboundStore:
                     else:
                         result["custom_vars_valid"] = True
                     result["custom_vars"] = custom_vars
-                    attempt_routing_method = _as_str(
-                        result.pop("attempt_agent_routing_method", None)
-                    ).strip()
-                    lead_context_override = _as_str(
-                        result.pop("lead_context_override", None)
-                    ).strip()
-                    lead_routing_method = result.pop("lead_agent_routing_method", None)
-                    campaign_routing_method = result.pop(
-                        "campaign_agent_routing_method", None
+                    attempt_routing_method = (
+                        _as_str(result.pop("attempt_agent_routing_method", None))
+                        .strip()
+                        .lower()
                     )
-                    if attempt_routing_method:
-                        raw_routing_method = attempt_routing_method
+                    if attempt_routing_method in {"ai_agent", "ai_context"}:
+                        result["routing_method"] = attempt_routing_method
+                        result["routing_snapshot_missing"] = False
                     else:
-                        raw_routing_method = (
-                            lead_routing_method
-                            if lead_context_override
-                            else campaign_routing_method
-                        )
-                    result["routing_method"] = _normalize_agent_routing_method(
-                        raw_routing_method, "ai_context"
-                    )
+                        result["routing_method"] = None
+                        result["routing_snapshot_missing"] = True
                     return result
                 finally:
                     conn.close()

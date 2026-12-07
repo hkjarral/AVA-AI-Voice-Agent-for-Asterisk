@@ -1033,3 +1033,153 @@ async def test_restart_during_amd_hop_fails_closed_on_missing_or_corrupt_metadat
         saved_attempt = (await store.list_attempts(campaign["id"]))["attempts"][0]
         assert saved_attempt["outcome"] == "error"
         assert "custom_vars" in (saved_attempt["error_message"] or "")
+
+
+async def _make_snapshot_missing_attempt_after_campaign_switch(tmp_path, name: str):
+    db_path = str(tmp_path / f"{name}.db")
+    store = OutboundStore(db_path=db_path)
+    campaign = await store.create_campaign(
+        {
+            "name": f"Legacy Switch {name}",
+            "timezone": "UTC",
+            "default_context": "sales",
+            "agent_routing_method": "ai_context",
+            "voicemail_drop_enabled": False,
+            "consent_enabled": False,
+        }
+    )
+    await store.import_leads_csv(campaign["id"], b"name,phone_number\nAlice,+15554445555\n")
+    lead = (await store.lease_pending_leads(campaign["id"], limit=1))[0]
+    attempt_id = await store.create_attempt(
+        campaign["id"],
+        lead["id"],
+        context="sales",
+        routing_method="ai_context",
+    )
+    assert await store.mark_lead_dialing(lead["id"], attempt_id=attempt_id)
+    # Simulate a legacy attempt row that still lacks a routing snapshot.
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "UPDATE outbound_attempts SET agent_routing_method=NULL WHERE id=?",
+            (attempt_id,),
+        )
+        conn.commit()
+    # Campaign switches from ai_context -> ai_agent before restart recovery.
+    await store.update_campaign(
+        campaign["id"],
+        {"default_context": "sales", "agent_routing_method": "ai_agent"},
+    )
+    return store, campaign["id"], lead["id"], attempt_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["answered", "amd_human"])
+async def test_restart_recovery_fails_closed_when_attempt_routing_snapshot_missing(
+    tmp_path, monkeypatch, stage
+):
+    monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
+    store, campaign_id, _lead_id, attempt_id = (
+        await _make_snapshot_missing_attempt_after_campaign_switch(tmp_path, stage)
+    )
+    engine = _make_engine(meta={}, store=store)
+    warnings: list[str] = []
+    with patch(
+        "src.engine.logger.warning",
+        side_effect=lambda *args, **kwargs: warnings.append(f"{args} {kwargs}"),
+    ):
+        if stage == "answered":
+            await engine._handle_outbound_answered(
+                "channel-snap-1", {"id": "channel-snap-1"}, ["outbound", attempt_id]
+            )
+        else:
+            await engine._handle_outbound_amd_result(
+                "channel-snap-1",
+                {"id": "channel-snap-1"},
+                ["outbound_amd", attempt_id, "HUMAN", "HUMAN-1000", "", "skipped"],
+            )
+
+    assert any("routing snapshot missing" in entry.lower() for entry in warnings)
+    engine.ari_client.continue_in_dialplan.assert_not_awaited()
+    engine._handle_caller_stasis_start_hybrid.assert_not_awaited()
+    assert "AI_AGENT" not in engine._test_channel_vars
+    assert "AI_CONTEXT" not in engine._test_channel_vars
+    engine.ari_client.hangup_channel.assert_awaited_once_with("channel-snap-1")
+
+    saved_attempt = (await store.list_attempts(campaign_id))["attempts"][0]
+    assert saved_attempt["outcome"] == "error"
+    assert "routing snapshot" in (saved_attempt["error_message"] or "")
+    if stage == "amd_human":
+        assert saved_attempt["amd_status"] == "HUMAN"
+    saved_lead = (await store.list_leads(campaign_id))["leads"][0]
+    assert saved_lead["state"] == "failed"
+    assert saved_lead["last_outcome"] == "error"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lookup_path", ["preseed_lookup", "fallback_lookup"])
+async def test_hybrid_attach_fails_closed_when_attempt_routing_snapshot_missing(
+    tmp_path, monkeypatch, lookup_path
+):
+    monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
+    store, campaign_id, _lead_id, attempt_id = (
+        await _make_snapshot_missing_attempt_after_campaign_switch(
+            tmp_path, f"hybrid_{lookup_path}"
+        )
+    )
+    engine = _make_engine(meta={}, store=store)
+    engine._test_channel_vars.update(
+        {"AAVA_OUTBOUND": "1", "AAVA_ATTEMPT_ID": attempt_id}
+    )
+
+    if lookup_path == "fallback_lookup":
+        original_send = engine.ari_client.send_command.side_effect
+        attempt_reads = [0]
+
+        async def flaky_first_attempt_read(method, resource, data=None, params=None, **kwargs):
+            if (
+                method == "GET"
+                and resource.endswith("/variable")
+                and (params or {}).get("variable") == "AAVA_ATTEMPT_ID"
+            ):
+                attempt_reads[0] += 1
+                if attempt_reads[0] == 1:
+                    raise RuntimeError("transient read failure on first pre-seed GET")
+            return await original_send(method, resource, data=data, params=params, **kwargs)
+
+        engine.ari_client.send_command = AsyncMock(side_effect=flaky_first_attempt_read)
+
+    engine._handle_caller_stasis_start_hybrid = Engine._handle_caller_stasis_start_hybrid.__get__(
+        engine, Engine
+    )
+    engine.ari_client.create_bridge = AsyncMock(return_value="bridge-1")
+    engine.ari_client.add_channel_to_bridge = AsyncMock(return_value=True)
+    engine._get_provider_kind = Mock(return_value="deepgram")
+    engine._resolve_session_tool_runtime = Mock()
+    engine._should_use_local_vad = Mock(return_value=False)
+    engine._save_session = AsyncMock()
+    engine._set_outbound_agent_channel_vars = AsyncMock()
+    engine._export_config_metrics = AsyncMock()
+    engine._resolve_audio_profile = AsyncMock()
+
+    warnings: list[str] = []
+    with patch(
+        "src.engine.logger.warning",
+        side_effect=lambda *args, **kwargs: warnings.append(f"{args} {kwargs}"),
+    ):
+        await engine._handle_caller_stasis_start_hybrid(
+            "channel-hybrid-snap",
+            {"id": "channel-hybrid-snap", "caller": {"name": "Outbound", "number": ""}},
+        )
+
+    assert any("routing snapshot missing" in entry.lower() for entry in warnings)
+    engine._set_outbound_agent_channel_vars.assert_not_awaited()
+    engine._export_config_metrics.assert_not_awaited()
+    engine._resolve_audio_profile.assert_not_awaited()
+    engine.ari_client.hangup_channel.assert_awaited_once_with("channel-hybrid-snap")
+
+    saved_attempt = (await store.list_attempts(campaign_id))["attempts"][0]
+    assert saved_attempt["outcome"] == "error"
+    assert "routing snapshot" in (saved_attempt["error_message"] or "")
+    saved_lead = (await store.list_leads(campaign_id))["leads"][0]
+    assert saved_lead["state"] == "failed"
+    assert saved_lead["last_outcome"] == "error"

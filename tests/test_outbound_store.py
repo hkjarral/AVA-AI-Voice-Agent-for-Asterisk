@@ -113,6 +113,7 @@ async def test_outbound_store_recovers_active_attempt_lead_context(tmp_path, mon
         "custom_vars_valid": True,
         "custom_vars": {"task": "confirm"},
         "routing_method": "ai_agent",
+        "routing_snapshot_missing": False,
     }
 
     with sqlite3.connect(db_path) as conn:
@@ -243,7 +244,13 @@ async def test_outbound_store_runtime_context_recovers_captured_attempt_routing_
         context="Sales East Team",
     )
 
+    # Simulate a legacy row whose attempt-level routing snapshot is still NULL.
     with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "UPDATE outbound_attempts SET agent_routing_method=NULL WHERE id=?",
+            (legacy_attempt,),
+        )
+        conn.commit()
         captured_stored = conn.execute(
             "SELECT agent_routing_method FROM outbound_attempts WHERE id=?",
             (captured_attempt,),
@@ -267,9 +274,11 @@ async def test_outbound_store_runtime_context_recovers_captured_attempt_routing_
     assert recovered_captured is not None
     assert recovered_captured["context"] == "Sales East Team"
     assert recovered_captured["routing_method"] == "ai_context"
+    assert recovered_captured["routing_snapshot_missing"] is False
     assert recovered_legacy is not None
     assert recovered_legacy["context"] == "Sales East Team"
-    assert recovered_legacy["routing_method"] == "ai_agent"
+    assert recovered_legacy["routing_method"] is None
+    assert recovered_legacy["routing_snapshot_missing"] is True
 
 
 @pytest.mark.asyncio
@@ -425,6 +434,151 @@ def test_outbound_schema_migration_marks_existing_selectors_as_ai_context(
     assert campaign_method == "ai_context"
     assert lead_method == "ai_context"
     assert attempt_method is None
+
+
+@pytest.mark.asyncio
+async def test_outbound_schema_migration_backfills_unfinished_attempt_routing_snapshots(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
+
+    from src.core.outbound_store import OutboundStore
+
+    db_path = str(tmp_path / "legacy_backfill.db")
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            """
+            CREATE TABLE outbound_campaigns (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'draft',
+                timezone TEXT NOT NULL DEFAULT 'UTC',
+                run_start_at_utc TEXT,
+                run_end_at_utc TEXT,
+                daily_window_start_local TEXT NOT NULL DEFAULT '09:00',
+                daily_window_end_local TEXT NOT NULL DEFAULT '17:00',
+                max_concurrent INTEGER NOT NULL DEFAULT 1,
+                min_interval_seconds_between_calls INTEGER NOT NULL DEFAULT 5,
+                default_context TEXT NOT NULL DEFAULT 'default',
+                agent_routing_method TEXT NOT NULL DEFAULT 'ai_agent',
+                voicemail_drop_enabled INTEGER NOT NULL DEFAULT 1,
+                voicemail_drop_mode TEXT NOT NULL DEFAULT 'upload',
+                voicemail_drop_text TEXT,
+                voicemail_drop_media_uri TEXT,
+                consent_enabled INTEGER NOT NULL DEFAULT 0,
+                consent_media_uri TEXT,
+                consent_timeout_seconds INTEGER NOT NULL DEFAULT 5,
+                amd_options_json TEXT NOT NULL DEFAULT '{}',
+                created_at_utc TEXT NOT NULL,
+                updated_at_utc TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE outbound_leads (
+                id TEXT PRIMARY KEY,
+                campaign_id TEXT NOT NULL,
+                name TEXT,
+                phone_number TEXT NOT NULL,
+                lead_timezone TEXT,
+                context_override TEXT,
+                agent_routing_method TEXT NOT NULL DEFAULT 'ai_agent',
+                caller_id_override TEXT,
+                custom_vars_json TEXT NOT NULL DEFAULT '{}',
+                state TEXT NOT NULL DEFAULT 'pending',
+                attempt_count INTEGER NOT NULL DEFAULT 0,
+                last_outcome TEXT,
+                last_attempt_at_utc TEXT,
+                leased_until_utc TEXT,
+                created_at_utc TEXT NOT NULL,
+                updated_at_utc TEXT NOT NULL
+            )
+            """
+        )
+        # Legacy outbound_attempts without agent_routing_method column.
+        conn.execute(
+            """
+            CREATE TABLE outbound_attempts (
+                id TEXT PRIMARY KEY,
+                campaign_id TEXT NOT NULL,
+                lead_id TEXT NOT NULL,
+                started_at_utc TEXT NOT NULL,
+                ended_at_utc TEXT,
+                duration_seconds INTEGER,
+                ari_channel_id TEXT,
+                outcome TEXT,
+                amd_status TEXT,
+                amd_cause TEXT,
+                consent_dtmf TEXT,
+                consent_result TEXT,
+                context TEXT,
+                provider TEXT,
+                call_history_call_id TEXT,
+                error_message TEXT
+            )
+            """
+        )
+        now = "2026-01-01T00:00:00+00:00"
+        conn.execute(
+            """
+            INSERT INTO outbound_campaigns (id, name, default_context, agent_routing_method, created_at_utc, updated_at_utc)
+            VALUES
+                ('camp-ctx', 'Legacy Context Campaign', 'Sales East Team', 'ai_context', ?, ?),
+                ('camp-agent', 'Canonical Agent Campaign', 'sales', 'ai_agent', ?, ?)
+            """,
+            (now, now, now, now),
+        )
+        conn.execute(
+            """
+            INSERT INTO outbound_leads (id, campaign_id, phone_number, context_override, agent_routing_method, created_at_utc, updated_at_utc)
+            VALUES
+                ('lead-ctx-inherit', 'camp-ctx', '+15550001001', NULL, 'ai_agent', ?, ?),
+                ('lead-agent-inherit', 'camp-agent', '+15550001002', '   ', 'ai_context', ?, ?),
+                ('lead-agent-override', 'camp-agent', '+15550001003', 'Sales East Team', 'ai_context', ?, ?)
+            """,
+            (now, now, now, now, now, now),
+        )
+        conn.execute(
+            """
+            INSERT INTO outbound_attempts (id, campaign_id, lead_id, started_at_utc, ended_at_utc, context)
+            VALUES
+                ('att-ctx-active', 'camp-ctx', 'lead-ctx-inherit', ?, NULL, 'Sales East Team'),
+                ('att-ctx-ended', 'camp-ctx', 'lead-ctx-inherit', ?, ?, 'Sales East Team'),
+                ('att-agent-inherit', 'camp-agent', 'lead-agent-inherit', ?, NULL, 'sales'),
+                ('att-agent-override', 'camp-agent', 'lead-agent-override', ?, NULL, 'Sales East Team')
+            """,
+            (now, now, now, now, now),
+        )
+        conn.commit()
+
+    store = OutboundStore(db_path=db_path)
+
+    with sqlite3.connect(db_path) as conn:
+        rows = dict(
+            conn.execute(
+                "SELECT id, agent_routing_method FROM outbound_attempts"
+            ).fetchall()
+        )
+    assert rows == {
+        "att-ctx-active": "ai_context",
+        "att-ctx-ended": None,
+        "att-agent-inherit": "ai_agent",
+        "att-agent-override": "ai_context",
+    }
+
+    # Switching camp-ctx from ai_context -> ai_agent must not rebind the
+    # migrated unfinished attempt, even across a subsequent store reopen.
+    await store.update_campaign(
+        "camp-ctx",
+        {"default_context": "sales", "agent_routing_method": "ai_agent"},
+    )
+    reopened = OutboundStore(db_path=db_path)
+    recovered = await reopened.get_active_attempt_runtime_context("att-ctx-active")
+    assert recovered is not None
+    assert recovered["context"] == "Sales East Team"
+    assert recovered["routing_method"] == "ai_context"
+    assert recovered["routing_snapshot_missing"] is False
 
 
 @pytest.mark.asyncio
