@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Assess upgrade preparation credentials from the running engine and dotenv facts, keep unused provider ambiguity local, and resolve supported provider families and default endpoints consistently in CLI and Admin reports.
+
 - Re-pin the CI recovery-identity baseline to the published 8.0.0 commit after the squash merge and report a readable error when the baseline is not an ancestor of the target; the release-alignment test now allows `[Unreleased]` entries between releases.
 
 ## [8.0.0] - 2026-12-06

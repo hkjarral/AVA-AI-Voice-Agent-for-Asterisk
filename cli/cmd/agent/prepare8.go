@@ -217,7 +217,7 @@ func preparationAdapter(raw []byte) (map[string]any, error) {
 		return nil, err
 	}
 	if request.Kind == "process_presence" {
-		if len(request.Names) > 256 {
+		if len(request.Names) > 256 || len(request.Environment) > len(request.Names) {
 			return nil, errors.New("too many names")
 		}
 		result := map[string]any{}
@@ -225,14 +225,19 @@ func preparationAdapter(raw []byte) (map[string]any, error) {
 			if !preparationName.MatchString(name) || result[name] != nil {
 				return nil, errors.New("invalid name")
 			}
-			value, found := os.LookupEnv(name)
+			value, found := request.Environment[name]
 			state := "unset"
 			fact := map[string]any{}
-			if found {
+			if found && value != nil {
 				state = "empty"
-				if value != "" {
+				if *value != "" {
 					state = "nonempty"
-					fact["nonblank"] = strings.TrimSpace(value) != ""
+					fact["nonblank"] = prepare8.ScalarNonblank(*value)
+					fact["yaml_value"] = prepare8.YAMLValueClass(*value)
+					fact["yaml_quoted_safe"] = prepare8.YAMLQuotedSafe(*value)
+					if fact["yaml_value"] == "null" {
+						fact["yaml_null"] = true
+					}
 				}
 			}
 			fact["state"] = state

@@ -5,6 +5,7 @@ whitelisted metadata leaves this adapter; prompts and credential values do not.
 """
 import json
 import re
+from urllib.parse import urlparse
 
 import yaml
 from yaml.nodes import MappingNode, ScalarNode, SequenceNode
@@ -72,7 +73,7 @@ def _credential(node):
     # syntax. Canonical presence/precedence rules consume these booleans later.
     match = re.fullmatch(r'\$\{([A-Za-z_][A-Za-z0-9_]{0,127})(?::([-=])([^}]*))?\}', raw)
     if match:
-        if node.value != raw:
+        if node.value != raw or node.style in ('|', '>'):
             return {'typing':'ambiguous'}
         default = match[3] or ''
         return {'environment':match[1], 'default_present':bool(default.strip()),
@@ -141,8 +142,27 @@ def _selected_fields(loader, declaration, fields, file_presence, file_reference=
                 state = 'unknown'
             selected[name] = {'file_state':state if state in ('present','missing','unknown') else 'unknown'}
         elif kind == 'endpoint':
-            selected[name] = ({'endpoint_configured':bool(field_node.value.strip())}
-                if isinstance(field_node,ScalarNode) and field_node.tag == 'tag:yaml.org,2002:str' and '$' not in field_node.value else {'typing':'ambiguous'})
+            token = {'typing':'ambiguous'}
+            if isinstance(field_node,ScalarNode) and field_node.tag == 'tag:yaml.org,2002:str':
+                raw = field_node.value
+                if '$' not in raw:
+                    try:
+                        host = (urlparse(raw).hostname or '').lower()
+                    except Exception:
+                        host = ''
+                    token = {'endpoint_configured':bool(raw.strip()), 'host_membership':{
+                        'openai':host == 'api.openai.com', 'groq':host == 'api.groq.com',
+                        'minimax':host in ('api.minimax.io','api.minimaxi.com'),
+                        'telnyx':host == 'api.telnyx.com'}}
+                else:
+                    reference = re.fullmatch(r'\$\{[A-Za-z_][A-Za-z0-9_]{0,127}:-([^}]*)\}',raw)
+                    if reference:
+                        default = reference[1]
+                        # A complete default endpoint needs only presence, never
+                        # its URL or variable name in the metadata protocol.
+                        if default and all(33 <= ord(char) <= 126 and char not in ('$', '{', '#', '\\', '"', "'") for char in default):
+                            token = {'endpoint_configured':True}
+            selected[name] = token
         elif kind == 'options':
             slots = {}
             option_fields = {key:value for key,value in _FIELDS['providers'].items()
@@ -236,6 +256,9 @@ def parse_metadata(text, *, file_presence=None, file_reference=None):
                         entry['fields'].update(_retired_demo_metadata(key.value,declaration,loader))
                 entries.append(entry)
             result[section] = sorted(entries,key=lambda entry:json.dumps(entry,sort_keys=True,separators=(',',':'),ensure_ascii=False))
+            if section == 'pipelines':
+                # Native loaded dictionaries preserve declaration/merge order.
+                result['pipeline_order'] = list(value[section])
         if len(json.dumps(result,allow_nan=False).encode()) > MAX_METADATA_BYTES:
             raise _TooLarge
         return result
