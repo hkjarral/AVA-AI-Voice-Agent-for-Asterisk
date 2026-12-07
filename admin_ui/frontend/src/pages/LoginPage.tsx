@@ -1,3 +1,4 @@
+import { TextInput } from '@/components/ui';
 import React, { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
@@ -8,11 +9,13 @@ const LoginPage: React.FC = () => {
     const [password, setPassword] = useState('');
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(false);
-    const { login } = useAuth();
+    const { login, recoveryPasswordChanged } = useAuth();
     const navigate = useNavigate();
     const location = useLocation();
 
-    const from = (location.state as any)?.from?.pathname || '/';
+    const previous = location.state?.from;
+    const from = previous?.pathname === '/call-recording' && /^#[A-Za-z0-9_-]{43}$/.test(previous.hash)
+        ? '/call-recording' + previous.hash : previous?.pathname || '/';
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -45,6 +48,11 @@ const LoginPage: React.FC = () => {
                     </p>
                 </div>
 
+                {recoveryPasswordChanged && (
+                    <p role="status" className="rounded-md border border-border p-3 text-sm">
+                        Password updated. Sign in with your new password.
+                    </p>
+                )}
                 {error && (
                     <div className="bg-destructive/10 border border-destructive/20 text-destructive p-3 rounded-md flex items-center gap-2 text-sm">
                         <AlertCircle className="w-4 h-4" />
@@ -54,36 +62,36 @@ const LoginPage: React.FC = () => {
 
                 <form className="mt-8 space-y-6" onSubmit={handleSubmit}>
                     <div className="space-y-4">
-                        <div>
+                        <div className="relative [&>.inline-block]:absolute [&>.inline-block]:right-3 [&>.inline-block]:top-3 [&>.inline-block]:z-10">
                             <label htmlFor="username" className="sr-only">Username</label>
                             <div className="relative">
                                 <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
                                     <User className="h-5 w-5 text-muted-foreground" />
                                 </div>
-                                <input
+                                <TextInput
                                     id="username"
                                     name="username"
                                     type="text"
                                     required
-                                    className="appearance-none relative block w-full px-3 py-2 pl-10 border border-input bg-background placeholder-muted-foreground text-foreground rounded-md focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary sm:text-sm"
+                                    className="appearance-none relative block pl-10 pr-10 placeholder-muted-foreground text-foreground focus:outline-none focus:border-primary sm:text-sm"
                                     placeholder="Username"
                                     value={username}
                                     onChange={(e) => setUsername(e.target.value)}
                                 />
                             </div>
                         </div>
-                        <div>
+                        <div className="relative [&>.inline-block]:absolute [&>.inline-block]:right-3 [&>.inline-block]:top-3 [&>.inline-block]:z-10">
                             <label htmlFor="password" className="sr-only">Password</label>
                             <div className="relative">
                                 <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
                                     <Lock className="h-5 w-5 text-muted-foreground" />
                                 </div>
-                                <input
+                                <TextInput
                                     id="password"
                                     name="password"
                                     type="password"
                                     required
-                                    className="appearance-none relative block w-full px-3 py-2 pl-10 border border-input bg-background placeholder-muted-foreground text-foreground rounded-md focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary sm:text-sm"
+                                    className="appearance-none relative block pl-10 pr-10 placeholder-muted-foreground text-foreground focus:outline-none focus:border-primary sm:text-sm"
                                     placeholder="Password"
                                     value={password}
                                     onChange={(e) => setPassword(e.target.value)}

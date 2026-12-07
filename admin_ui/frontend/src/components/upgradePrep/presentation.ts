@@ -50,6 +50,8 @@ export const reasonCopy: Record<string, string> = {
     target_unavailable: 'The upgrade release could not be resolved. It may not be available yet.',
 };
 export const actionCopy: Record<string, string> = {
+    account_migration_included:
+        'After the upgrade, sign in with your existing recovery admin account, change its password when prompted, then create and sign in with a named administrator account. No account changes are needed before the upgrade.',
     account_migration_not_included:
         '8.0 keeps your current admin account; create a named user for each person after the upgrade',
     run_checks: 'Check this server before continuing.',

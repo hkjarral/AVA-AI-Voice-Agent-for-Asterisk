@@ -156,7 +156,8 @@ def test_local_config_bind_mount_partial_write_restores_exact_bytes(
                 return PartialWriter(wrapped)
         return wrapped
 
-    monkeypatch.setattr(config_api, "open", flaky_open, raising=False)
+    from services import config_writers
+    monkeypatch.setattr(config_writers, "open", flaky_open, raising=False)
 
     with pytest.raises(OSError, match="simulated partial write"):
         config_api._write_local_config(desired)
@@ -213,7 +214,8 @@ def test_local_config_bind_mount_rollback_failure_is_explicit(
             return FailingWriter(wrapped)
         return wrapped
 
-    monkeypatch.setattr(config_api, "open", failing_open, raising=False)
+    from services import config_writers
+    monkeypatch.setattr(config_writers, "open", failing_open, raising=False)
 
     with pytest.raises(
         OSError,

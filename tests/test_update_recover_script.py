@@ -1188,7 +1188,9 @@ validate_args
 def test_recovery_help_requires_the_corrected_release_stage() -> None:
     usage = _script().split("usage() {", 1)[1].split("\nOptions:", 1)[0]
     assert "verified corrected 7.7.x or 8.x release or RC tag" in usage
-    assert "AAVA_RECOVERY_REF=v7.7.7" in usage
+    from src import __version__
+    assert f"AAVA_RECOVERY_REF=v{__version__}" in usage
+    assert "Choose 7.7.7 for the first hop" in usage
     assert "Do not use the v7.7.5 script or substitute main" in usage
     assert "AAVA_RECOVERY_REF=v7.7.5" not in usage
 

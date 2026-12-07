@@ -113,7 +113,10 @@ class _BlockingLLM(LLMComponent):
 
 
 class _ToolOnlyThenTextLLM(LLMComponent):
-    def __init__(self):
+    def __init__(self, name="transcript_tool", parameters=None, answer="Done"):
+        self.answer = answer
+        self.name = name
+        self.parameters = parameters or {}
         self.calls = 0
         self.completed = asyncio.Event()
 
@@ -125,13 +128,13 @@ class _ToolOnlyThenTextLLM(LLMComponent):
                 tool_calls=[
                     {
                         "id": "pipeline-tool-1",
-                        "name": "transcript_tool",
-                        "parameters": {},
+                        "name": self.name,
+                        "parameters": self.parameters,
                     }
                 ],
             )
         self.completed.set()
-        return LLMResponse(text="Done", tool_calls=[])
+        return LLMResponse(text=self.answer, tool_calls=[])
 
 
 class _AllowedThenDisallowedToolLLM(LLMComponent):
@@ -857,7 +860,14 @@ async def test_pipeline_runner_lifecycle(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_pipeline_tool_only_turn_keeps_persisted_history_transcript_only(monkeypatch):
+@pytest.mark.parametrize("tool_name", ["transcript_tool", "search_knowledge"])
+async def test_pipeline_tool_only_turn_keeps_persisted_history_transcript_only(monkeypatch, tmp_path, tool_name):
+    from unittest.mock import Mock
+    from src.engine import logger
+
+    log_info = Mock(wraps=logger.info)
+    monkeypatch.setattr(logger, "info", log_info)
+    private = "The private chartreuse pickup receipt is inside the desk."
     config_data = {
         "default_provider": "local",
         "providers": {"local": {"enabled": True}},
@@ -876,7 +886,8 @@ async def test_pipeline_tool_only_turn_keeps_persisted_history_transcript_only(m
     engine = Engine(AppConfig(**config_data))
     engine.pipeline_orchestrator._started = True
     stt = _ResultStreamingStubSTT()
-    llm = _ToolOnlyThenTextLLM()
+    answer = private if tool_name == "search_knowledge" else "Done"
+    llm = _ToolOnlyThenTextLLM(tool_name, {"query": "chartreuse pickup"} if tool_name == "search_knowledge" else {}, answer)
     resolution = _StubResolution(
         stt_adapter=stt,
         stt_options={"streaming": True, "chunk_ms": 80},
@@ -894,7 +905,7 @@ async def test_pipeline_tool_only_turn_keeps_persisted_history_transcript_only(m
         lambda *args, **kwargs: SimpleNamespace(
             prompt=None,
             greeting=None,
-            tools=["transcript_tool"],
+            tools=[tool_name],
             in_call_http_tools={},
             disable_global_in_call_tools=[],
         ),
@@ -907,9 +918,22 @@ async def test_pipeline_tool_only_turn_keeps_persisted_history_transcript_only(m
     session = CallSession(call_id=call_id, caller_channel_id=call_id)
     session.pipeline_name = "tool_only"
     session.context_name = "tool-context"
-    session.allowed_tools = ["transcript_tool"]
+    session.allowed_tools = [tool_name]
     registry = ToolRegistry.isolated()
-    registry.register_instance(_TranscriptTool())
+    if tool_name == "search_knowledge":
+        from src.knowledge.fts import FTSBackend
+        from src.knowledge.passages import split
+        from src.knowledge.vault import layout, read_note
+        from src.tools.business.search_knowledge import SearchKnowledgeTool
+
+        paths = layout(data_dir=tmp_path)
+        (paths.vault / "Desk").mkdir(parents=True)
+        (paths.vault / "Desk" / "Hours.md").write_text("# Hours\n" + private)
+        note = read_note("Desk/Hours.md", data_dir=tmp_path)
+        FTSBackend(paths.index).index_note(note, split(note))
+        registry.register_instance(SearchKnowledgeTool(["Desk"], data_dir=tmp_path))
+    else:
+        registry.register_instance(_TranscriptTool())
     session.tool_runtime_registry = registry
     await engine.session_store.upsert_call(session)
 
@@ -920,12 +944,18 @@ async def test_pipeline_tool_only_turn_keeps_persisted_history_transcript_only(m
 
     assert [entry["role"] for entry in session.conversation_history] == ["user", "assistant"]
     assert session.conversation_history[0]["content"] == "please run the tool"
-    assert session.conversation_history[1]["content"] == "Done"
+    assert session.conversation_history[1]["content"] == answer
     assert all(entry.get("content") != "(tool execution)" for entry in session.conversation_history)
     assert all("tool_calls" not in entry and "tool_call_id" not in entry for entry in session.conversation_history)
     assert session.tool_calls[0]["tool_call_id"] == "pipeline-tool-1"
 
     await engine._cleanup_call(call_id)
+    assert private not in str(log_info.call_args_list)
+    logged = next(c.kwargs for c in log_info.call_args_list if c.args == ("Tool execution result",))
+    assert logged["tool"] == tool_name and logged["status"] == "success"
+    assert logged["result_fields"] > 0
+    if tool_name == "search_knowledge":
+        assert logged["passages"] == 1
 
 
 @pytest.mark.asyncio

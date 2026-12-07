@@ -24,6 +24,7 @@ from urllib.parse import urlparse
 
 import aiohttp
 
+from ..core.assistant_model import AssistantTurn
 from ..config import AppConfig, MiniMaxLLMProviderConfig
 from ..logging_config import get_logger
 from ..tools.registry import tool_registry
@@ -300,6 +301,12 @@ class MiniMaxLLMAdapter(LLMComponent):
 
         payload = self._build_chat_payload(transcript, context, merged)
 
+        if isinstance(context, AssistantTurn):
+            reply = await context.send(self._session, merged["chat_base_url"].rstrip("/") + "/chat/completions",
+                                       payload, headers=_make_http_headers(str(api_key)))
+            reply.text = _strip_thinking(reply.text)
+            return reply
+
         # Build tool schemas if tools are requested.
         tools_list = merged.get("tools")
         tool_schemas = []
@@ -418,8 +425,9 @@ class MiniMaxLLMAdapter(LLMComponent):
                         call_id=call_id,
                         model=payload.get("model"),
                         tool_calls=len(parsed_tool_calls),
-                        preview=(content or "")[:80],
+                        response_length=len(content or ""),
                     )
+                    logger.debug("MiniMax chat completion preview", call_id=call_id, preview=(content or "")[:80])
                     return LLMResponse(
                         text=content or "",
                         tool_calls=parsed_tool_calls,
@@ -430,8 +438,9 @@ class MiniMaxLLMAdapter(LLMComponent):
                     "MiniMax chat completion received",
                     call_id=call_id,
                     model=payload.get("model"),
-                    preview=(content or "")[:80],
+                    response_length=len(content or ""),
                 )
+                logger.debug("MiniMax chat completion preview", call_id=call_id, preview=(content or "")[:80])
                 return LLMResponse(text=content or "", tool_calls=[], metadata=metadata)
 
         return ""

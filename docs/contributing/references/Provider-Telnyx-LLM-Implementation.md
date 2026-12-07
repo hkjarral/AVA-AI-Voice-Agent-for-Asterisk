@@ -18,7 +18,7 @@ When shipping:
 
 Add a first-class **modular pipeline LLM provider** for Telnyx AI Inference:
 
-- Component key: `telnyx_llm` (optional alias `telenyx_llm` for typo tolerance)
+- Component key: `telnyx_llm`
 - Usable in `pipelines:` as the `llm:` component
 - Supports **all model IDs** allowed by the customer’s Telnyx API key (no `gpt-*` filtering)
 - Uses **env-only secrets**: `TELNYX_API_KEY` (never committed to YAML)
@@ -96,7 +96,6 @@ Mitigation:
 - Hydrate `providers.telnyx_llm` into a config object (`TelnyxLLMProviderConfig`) so we can support Telnyx-specific fields like `api_key_ref`.
 - Register factories:
   - `telnyx_llm`
-  - optional alias `telenyx_llm`
 
 ### 4) Docs + baselines
 

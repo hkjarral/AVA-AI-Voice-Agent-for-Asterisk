@@ -17,6 +17,8 @@ interface AudioResetButtonProps {
     onResetComplete: (response: AudioResetResponse) => void | Promise<void>;
     customProfile?: boolean;
     compact?: boolean;
+    /** Compact text button ("Restore") instead of the icon, keeping the full accessible name. */
+    textLabel?: string;
     className?: string;
 }
 
@@ -98,6 +100,7 @@ const AudioResetButton = ({
     onResetComplete,
     customProfile,
     compact = false,
+    textLabel,
     className = '',
 }: AudioResetButtonProps) => {
     const { confirm } = useConfirmDialog();
@@ -145,7 +148,7 @@ const AudioResetButton = ({
                 title={label}
                 className={`p-2 hover:bg-accent rounded-md text-muted-foreground hover:text-foreground disabled:opacity-50 ${className}`}
             >
-                {resetting ? (
+                {textLabel ? (resetting ? 'Restoring…' : textLabel) : resetting ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                     <RotateCcw className="w-4 h-4" />

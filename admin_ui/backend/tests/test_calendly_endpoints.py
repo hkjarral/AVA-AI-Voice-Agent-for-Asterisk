@@ -39,7 +39,7 @@ def api(tmp_path, monkeypatch):
         return IDENTITY
     monkeypatch.setattr(calendly, "service", provide)
     monkeypatch.setattr(s, "verify", verify)
-    monkeypatch.setattr(auth, "get_user", lambda username: SimpleNamespace(username="admin", must_change_password=False) if username == "admin" else None)
+    monkeypatch.setattr(auth, "get_user", lambda username: auth.UserInDB(username="admin", hashed_password="unused") if username == "admin" else None)
     app = FastAPI()
     app.include_router(calendly.router, prefix="/api/calendly", dependencies=[Depends(auth.get_current_user)])
     return app, store, {"Authorization": "Bearer " + auth.create_access_token({"sub": "admin"})}

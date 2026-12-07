@@ -1,3 +1,5 @@
+import HelpTooltip from '../ui/HelpTooltip';
+import {Toggle} from '../ui/Toggle';
 import {StorageCapacity} from './StorageCapacity';
 import { ConfigCard } from '../ui/ConfigCard';
 import {
@@ -284,8 +286,8 @@ export function PrepareFor8View({
                                         Verify completed backup
                                     </button>
                                     <label className="flex items-start gap-2">
-                                        <input
-                                            type="checkbox"
+                                        <Toggle
+                                            role="checkbox"
                                             checked={!verified && ownBackup}
                                             disabled={verified || !onOwnBackupChange || saving}
                                             onChange={event =>
@@ -293,6 +295,7 @@ export function PrepareFor8View({
                                             }
                                         />
                                         {ownBackupLabel}
+                                        <HelpTooltip content="An operator-managed backup is advisory and has not been verified by AVA. AVA cannot restore that backup for you." />
                                     </label>
                                     {!verified && ownBackup && (
                                         <p>

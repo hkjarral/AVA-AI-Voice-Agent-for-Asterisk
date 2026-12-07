@@ -357,3 +357,13 @@ def test_bundled_project_demo_does_not_suppress_fresh_starter_setup(tmp_path):
 
     assert result == {"imported": 0, "already_configured": False}
     assert not database.exists()
+
+
+def test_advisory_receipt_cannot_break_resource_policy_upgrade(tmp_path):
+    database = str(tmp_path / 'agents.db')
+    ensure_legacy_contexts_imported({'Seed': {'prompt':'First','provider':'local'}}, db_path=database)
+    with sqlite3.connect(database) as db:
+        db.execute("UPDATE agents SET notes=?,extra_json=?,tool_configs_json=NULL",
+                   (b'opaque legacy binary', json.dumps({'tool_overrides':{'google_calendar':{'selected_calendars':['bookings']}}})))
+    result = ensure_legacy_contexts_imported({}, db_path=database)
+    assert result['resource_policies_upgraded'] == 1

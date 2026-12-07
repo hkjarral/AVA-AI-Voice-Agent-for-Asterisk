@@ -1,6 +1,7 @@
 import json
 from urllib.parse import urlsplit
 import pytest
+from admin_session_fixture import authorize_admin
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -16,6 +17,7 @@ def agent_api(tmp_path, monkeypatch):
     monkeypatch.setattr(agents, '_yaml_path', lambda: str(tmp_path/'base.yaml'))
     monkeypatch.setattr(agents, '_contexts_dir', lambda: str(tmp_path/'contexts'))
     app = FastAPI()
+    authorize_admin(app)
     app.include_router(agents.router, prefix='/api')
     return TestClient(app), AgentsStore(str(db))
 
@@ -29,7 +31,7 @@ def test_agent_read_write_surfaces_and_editor_echo(agent_api):
     client, store = agent_api
     document = {'tool_overrides': {'help.desk': {'url':'https://one.invalid/fixture-private-url',
                 'headers':{'x.test':'fixture-private-header'}, 'query_params':{'q':['fixture-private-query']},
-                'body_template':'token=fixture-private-template'}}, 'pipeline':'public-pipeline'}
+                'body_template':'token=fixture-private-template'}}, 'pipeline':'local_hybrid'}
     mcp={'servers':{'local':{'env':{'path':'fixture-private-env'},'command':'test',
                              'args':['--password','fixture-private-argument']}}}
     created=create(client, extra_json=json.dumps(document), mcp_json=json.dumps(mcp))
@@ -40,7 +42,7 @@ def test_agent_read_write_surfaces_and_editor_echo(agent_api):
         assert response.status_code<300 and 'fixture-private' not in response.text
     public=created.json()
     extra=json.loads(public['extra_json'])
-    assert extra['pipeline'] == 'public-pipeline'
+    assert extra['pipeline'] == 'local_hybrid'
     origin = urlsplit(extra['tool_overrides']['help.desk']['url'])
     assert (origin.scheme, origin.netloc) == ('https', 'one.invalid')
     extra['language']='en'
@@ -194,13 +196,24 @@ def test_marker_restore_holds_sqlite_writer_lock_until_row_update(agent_api, mon
 
 
 @pytest.mark.parametrize('legacy', ['{"public": NaN, "label": "fixture-private-old"}',
-                                    '{"conflict": 1, "conflict":"fixture-private-old"}'])
+                                    '{"conflict": 1, "conflict":"fixture-private-old"}',
+                                    '{"public":1e999, "label":"fixture-private-old"}'])
 def test_legacy_json_the_browser_cannot_represent_is_opaque(agent_api, legacy):
     client,store=agent_api
     public=create(client,extra_json=legacy).json()['extra_json']
     assert 'fixture-private-old' not in public and '__ava_stored_json__' in public
     assert client.patch('/api/agents/agent',json={'extra_json':public}).status_code==200
     assert store.get_by_slug('agent')['extra_json']==legacy
+    from pathlib import Path
+    from services.revisions import RevisionStore
+    path = Path(store.db_path).with_name("config_revisions.db")
+    history = RevisionStore(path)
+    row = history.last_committed("agent:agent")
+    assert row.has_secret_change and len(history.list(target="agent:agent")) == 1
+    assert "fixture-private-old" not in json.dumps((history.baseline("agent:agent"), row.changes, row.inverse))
+    for file in path.parent.glob(path.name + "*"):
+        assert b"fixture-private-old" not in file.read_bytes()
+
 
 
 @pytest.mark.parametrize("column", ["extra_json", "mcp_json"])
@@ -242,6 +255,24 @@ def test_renamed_mcp_server_refusal_identifies_position_without_echoing_identifi
     assert "MCP server 2" in response.json()["detail"]
     assert "fixture-" not in response.text
     assert store.get_by_slug("agent") == before
+
+
+@pytest.mark.parametrize(("column", "old"), [
+    ("extra_json", '{"label":"other", "label":"private-legacy-value"}'),
+    ("tools_json", '["private-legacy-value",17]'),
+    ("tool_configs_json", '{"voicemail":{"mailbox_key":{}}}'),
+    ("extra_json", '{"label":"private-legacy-value", "bad":NaN}'),
+])
+def test_opaque_editor_fields_are_opaque_in_journal_documents(column, old):
+    from src.core.agent_revision_marker import row_document
+    from services.config_diff import revision_changes, state_snapshot
+    before = row_document({column: old})
+    after = row_document({column: '{"new":"replacement"}' if column == "extra_json" else None})
+    assert before[column] == {"secret": old}
+    baseline = state_snapshot(before, target="agent:fixture", secret_digest=lambda _: "keyed-value")
+    changes = revision_changes(before, after, target="agent:fixture")
+    assert "private-legacy-value" not in json.dumps((baseline, changes))
+
 
 def test_agent_prose_and_custom_presence_objects_round_trip(agent_api):
     client, store = agent_api

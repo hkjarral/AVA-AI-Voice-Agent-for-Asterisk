@@ -13,7 +13,94 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Classify changed paths
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+    steps:
+      # Docs-only changes (docs/, Markdown files, LICENSE) skip the test, build
+      # and image-size jobs. Everything else, including workflow files, counts
+      # as code. When the change set cannot be determined, the full suite runs.
+      - name: Classify changed paths
+        id: classify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          files=""
+          case "$EVENT_NAME" in
+            pull_request)
+              # The files endpoint returns at most 3,000 entries; treat an incomplete list as a code change.
+              entries=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" --jq '.[] | [.filename, (.previous_filename // "")] | @tsv')
+              expected=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.changed_files')
+              if [ "$(printf '%s\n' "$entries" | grep -c .)" -ne "$expected" ]; then
+                files="file-list-incomplete"
+              else
+                files=$(printf '%s\n' "$entries" | tr '\t' '\n')
+              fi
+              ;;
+            push)
+              if [[ "$BEFORE_SHA" =~ ^0+$ ]]; then
+                echo "code=true" >> "$GITHUB_OUTPUT"
+                echo "::notice::New branch push; running the full suite"
+                exit 0
+              fi
+              files=$(gh api "repos/${REPO}/compare/${BEFORE_SHA}...${AFTER_SHA}" --jq '.files[] | .filename, (.previous_filename // empty)')
+              if [ "$(printf '%s\n' "$files" | grep -c .)" -ge 300 ]; then
+                files="too-many-files-to-classify"
+              fi
+              ;;
+            *)
+              echo "code=true" >> "$GITHUB_OUTPUT"
+              echo "::notice::${EVENT_NAME} run; running the full suite"
+              exit 0
+              ;;
+          esac
+
+          code=false
+          [ -z "$files" ] && code=true
+          while IFS= read -r path; do
+            [ -z "$path" ] && continue
+            case "$path" in
+              docs/ava-bot.md) code=true ;;  # packaged into the Admin UI image (vite.config.ts, admin_ui/Dockerfile)
+              docs/*|*.md|LICENSE|LICENSE.*) ;;
+              *) code=true ;;
+            esac
+          done <<< "$files"
+          echo "code=${code}" >> "$GITHUB_OUTPUT"
+          echo "::notice::Code changes present: ${code}"
+
+  docs-check:
+    name: Release documentation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Check current release documentation
+        run: |
+          python scripts/check_release_docs.py
+
   build:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -41,10 +128,6 @@ jobs:
       - name: Compile sources
         run: |
           python -m compileall -q .
-
-      - name: Check current release documentation
-        run: |
-          python scripts/check_release_docs.py
 
       - name: Set up Node for workflow helper tests
         uses: actions/setup-node@v7
@@ -146,6 +229,8 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────────
   admin-backend-tests:
     name: Admin UI backend tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -180,6 +265,8 @@ jobs:
   # Admin UI from merging.
   admin-frontend-tests:
     name: Admin UI frontend checks
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -222,14 +309,19 @@ jobs:
     name: Check Docker Image Sizes
     # Drafts get the fast test/lint/compile suite on each push. Docker builds run
     # for non-draft PR activity, or earlier when a maintainer applies `full-ci`.
+    # Docs-only changes skip it.
+    needs: changes
     if: >-
-      github.event_name == 'push' ||
-      github.event_name == 'workflow_dispatch' ||
+      needs.changes.outputs.code == 'true' &&
       (
-        github.event_name == 'pull_request' &&
+        github.event_name == 'push' ||
+        github.event_name == 'workflow_dispatch' ||
         (
-          contains(github.event.pull_request.labels.*.name, 'full-ci') ||
-          github.event.pull_request.draft == false
+          github.event_name == 'pull_request' &&
+          (
+            contains(github.event.pull_request.labels.*.name, 'full-ci') ||
+            github.event.pull_request.draft == false
+          )
         )
       )
     runs-on: ubuntu-latest
@@ -238,6 +330,8 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # Native identity qualification uses its pinned public 8.0 ancestor.
+          fetch-depth: 0
 
       - name: Provision image-job build space
         run: |
@@ -271,9 +365,10 @@ jobs:
 
       - name: Build packaged Admin for preparation qualification
         run: |
+          source_release="$(python3 scripts/build_prepare8_identity.py --print-source-release)"
           docker build -t admin-ui:prepare-test -f admin_ui/Dockerfile \
             --build-arg AAVA_BUILD_COMMIT="${{ github.sha }}" \
-            --build-arg AAVA_BUILD_VERSION=7.7.7 .
+            --build-arg AAVA_BUILD_VERSION="$source_release" .
 
       - name: Qualify installed preparation observations on native Docker
         run: |
@@ -289,8 +384,9 @@ jobs:
 
       - name: Build packaged updater for its job-result boundary
         run: |
+          source_release="$(python3 scripts/build_prepare8_identity.py --print-source-release)"
           docker build -t updater:prepare-test -f updater/Dockerfile \
-            --build-arg AAVA_SOURCE_SHA="${{ github.sha }}" --build-arg AAVA_CLI_VERSION=7.7.7 .
+            --build-arg AAVA_SOURCE_SHA="${{ github.sha }}" --build-arg AAVA_CLI_VERSION="$source_release" .
           docker image inspect updater:prepare-test --format '{{.Id}}'
 
       - name: Qualify root-private result using the actual updater runtime
@@ -300,8 +396,9 @@ jobs:
             -v "$GITHUB_WORKSPACE:/fixture:ro" --entrypoint python3 updater:prepare-test \
             /fixture/admin_ui/backend/tests/rigs/update_interruption_result.py
 
-      - name: Qualify target recovery bootstrap and Admin build identity
+      - name: Qualify unprepared 7.7.7 refusal and full 8-to-8 Admin identity
         run: |
+          echo 'Successful 7.7.7-to-8 upgrade qualification is box-only; this rig checks refusal and 8-to-8 identity.'
           sudo python3 tests/rigs/update_recover_identity.py \
             --source-repo "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/update-recover-identity.json"
 
@@ -390,6 +487,8 @@ jobs:
   # syscalls on Windows) surfaced only at tag time. Build-only, no artifacts.
   cli-cross-compile:
     name: CLI cross-compile (all release targets)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -435,6 +534,8 @@ jobs:
     name: PR gate
     if: always()
     needs:
+      - changes
+      - docs-check
       - build
       - admin-backend-tests
       - admin-frontend-tests
@@ -442,6 +543,9 @@ jobs:
       - cli-cross-compile
     runs-on: ubuntu-latest
     env:
+      CHANGES_RESULT: ${{ needs.changes.result }}
+      CODE_CHANGED: ${{ needs.changes.outputs.code }}
+      DOCS_RESULT: ${{ needs.docs-check.result }}
       BUILD_RESULT: ${{ needs.build.result }}
       BACKEND_RESULT: ${{ needs.admin-backend-tests.result }}
       FRONTEND_RESULT: ${{ needs.admin-frontend-tests.result }}
@@ -455,6 +559,22 @@ jobs:
           set -euo pipefail
 
           failed=0
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "::error::Path classification finished with ${CHANGES_RESULT}"
+            failed=1
+          fi
+          if [ "$DOCS_RESULT" != "success" ]; then
+            echo "::error::Release documentation check finished with ${DOCS_RESULT}"
+            failed=1
+          fi
+
+          # Docs-only changes skip the code jobs; the skip is accepted only
+          # when the classification itself succeeded and found no code change.
+          docs_only=false
+          if [ "$CHANGES_RESULT" = "success" ] && [ "$CODE_CHANGED" != "true" ]; then
+            docs_only=true
+          fi
+
           for entry in \
             "Core tests=${BUILD_RESULT}" \
             "Admin backend=${BACKEND_RESULT}" \
@@ -462,13 +582,22 @@ jobs:
             "CLI=${CLI_RESULT}"; do
             name="${entry%%=*}"
             result="${entry#*=}"
-            if [ "$result" != "success" ]; then
-              echo "::error::${name} finished with ${result}"
-              failed=1
+            if [ "$result" = "success" ]; then
+              continue
             fi
+            if [ "$docs_only" = "true" ] && [ "$result" = "skipped" ]; then
+              continue
+            fi
+            echo "::error::${name} finished with ${result}"
+            failed=1
           done
 
-          if [ "$FINAL_VALIDATION_REQUIRED" = "true" ]; then
+          if [ "$docs_only" = "true" ]; then
+            if [ "$IMAGE_SIZE_RESULT" != "skipped" ] && [ "$IMAGE_SIZE_RESULT" != "success" ]; then
+              echo "::error::Docker image-size validation finished with ${IMAGE_SIZE_RESULT}"
+              failed=1
+            fi
+          elif [ "$FINAL_VALIDATION_REQUIRED" = "true" ]; then
             if [ "$IMAGE_SIZE_RESULT" != "success" ]; then
               echo "::error::Docker image-size validation is required but finished with ${IMAGE_SIZE_RESULT}"
               failed=1
@@ -483,6 +612,8 @@ jobs:
             echo ""
             echo "| Check | Result |"
             echo "| --- | --- |"
+            echo "| Code changes present | ${CODE_CHANGED} |"
+            echo "| Release documentation | ${DOCS_RESULT} |"
             echo "| Core tests | ${BUILD_RESULT} |"
             echo "| Admin backend | ${BACKEND_RESULT} |"
             echo "| Admin frontend | ${FRONTEND_RESULT} |"

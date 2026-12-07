@@ -1,0 +1,5 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: Trunk down and provider degraded alerts are on. The daily digest is off. You can change these on the
+    AVA Bot page under Alerts.
+judge: {}

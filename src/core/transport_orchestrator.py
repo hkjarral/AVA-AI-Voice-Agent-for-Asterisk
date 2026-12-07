@@ -105,6 +105,37 @@ class ContextConfig:
     # Partial per-agent override of the global no_input policy. Missing fields
     # inherit their global value.
     no_input: Optional[Dict[str, Any]] = None
+    agent_slug: Optional[str] = None
+    legacy_context_name: Optional[str] = None
+    greeting_owned_at: Optional[str] = None
+    prompt_owned_at: Optional[str] = None
+
+
+def agent_selector(variables, store):
+    """Use the same dialplan selection intent for live and offline resolution."""
+    if variables.get("AI_AGENT"):
+        return variables["AI_AGENT"], "ai_agent"
+    if variables.get("AI_CONTEXT"):
+        return variables["AI_CONTEXT"], "ai_context"
+    slug = store.default_slug()
+    return slug, "default" if slug else None
+
+
+def selected_provider(channel_provider, context, session_provider, default_provider):
+    name = channel_provider
+    if not name and context and context.provider:
+        name = str(context.provider).strip()
+    return str(name or session_provider or default_provider or "").strip()
+
+
+def effective_session_provider(selected, previous, registered):
+    """Only a registered full-agent provider replaces the session's current provider."""
+    return selected if selected in registered else previous
+
+
+def use_default_pipeline(context_pipeline, session_provider, providers):
+    """A context pipeline overrides a full agent. Otherwise an eligible full agent wins."""
+    return bool(context_pipeline) or session_provider not in providers
 
 
 def resolve_effective_voice(
@@ -849,6 +880,9 @@ class TransportOrchestrator:
         ``routing_method`` carries the dialplan channel-variable INTENT (Finding 1):
         ``'ai_context'`` (legacy original-name selector) resolves display_name-first;
         ``'ai_agent'``/``'default'``/None resolve slug-first (canonical, anti-shadow)."""
+        if routing_method == "system_phone":
+            from src.core.call_ava_agent import fixed_context
+            return fixed_context()
         if not context_name:
             return None
         if self.agent_store.available():

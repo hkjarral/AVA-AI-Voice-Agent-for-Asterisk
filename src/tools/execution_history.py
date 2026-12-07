@@ -176,7 +176,7 @@ def stable_tool_call_id(value: Any = None) -> str:
     return candidate or f"generated-{uuid4().hex}"
 
 
-def normalize_tool_terminal_status(result: Any) -> str:
+def normalize_tool_terminal_status(result: Any, name: str = "") -> str:
     """Reduce provider/tool-specific outcomes to the terminal reporting contract.
 
     Unknown or malformed outcomes fail closed.  A completed invocation must not
@@ -186,6 +186,8 @@ def normalize_tool_terminal_status(result: Any) -> str:
     """
     if isinstance(result, dict):
         raw_status = str(result.get("status") or "").strip().lower()
+        if name == "search_knowledge" and raw_status == "no_match":
+            return "success"
         if raw_status in _FAILURE_STATUSES:
             return "failure"
         if raw_status in _SUCCESS_STATUSES:
@@ -195,6 +197,43 @@ def normalize_tool_terminal_status(result: Any) -> str:
         if result.get("error"):
             return "failure"
     return "failure"
+
+
+_STAGE_TOOL_OUTCOMES = {
+    ("transfer_call", "queue_fallback"): "pending",  # The caller must accept the queue offer.
+    ("blind_transfer", "queue_fallback"): "pending",  # Canonical name of transfer_call.
+    ("cancel_transfer", "no_transfer"): "skipped",
+    ("request_transcript", "disabled"): "skipped",
+}
+
+
+def stage_tool_status(result: Any, name: str = "") -> str:
+    """Interpret the execution result independently of the binary legacy history field."""
+    if isinstance(result, str):
+        return "ok" if result else "unknown"
+    if not isinstance(result, dict):
+        return "unknown"
+    status = str(result.get("status") or "").strip().lower()
+    if result.get("isError") is True or result.get("is_error") is True or result.get("success") is False:
+        return "failed"
+    if name == "search_knowledge" and status == "no_match":
+        return "ok"
+    if specific := _STAGE_TOOL_OUTCOMES.get((name, status)):
+        return specific
+    if status in ("confirmation_required", "pending"):
+        return "pending"
+    if status == "skipped":
+        return "skipped"
+    if status in _FAILURE_STATUSES:
+        return "failed"
+    if status in _SUCCESS_STATUSES:
+        return "ok"
+    if result.get("error"):
+        return "failed"
+    if (result.get("success") is True or result.get("isError") is False
+            or result.get("is_error") is False or isinstance(result.get("content"), list)):
+        return "ok"
+    return "unknown"
 
 
 def _scalar_identifier(value: Any) -> Optional[str]:
@@ -395,6 +434,29 @@ def build_in_call_tool_record(
         if redaction_mode is None
         else normalize_call_history_tool_redaction_mode(redaction_mode)
     )
+    if (canonical_name or tool_name) == "record_callback_request":
+        # The tool succeeds when it queues the note. The call stage and result
+        # stay pending until finalization. Private content belongs in the note.
+        queued = isinstance(result, dict) and result.get("status") == "pending"
+        return {
+            "type": "tool_result",
+            "call_id": str(call_id or ""),
+            "tool_call_id": stable_tool_call_id(tool_call_id),
+            "name": "record_callback_request",
+            "action": "record_callback_request",
+            "status": "success" if queued else "failure",
+            "target_id": None,
+            "params": {},
+            "result": "pending" if queued else "error",
+            "message": (
+                "Callback request queued for final History save."
+                if queued else "Callback request was not recorded."
+            ),
+            "redaction_mode": "strict",
+            "redacted_fields": ["params"],
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "duration_ms": round(max(0.0, float(duration_ms or 0.0)), 2),
+        }
     execution_params = parameters if isinstance(parameters, dict) else {}
     params, redacted_fields, sensitive_values = _sanitize_persisted_parameters(
         execution_params,
@@ -402,8 +464,8 @@ def build_in_call_tool_record(
     )
     result_dict = result if isinstance(result, dict) else {}
     raw_status = str(result_dict.get("status") or "").strip()
-    terminal_status = normalize_tool_terminal_status(result)
     name = str(canonical_name or tool_name or "unknown").strip() or "unknown"
+    terminal_status = normalize_tool_terminal_status(result, name)
     action = _scalar_identifier(execution_params.get("action"))
     if not action:
         action = _scalar_identifier(result_dict.get("action"))
@@ -447,6 +509,28 @@ def build_in_call_tool_record(
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "duration_ms": round(max(0.0, float(duration_ms or 0.0)), 2),
     }
+
+
+async def execute_in_call_tool(tool, parameters, context, name):
+    """Observe execution before provider delivery, preserving the tool's result."""
+    invocation = getattr(context, "tool_call_id", None)
+    rec = None
+    if invocation:
+        try:
+            session = await context.get_session()
+            rec = session.stage_events
+            rec.tool_started(invocation, name)
+        except Exception:
+            logger.debug("Tool stage recording unavailable", tool=name)
+    try:
+        result = await tool.execute(parameters, context)
+    except Exception:
+        if rec:
+            rec.tool_finished(invocation, "failed")
+        raise
+    if rec:
+        rec.tool_finished(invocation, stage_tool_status(result, name))
+    return result
 
 
 async def record_in_call_tool_result(
@@ -521,6 +605,7 @@ async def record_in_call_tool_result(
                 record,
                 deferred_action_id=deferred_action_id,
                 deferred_origin=deferred_origin if deferred_action_id else None,
+                stage_status=stage_tool_status(result, record["name"]),
                 **owner_kwargs,
             ):
                 logger.debug(

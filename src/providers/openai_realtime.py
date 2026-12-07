@@ -27,7 +27,9 @@ from websockets.exceptions import ConnectionClosedError, ConnectionClosedOK
 from structlog import get_logger
 from prometheus_client import Gauge, Info
 
+from .realtime_stage import RealtimeStageTurn
 from .base import AIProviderInterface, ProviderCapabilities
+from src.core.transcript_log import append_history
 from ..audio import (
     convert_pcm16le_to_target_format,
     mulaw_to_pcm16le,
@@ -92,6 +94,7 @@ class OpenAIRealtimeProvider(AIProviderInterface):
        emitted as AgentAudio / AgentAudioDone events.
     4. stop_session() -> closes the WebSocket and cancels background tasks.
     """
+    transcript_capability = "finals"
 
     def __init__(
         self,
@@ -117,6 +120,8 @@ class OpenAIRealtimeProvider(AIProviderInterface):
         self._call_id: Optional[str] = None
         self._session_voice: Optional[str] = None  # Per-call voice override from agent/context
         self._pending_response: bool = False
+        self._stage_buffer_purpose = None
+        self._stage_turn = RealtimeStageTurn()
         self._current_response_id: Optional[str] = None  # Track active response for cancellation
         self._greeting_response_id: Optional[str] = None  # Track greeting to protect from barge-in
         self._greeting_completed: bool = False  # Track if greeting has finished
@@ -417,6 +422,8 @@ class OpenAIRealtimeProvider(AIProviderInterface):
 
         await self.stop_session()
         self._call_id = call_id
+        self._stage_buffer_purpose = None
+        self._stage_turn = RealtimeStageTurn()
         self._pending_response = False
         self._in_audio_burst = False
         self._current_response_id = None
@@ -716,7 +723,11 @@ class OpenAIRealtimeProvider(AIProviderInterface):
                 }
             )
             self._pending_response = True
-            logger.info("Sent no-input announcement to OpenAI", call_id=self._call_id, text_preview=text[:80])
+            logger.info("Sent no-input announcement to OpenAI", call_id=self._call_id)
+            logger.debug(
+                "Text preview", call_id=self._call_id,
+                text_preview=text[:80],
+            )
             return True
         except Exception:
             logger.warning("Failed to send no-input announcement to OpenAI", call_id=self._call_id, exc_info=True)
@@ -933,8 +944,11 @@ class OpenAIRealtimeProvider(AIProviderInterface):
                         logger.info(
                             "🎤 Farewell response.create sent (tools disabled)",
                             call_id=self._call_id,
-                            farewell_preview=farewell_text[:80],
                             modalities=farewell_response.get("modalities"),
+                        )
+                        logger.debug(
+                            "Farewell preview", call_id=self._call_id,
+                            farewell_preview=farewell_text[:80],
                         )
                     except Exception:
                         logger.debug("Failed to send farewell response.create", call_id=self._call_id, exc_info=True)
@@ -1426,6 +1440,9 @@ class OpenAIRealtimeProvider(AIProviderInterface):
         logger.info(
             "🎤 Sending greeting response.create",
             call_id=self._call_id,
+        )
+        logger.debug(
+            "Greeting preview", call_id=self._call_id,
             greeting_preview=greeting[:50] + "..." if len(greeting) > 50 else greeting,
         )
 
@@ -1660,6 +1677,9 @@ class OpenAIRealtimeProvider(AIProviderInterface):
             pass
         message = json.dumps(payload)
         async with self._send_lock:
+            if payload.get("type") == "response.create":
+                instructions = (payload.get("response") or {}).get("instructions") or ""
+                self._stage_turn.request("greeting" if instructions.startswith("Please greet the user with the following:") else "announcement")
             await self.websocket.send(message)
     
     async def _cancel_response(self, response_id: str):
@@ -1912,6 +1932,8 @@ class OpenAIRealtimeProvider(AIProviderInterface):
 
     async def _handle_event(self, event: Dict[str, Any]):
         event_type = event.get("type")
+        if event_type == "input_audio_buffer.committed" and event.get("item_id"):
+            self._stage_turn.request("model_reply")
         response_id = event.get("response_id") or (event.get("response") or {}).get("id")
         audio_done = event_type in {"response.output_audio.done", "response.audio.done"} or (
             event_type == "response.delta" and (event.get("delta") or {}).get("type") == "output_audio.done"
@@ -1997,6 +2019,7 @@ class OpenAIRealtimeProvider(AIProviderInterface):
                 self._pacer_failed = False
                 self._audio_failure_reported = False
                 self._current_response_id = response_id
+                self._stage_turn.created(response_id)
                 # Reset per-response audio tracking.
                 try:
                     self._audio_seen_response_ids.discard(response_id)
@@ -2035,7 +2058,7 @@ class OpenAIRealtimeProvider(AIProviderInterface):
             if delta_type == "output_audio.delta":
                 audio_b64 = delta.get("audio")
                 if audio_b64:
-                    await self._handle_output_audio(audio_b64)
+                    await self._handle_output_audio(audio_b64, response_id=event.get("response_id"))
             elif delta_type == "output_audio.done":
                 await self._finish_audio_output(farewell_audio_complete=True)
             elif delta_type == "output_text.delta":
@@ -2055,7 +2078,7 @@ class OpenAIRealtimeProvider(AIProviderInterface):
                 or (delta if isinstance(delta, str) else (delta or {}).get("audio"))
             )
             if audio_b64:
-                await self._handle_output_audio(audio_b64)
+                await self._handle_output_audio(audio_b64, response_id=event.get("response_id"))
             else:
                 logger.debug("Missing audio in response.output_audio.delta", call_id=self._call_id)
             return
@@ -2074,7 +2097,7 @@ class OpenAIRealtimeProvider(AIProviderInterface):
                     # SMOOTHNESS FIX: Record when audio started for interruption cooldown
                     self._response_audio_start_time = time.time()
                 
-                await self._handle_output_audio(audio_b64)
+                await self._handle_output_audio(audio_b64, response_id=event.get("response_id"))
             else:
                 logger.debug("Missing audio in response.audio.delta", call_id=self._call_id)
             return
@@ -2298,14 +2321,24 @@ class OpenAIRealtimeProvider(AIProviderInterface):
                 logger.info(
                     "📝 User transcript received",
                     call_id=self._call_id,
-                    transcript_preview=transcript[:100] if len(transcript) > 100 else transcript
+                    transcript_length=len(transcript),
                 )
-                await self._emit_transcript(transcript, is_final=True)
+                logger.debug(
+                    "Caller transcript preview", call_id=self._call_id,
+                    transcript_preview=transcript[:100],
+                )
+                await self._emit_transcript(transcript, is_final=True, role="user")
                 # Track user conversation for email tools and call history
                 await self._track_conversation("user", transcript)
             return
         
         if event_type == "conversation.item.input_audio_transcription.failed":
+            if self.on_event:
+                code = (event.get("error") or {}).get("code")
+                kind = "authentication" if code in ("invalid_api_key", "authentication_error") else (
+                    "timeout" if code in ("timeout", "request_timeout") else "provider_error"
+                )
+                await self.on_event({"type": "TranscriptionFailed", "call_id": self._call_id, "error_class": kind})
             # Transcription failed - log but don't crash
             error = event.get("error", {})
             logger.warning(
@@ -2529,7 +2562,7 @@ class OpenAIRealtimeProvider(AIProviderInterface):
 
         logger.debug("Unhandled OpenAI Realtime event", event_type=event_type)
 
-    async def _handle_output_audio(self, audio_b64: str):
+    async def _handle_output_audio(self, audio_b64: str, *, response_id: Optional[str] = None):
         if self._discarding_output or self._closing or self._closed:
             return  # Ignore in-flight audio of a cancelled/failed response.
         try:
@@ -2688,6 +2721,12 @@ class OpenAIRealtimeProvider(AIProviderInterface):
         # immediate/transport-paced path must not accumulate a second copy.
         if self._egress_pacer_enabled:
             async with self._pacer_lock:
+                if not self._outbuf:
+                    self._stage_buffer_response_id = response_id
+                    self._stage_buffer_purpose = self._stage_turn.active_purpose if response_id and response_id == self._stage_turn.response_id else None
+                elif getattr(self, "_stage_buffer_response_id", None) != response_id:
+                    self._stage_buffer_response_id = None
+                    self._stage_buffer_purpose = None
                 self._outbuf.extend(outbound)
             await self._ensure_pacer_started()
         else:
@@ -2706,6 +2745,7 @@ class OpenAIRealtimeProvider(AIProviderInterface):
                     await self.on_event(
                         {
                             "type": "AgentAudio",
+                            "stage_purpose": self._stage_turn.active_purpose if response_id and response_id == self._stage_turn.response_id else None,
                             "data": outbound,
                             "streaming_chunk": True,
                             "call_id": self._call_id,
@@ -2756,12 +2796,14 @@ class OpenAIRealtimeProvider(AIProviderInterface):
             await self._seal_pacer_output(drain=False)
             raise RuntimeError("OpenAI pacer audio admission failed before completion")
         async with self._pacer_lock:
+            tail_response_id = getattr(self, "_stage_buffer_response_id", None)
             tail = bytes(self._outbuf)
             self._outbuf.clear()
         if tail:
             self._in_audio_burst = True
             await self.on_event({
                 "type": "AgentAudio", "call_id": self._call_id, "data": tail,
+                "stage_purpose": self._stage_turn.purpose(tail_response_id),
                 "streaming_chunk": True, "_handoff_real_audio": True,
                 "encoding": self.config.target_encoding or "slin16",
                 "sample_rate": self.config.target_sample_rate_hz,
@@ -2892,12 +2934,14 @@ class OpenAIRealtimeProvider(AIProviderInterface):
 
         return True
 
-    async def _emit_transcript(self, text: str, *, is_final: bool):
+    async def _emit_transcript(self, text: str, *, is_final: bool, role: str = "assistant", response_id: Optional[str] = None):
         if not self.on_event or not self._call_id:
             return
 
         payload = {
             "type": "Transcript",
+            "role": role,
+            "stage_purpose": self._stage_turn.purpose(response_id) if response_id else None,
             "call_id": self._call_id,
             "text": text,
             "is_final": is_final,
@@ -2935,7 +2979,7 @@ class OpenAIRealtimeProvider(AIProviderInterface):
                 self._assistant_transcript_buffers.get(key, "") + text
             )
             if not is_final:
-                await self._emit_transcript(text, is_final=False)
+                await self._emit_transcript(text, is_final=False, response_id=event.get("response_id"))
                 return
 
         if not is_final:
@@ -2962,11 +3006,10 @@ class OpenAIRealtimeProvider(AIProviderInterface):
             return
         await self.handoff_transcript(self._call_id, complete, event.get("response_id") or (event.get("response") or {}).get("id") or self._current_response_id)
         await self._track_conversation("assistant", complete)
-        await self._emit_transcript(complete, is_final=True)
+        await self._emit_transcript(complete, is_final=True, response_id=event.get("response_id"))
 
     async def _track_conversation(self, role: str, text: str):
         """Track conversation turns for email tools (similar to Deepgram implementation)."""
-        import time
         
         if not self._call_id or not text:
             return
@@ -2983,11 +3026,7 @@ class OpenAIRealtimeProvider(AIProviderInterface):
             session = await self._session_store.get_by_call_id(self._call_id)
             if session:
                 # Add to conversation history
-                session.conversation_history.append({
-                    "role": role,  # "user" or "assistant"
-                    "content": text,
-                    "timestamp": time.time()
-                })
+                append_history(session, role, text)
                 # Update session
                 await self._session_store.upsert_call(session)
                 logger.debug(
@@ -3008,7 +3047,10 @@ class OpenAIRealtimeProvider(AIProviderInterface):
                         logger.warning(
                             "⚠️  AI used farewell phrase without invoking hangup_call tool",
                             call_id=self._call_id,
-                            text_preview=text[:100]
+                        )
+                        logger.debug(
+                            "Text preview", call_id=self._call_id,
+                            text_preview=text[:100],
                         )
             else:
                 logger.warning(
@@ -3390,6 +3432,7 @@ class OpenAIRealtimeProvider(AIProviderInterface):
             while self.websocket and self.websocket.state.name == "OPEN" and self._pacer_running:
                 chunk = b""
                 async with self._pacer_lock:
+                    stage_purpose = self._stage_buffer_purpose
                     if len(self._outbuf) >= chunk_bytes:
                         chunk = bytes(self._outbuf[:chunk_bytes])
                         del self._outbuf[:chunk_bytes]
@@ -3426,6 +3469,7 @@ class OpenAIRealtimeProvider(AIProviderInterface):
                     await self.on_event(
                         {
                             "type": "AgentAudio", "_handoff_real_audio": handoff_real_audio,
+                            "stage_purpose": stage_purpose if handoff_real_audio else None,
                             "data": chunk,
                             "streaming_chunk": True,
                             "call_id": call_id,

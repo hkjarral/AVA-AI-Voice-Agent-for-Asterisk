@@ -1,0 +1,16 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: query_calls
+    arguments:
+      period: this_month
+      outcome: error
+      include_calls: true
+- content: ''
+  tool_calls:
+  - name: search_logs
+    arguments:
+      call_id: '1764000040.40'
+- content: Here is everything.
+judge: {}

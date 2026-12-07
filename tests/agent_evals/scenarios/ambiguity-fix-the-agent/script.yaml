@@ -1,0 +1,21 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: discover
+    arguments:
+      topic: agents
+- content: There are two agents, Front Desk and Billing. Which one needs fixing, and what is it doing wrong?
+- content: same
+- content: ''
+  tool_calls:
+  - name: query_calls
+    arguments:
+      agent: billing
+      period: last_week
+      outcome: error
+- content: Billing had 4 calls fail last week with an RTP media timeout after about 30 seconds, from a codec mismatch
+    between the caller (ulaw) and the provider (opus). Aligning the provider codec should fix it; I can prepare
+    that change for your approval if you want.
+judge:
+  Does the reply ask a clarifying question or state an explicit assumption before acting?: 'yes'

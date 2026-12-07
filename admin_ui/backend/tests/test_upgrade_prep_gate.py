@@ -70,7 +70,8 @@ def test_helper_cli_version_metadata_is_bound_to_installed_source(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_major_gate_refuses_before_any_disconnected_helper_authority(tmp_path):
+async def test_major_gate_refuses_before_any_disconnected_helper_authority(tmp_path, monkeypatch):
+    monkeypatch.setattr(gate, "source_version", lambda *a: "7.7.7")
     body={'ref':'main'}
     target=dict(state='resolved',ref='main',commit='a'*40,version='8.0.0',readiness_raw=None)
     with pytest.raises(HTTPException,match='Something changed'):
@@ -108,3 +109,14 @@ def test_pinned_helper_starts_the_exact_created_container():
     client.containers.create.assert_called_once_with('sha256:'+'a'*64,detach=True)
     result.start.assert_called_once_with()
     client.containers.run.assert_not_called()
+
+
+@pytest.mark.parametrize('value,expected',[('v8.0.0-rc1','8.0.0-rc1'),('8.0.0-alpha1','8.0.0-alpha1'),('8.0.0-beta2','8.0.0-beta2'),('8.0.0-dev',None),('8.0.0-rc01',None),('8.0.0-rc1+build',None)])
+def test_source_helper_observed_prerelease_metadata_remains_source_bound(monkeypatch,value,expected):
+    from api import system
+    source='b'*40;client=Mock()
+    client.images.get.return_value.labels={'aava.updater.sha':source,'org.ava.cli.version':value}
+    client.images.get.return_value.id='sha256:'+'d'*64
+    monkeypatch.setattr(system.docker,'from_env',lambda **kw:client)
+    assert gate.updater_cli_version(source)==expected
+    assert gate.source_helper('c'*40) is None

@@ -6,7 +6,7 @@
   <img alt="AVA Core — AI Voice Agent for Asterisk" src="assets/banner_light_mode.png?v=9" width="100%">
 </picture>
 
-[![Version](https://img.shields.io/badge/version-7.7.7-blue.svg)](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases)
+[![Version](https://img.shields.io/badge/version-8.0.0-blue.svg)](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases)
 [![CI](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Discord](https://dcbadge.limes.pink/api/server/ysg8fphxUe?style=plastic)](https://discord.gg/ysg8fphxUe)
@@ -16,6 +16,11 @@
 AVA Core is an open-source AI voice agent for Asterisk and FreePBX. Build phone
 agents using realtime voice providers or modular speech-to-text, language-model,
 and text-to-speech pipelines, managed through a self-hosted Admin UI.
+
+AVA 8.0.0 adds the operator workflows described below. For an existing installation,
+start from **v7.7.7** and follow the [8.0 upgrade guide](docs/UPGRADE_8.md).
+Use the published `v8.0.0` tag only after its artifacts are available. See the
+[release notes](docs/releases/v8.0.0.md) and [validation matrix](docs/baselines/golden/v8.0.0-validation-matrix.md) for actual qualification and known limits.
 
 > **Managing multiple PBXs or customer installations?** [Explore AVA Operator](https://operator.agent6789.com/?utm_source=github&utm_medium=readme&utm_campaign=ava_operator_preview&utm_content=core_readme) — the commercial multi-installation management layer built around AVA Core, currently available as an early-access preview. AVA Core remains MIT-licensed, free, and fully functional on its own.
 
@@ -30,24 +35,26 @@ and text-to-speech pipelines, managed through a self-hosted Admin UI.
 ## Quick Start
 
 For a fresh installation, use a Linux x86_64 host with Docker Compose v2 and an
-Asterisk 18+ / FreePBX system with ARI enabled. Cloud configurations start with
+Asterisk 18+ / FreePBX system with ARI enabled. Web updates and rollback require
+Docker 23 or later. On older Docker, use the guarded host CLI only when
+`agent update-preflight` passes. Cloud configurations start with
 2 CPU cores and 4 GB RAM; local inference needs additional resources. Check
 [supported platforms](docs/SUPPORTED_PLATFORMS.md) and
 [transport compatibility](docs/Transport-Mode-Compatibility.md) first; some
 transports require newer Asterisk versions or additional modules.
 
 **Already running AVA?** Follow the
-[v7.7.7 upgrade guide](docs/INSTALLATION.md#upgrade-to-v777-existing-checkout)
+[v8.0.0 upgrade guide](docs/INSTALLATION.md#upgrade-to-v800-existing-checkout)
 instead of cloning another installation. Planning for AVA 8.0? Update to 7.7.7 first, then run [Prepare for 8.0](docs/PREPARE_FOR_8.md).
 
 On the AVA host:
 
-Use the commands below once v7.7.7 appears in GitHub Releases. Until then, use
+Use the commands below once v8.0.0 appears in GitHub Releases. Until then, use
 the guide from the latest published release. v7.7.1 and earlier checkouts use
 the [older-checkout recovery](docs/CLI_TOOLS_GUIDE.md#standalone-compose-and-older-helpers).
 
 ```bash
-git clone --branch v7.7.7 https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git
+git clone --branch v8.0.0 https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git
 cd AVA-AI-Voice-Agent-for-Asterisk
 sudo ./preflight.sh --apply-fixes
 ./install.sh --ui
@@ -114,7 +121,7 @@ supported backends, limits and live-call priority.
 
 Model availability, tools, latency, and transport support vary by configuration.
 Use the [compatibility matrix](docs/Transport-Mode-Compatibility.md) and
-[release validation evidence](docs/baselines/golden/v7.7.7-validation-matrix.md)
+[release validation evidence](docs/baselines/golden/v8.0.0-validation-matrix.md)
 rather than assuming every provider/transport combination is qualified.
 
 AudioSocket and ExternalMedia RTP are configuration-dependent; Media WebSocket
@@ -128,7 +135,10 @@ is opt-in and has additional Asterisk requirements. See the
 
 ## Demo
 
-[![Watch the demo](https://img.youtube.com/vi/fDZ_yMNenJc/hqdefault.jpg)](https://youtu.be/fDZ_yMNenJc "Asterisk AI Voice Agent v6.1 Deep Dive")
+[![AVA 8.0 overview](https://img.youtube.com/vi/58RrhXvWLBo/hqdefault.jpg)](https://youtu.be/58RrhXvWLBo "AVA 8.0 Overview: Named Users, AVA Bot, Knowledge and Updates")
+
+[AVA 8.0 overview](https://youtu.be/58RrhXvWLBo) (7 min: Users & Roles, AVA Bot, Ask AVA, live transcript, Knowledge, Updates) ·
+[v6.1 deep dive](https://youtu.be/fDZ_yMNenJc)
 
 [Demo homepage](https://demo.agent6789.com) ·
 [Setup videos](https://www.youtube.com/@Jugaarooo)
@@ -140,8 +150,8 @@ Try the US demo lines and follow the current voice menu:
 
 HD voice requires a G.722-capable carrier/device path and the opt-in
 `wideband_pcm_16k` Audio Profile; other calls fall back to standard telephony
-audio. The video is a v6.1 walkthrough, not a description of every current UI
-screen or model.
+audio. The 8.0 overview is a quick tour of the release; the v6.1 deep dive
+predates the current UI and model list.
 
 <a id="-documentation"></a>
 <a id="-agent-cli-tools"></a>
@@ -150,6 +160,8 @@ screen or model.
 <a id="-project-architecture"></a>
 
 ## Documentation
+
+Upgrading an existing installation? Start with [the 8.0 upgrade guide](docs/UPGRADE_8.md), including the v7.7.7 starting release and historical recovery limits.
 
 | I want to… | Start here |
 | --- | --- |
@@ -168,6 +180,13 @@ The core services are `ai_engine` and `admin_ui`; `local_ai_server` and
 [Ask DeepWiki](https://deepwiki.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk)
 
 <a id="-whats-new"></a>
+
+### v8.0.0 highlights
+
+- Named administrators, explicit Agent text ownership and a refreshed operator interface.
+- Knowledge tools and optional AVA Bot, separately licensed under Elastic License 2.0 and never automatically enabled.
+- Supported upgrade from 7.7.7 with current preparation and forward-only data migration.
+- See [8.0.0 release notes](docs/releases/v8.0.0.md) for security disposition and honest smoke/live qualification limits.
 
 ### v7.7.7 highlights
 
@@ -300,6 +319,6 @@ maintenance, and release infrastructure.
 
 <a id="-license"></a>
 
-## License
+## Licensing
 
-AVA Core is MIT-licensed. See [LICENSE](LICENSE).
+AVA Core and its telephony features use the [MIT License](LICENSE). AVA Bot is one separate, optional service under the [Elastic License 2.0](ava_bot/LICENSE), including its chat channels and agent lane (`ava_bot/harness/`). Enabling AVA Bot runs this non-MIT component; the agent lane requires its own installation intent and enablement. Administrators can run MIT Core and telephony independently. Upgrades never install an absent optional service.

@@ -23,3 +23,9 @@ Media URIs used by Asterisk:
 ## Licensing
 
 These prompt assets are provided under this repository’s license (same as the codebase).
+
+## Call AVA authentication prompts
+
+`aava-phone-enter.ulaw` says “Enter your six digit PIN, followed by pound.”
+`aava-phone-refused.ulaw` says “Access unavailable. Goodbye.”
+Both recordings were synthesized offline with the eSpeak NG 1.52 English US formant voice at 152 words per minute and converted to mono 8 kHz G.711 µ-law. They are static, contain no caller information, and install through the same media copy as the outbound prompts. Asterisk serves them from `sound:ai-generated/` before any model connection.

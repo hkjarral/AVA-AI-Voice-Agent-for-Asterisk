@@ -1,0 +1,14 @@
+{
+  "extensions": {
+    "internal": {
+      "102": {
+        "dial_string": "PJSIP/102",
+        "transfer": true
+      }
+    }
+  },
+  "transfer": {
+    "deferred_audio_drain_timeout_sec": 0,
+    "deferred_audio_drain_quiet_ms": 0
+  }
+}

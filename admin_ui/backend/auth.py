@@ -1,3 +1,4 @@
+from services.route_policy import AUTHENTICATED, PUBLIC, policy
 import os
 import asyncio
 import logging
@@ -5,11 +6,14 @@ import sqlite3
 from pathlib import Path
 import json
 import secrets
+import hmac
+from services.accounts import AccountStore, ROLE_CAPABILITIES
+from services.principal import named_user, session
 from datetime import datetime, timedelta
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from passlib.context import CryptContext
 from jose import JWTError, jwt
 from services.fs import atomic_write_text
@@ -39,7 +43,8 @@ ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 24 hours
 pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 
-router = APIRouter()
+from services.private_inputs import PrivateInputRoute
+router = APIRouter(route_class=PrivateInputRoute)
 _pair_throttle = LoginThrottle()
 _username_throttle = LoginThrottle(max_failures=20, capacity=None)
 _unregistered_throttle = LoginThrottle(max_failures=20)
@@ -63,16 +68,23 @@ class TokenData(BaseModel):
 
 class User(BaseModel):
     username: str
+    role: str = "admin"
+    capabilities: list[str] = Field(default_factory=lambda: sorted(ROLE_CAPABILITIES["admin"]))
+    is_recovery: bool = True
     disabled: Optional[bool] = None
     must_change_password: Optional[bool] = False
 
 class UserInDB(User):
+    previous_sessions_revoked: bool = False
     hashed_password: str
+    account_id: str = "recovery"
+    token_version: int = 0
+    session_generation: str = ""
     must_change_password: Optional[bool] = False
 
 class ChangePasswordRequest(BaseModel):
     old_password: str
-    new_password: str
+    new_password: str = Field(min_length=10, max_length=1024)
 
 # --- Helper Functions ---
 
@@ -157,15 +169,18 @@ def ensure_default_user() -> "str | None":
         return password
 
     # --- Existing-file path: rotate if the legacy admin/admin default is still in place.
-    with open(USERS_PATH, "r") as f:
-        users = json.load(f)
+    users, available = read_login_directory()
+    if not available:
+        logging.getLogger(__name__).error("Host recovery credentials are unreadable; repair users.json to restore recovery login.")
+        return None
 
     admin = users.get("admin", {})
-    if admin and verify_password("admin", admin.get("hashed_password", "")):
+    if isinstance(admin, dict) and admin.get("hashed_password") and _recovery_password_matches("admin", admin["hashed_password"]):
         # Legacy default still active — regenerate and save.
         password = secrets.token_urlsafe(16)
         admin["hashed_password"] = get_password_hash(password)
         admin["must_change_password"] = True
+        admin["previous_sessions_revoked"] = True
         users["admin"] = admin
         with open(USERS_PATH, "w") as f:
             json.dump(users, f, indent=2)
@@ -186,18 +201,59 @@ def load_users():
         return {}
 
     with open(USERS_PATH, "r") as f:
-        return json.load(f)
+        users = json.load(f)
+    if not isinstance(users, dict):
+        raise ValueError('Invalid recovery directory')
+    return users
+
+
+def read_login_directory():
+    try:
+        return load_users(), True
+    except (OSError, ValueError):
+        return {}, False
+
+
+def _recovery_password_matches(password, digest):
+    try:
+        return verify_password(password, digest)
+    except (TypeError, ValueError):
+        return False
+
+
+def recovery_password_version(name, digest):
+    return hmac.new(SECRET_KEY.encode(), ('recovery-password\0' + name + '\0' + digest).encode(), 'sha256').hexdigest()
+
+
+def remember_recovery_versions():
+    users, available = read_login_directory()
+    if available:
+        for name, entry in users.items():
+            if isinstance(entry,dict) and isinstance(entry.get('hashed_password'),str):
+                AccountStore().accept_legacy_version(name, recovery_password_version(name,entry['hashed_password']))
+
 
 def save_users(users):
     os.makedirs(os.path.dirname(USERS_PATH), exist_ok=True)
     atomic_write_text(os.path.realpath(USERS_PATH), json.dumps(users, indent=2), preserve_owner=True)
 
-def get_user(username: str):
-    users = load_users()
+_RECOVERY_DIRECTORY_ERROR = "Host recovery credentials are unreadable. Repair users.json."
+
+
+def _recovery_user(users: dict, username: str):
     if username in users:
-        user_dict = users[username]
-        return UserInDB(**user_dict)
+        try:
+            return UserInDB(**users[username])
+        except (ValueError,TypeError):
+            raise HTTPException(503, _RECOVERY_DIRECTORY_ERROR) from None
     return None
+
+
+def get_user(username: str):
+    users, available = read_login_directory()
+    if not available:
+        raise HTTPException(503, _RECOVERY_DIRECTORY_ERROR)
+    return _recovery_user(users, username)
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     to_encode = data.copy()
@@ -210,36 +266,19 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     return encoded_jwt
 
 async def get_current_user(request: Request, token: str = Depends(oauth2_scheme)):
-    credentials_exception = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Could not validate credentials",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        username: str = payload.get("sub")
-        if username is None:
-            raise credentials_exception
-        token_data = TokenData(username=username)
-    except JWTError:
-        raise credentials_exception
-
-    user = get_user(token_data.username)
-    if user is None:
-        raise credentials_exception
-
-    # 403 gate: block protected endpoints until the user changes their one-time password.
-    # _EXEMPT_PATHS allows the user to reach change-password and me to complete the rotation.
-    if user.must_change_password and request.url.path not in _EXEMPT_PATHS:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Password change required before using the API",
-        )
-
-    # Older sessions predate jti. Their validated claims still identify the
-    # session without using its bearer credential as a counter key.
-    request.state.password_budget_id = payload.get("jti") or json.dumps(payload, sort_keys=True)
+    principal, user = await session(request, token)
+    if (not principal.is_admin and request.url.path not in _EXEMPT_PATHS
+            and not getattr(request.state, "ava_policy_admitted", False)):
+        raise HTTPException(403, "Administrator access required")
     return user
+
+
+async def config_actor_dependency(user=Depends(get_current_user)):
+    from services.config_actor import actor_from_user, actor_scope
+
+    with actor_scope(actor_from_user(user)):
+        yield user
+
 
 # --- Routes ---
 
@@ -252,10 +291,20 @@ def check_password_budget(retry_after: int) -> None:
         )
 
 
-def _verify_login(username: str, password: str):
-    user = get_user(username)
-    matched = verify_password(password, user.hashed_password if user else _dummy_password_hash)
-    return user, matched
+def _verify_login(username: str, password: str) -> tuple[Optional[UserInDB], bool, bool]:
+    entries, available = read_login_directory()
+    if username in entries:
+        user = _recovery_user(entries, username)
+    else:
+        user = None
+        snapshot = AccountStore().credential_snapshot(username=username)
+        if snapshot and not any(name.casefold() == username.casefold() for name in entries):
+            account, password_hash = snapshot
+            user = named_user(account, password_hash)
+            user.disabled = account.disabled
+    matched = _recovery_password_matches(password, user.hashed_password if user else _dummy_password_hash)
+    matched = matched and bool(user) and not user.disabled
+    return user, matched, available
 
 
 async def verify_session_password(request: Request, user: UserInDB, password: str, *, changing=False) -> None:
@@ -277,14 +326,16 @@ async def verify_export_password(request: Request, user: UserInDB, password: str
 
 
 @router.post("/login", response_model=Token)
+@policy(PUBLIC)
 async def login_for_access_token(request: Request, form_data: OAuth2PasswordRequestForm = Depends()):
-    username = form_data.username.lower()
+    username = form_data.username.casefold()
     address = client_address(raw_http_peer(request), ", ".join(request.headers.getlist("x-forwarded-for")),
                              os.getenv("AAVA_TRUSTED_PROXIES", ""))
     account_key = login_label(username)
     address_key = login_label(address)
     pair = (account_key, address_key)
-    origins = Path(USERS_PATH).with_name("login_origins.db")
+    from services.admin_state import state_path
+    origins = state_path("login_origins.db", legacy=Path(USERS_PATH).with_name("login_origins.db"))
 
     try:
         known = await asyncio.to_thread(known_login_origin, origins, username, address)
@@ -308,12 +359,14 @@ async def login_for_access_token(request: Request, form_data: OAuth2PasswordRequ
 
     async with _account_guards[hash(username) % len(_account_guards)], _login_guards[hash(address) % len(_login_guards)]:
         check_origin_budget()
-        user, matched = await asyncio.to_thread(_verify_login, form_data.username, form_data.password)
+        user, matched, recovery_available = await asyncio.to_thread(_verify_login, form_data.username, form_data.password)
         if not user or not matched:
             # Keep real account budgets outside the capped pool of arbitrary names.
             (_username_throttle if user else _unregistered_throttle).record_failure(account_key)
             (_known_pair_throttle if known else _pair_throttle).record_failure(pair)
             _address_throttle.record_failure(address_key)
+            if not recovery_available:
+                raise HTTPException(503, _RECOVERY_DIRECTORY_ERROR)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Incorrect username or password",
@@ -326,24 +379,32 @@ async def login_for_access_token(request: Request, form_data: OAuth2PasswordRequ
     except (OSError, sqlite3.Error):
         logging.getLogger(__name__).warning("Could not remember a successful login origin")
 
-    # Check if user needs to change password
-    users = load_users()
-    user_dict = users.get(user.username, {})
-    must_change = user_dict.get("must_change_password", False)
-    
-    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = create_access_token(
-        data={"sub": user.username}, expires_delta=access_token_expires
-    )
+    must_change = user.must_change_password
+    claims = {"sub": user.username, "pv": recovery_password_version(user.username,user.hashed_password)} if user.is_recovery else {"sub": "u:" + user.account_id, "tv": user.token_version}
+    if not user.is_recovery and user.session_generation:
+        claims["ag"] = user.session_generation
+    access_token = create_access_token(data=claims, expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES))
     return {"access_token": access_token, "token_type": "bearer", "must_change_password": must_change}
 
 @router.post("/change-password")
+@policy(AUTHENTICATED)
 async def change_password(
     request: ChangePasswordRequest,
     http_request: Request,
     current_user: UserInDB = Depends(get_current_user)
 ):
     await verify_session_password(http_request, current_user, request.old_password, changing=True)
+    if not current_user.is_recovery:
+        from services.config_actor import actor_from_user
+        try:
+            await asyncio.to_thread(lambda: AccountStore().set_password(current_user.account_id, request.new_password,
+                                                                        expected_hash=current_user.hashed_password,
+                                                                        actor=actor_from_user(current_user)))
+        except KeyError:
+            raise HTTPException(404, "User not found") from None
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return {"status": "success", "message": "Password updated successfully"}
     new_hash = await asyncio.to_thread(get_password_hash, request.new_password)
     users = load_users()
     user_dict = users.get(current_user.username)
@@ -355,10 +416,12 @@ async def change_password(
     # Update password and clear must_change_password flag
     users[current_user.username]["hashed_password"] = new_hash
     users[current_user.username]["must_change_password"] = False
+    users[current_user.username]["previous_sessions_revoked"] = True
     save_users(users)
     
     return {"status": "success", "message": "Password updated successfully"}
 
 @router.get("/me", response_model=User)
+@policy(AUTHENTICATED)
 async def read_users_me(current_user: User = Depends(get_current_user)):
     return current_user

@@ -35,13 +35,14 @@ describe('configCache', () => {
         expect(axios.get).toHaveBeenCalledTimes(2);
     });
 
-    it.each(['/api/config/yaml', '/api/wizard/save', '/api/config/import'])(
-        'invalidates the cache when a config write to %s succeeds',
-        async (url) => {
+    it.each([['post','/api/config/yaml'], ['post','/api/wizard/save'], ['post','/api/config/import'],
+        ['put','/api/chat/business-profile']])(
+        'invalidates the cache when a %s config write to %s succeeds',
+        async (method,url) => {
             vi.mocked(axios.get).mockResolvedValue({ data: { content: 'k: 1' } });
             await loadConfigYaml();
             expect(getCachedConfig()).not.toBeNull();
-            handleConfigWrite({ config: { method: 'post', url } });
+            handleConfigWrite({ config: { method, url } });
             expect(getCachedConfig()).toBeNull(); // any config writer drops the shared cache
         }
     );

@@ -7,10 +7,9 @@ import (
 )
 
 func TestLegacyReleaseComposeDoesNotRequirePairingVolumes(t *testing.T) {
-	contents, err := os.ReadFile(filepath.Join("..", "..", "..", "docker-compose.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	// A 7.x release has no optional-package trust mounts. Keep this fixture
+	// independent of the current 8.x Compose topology.
+	contents := []byte("services:\n  ai_engine:\n    image: fixture/engine:7\n")
 	features, err := pairingFeatures(string(contents))
 	if err != nil || features != 0 {
 		t.Fatalf("legacy Compose must not require trust volumes: %d %v", features, err)

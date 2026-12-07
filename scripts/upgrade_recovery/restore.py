@@ -773,16 +773,18 @@ class Runtime:
             raise Refused("The local Docker socket cannot be verified.")
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
             peer.connect(path)
-            pid, _, _ = struct.unpack(
+            pid, uid, _ = struct.unpack(
                 "3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
             )
-        if (
-            pid <= 1
-            or Path("/proc/" + str(pid) + "/comm").read_text().strip() != "dockerd"
-        ):
+        try:
+            daemon_pid = backup_module._dockerd_peer_pid(Path(path), pid, uid)
+            if daemon_pid <= 1:
+                raise common.Refused('Invalid daemon process')
+        except common.Refused:
             raise Refused(
                 "The socket is forwarded or does not lead directly to local dockerd."
-            )
+            ) from None
+        self._daemon_pid = daemon_pid
 
     def run(self, args, cwd=None, input_bytes=None, input_file=None, timeout=600):
         try:

@@ -1,212 +1,169 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import {
-    LayoutDashboard,
-    Server,
-    Workflow,
-    Wrench,
-    Plug,
-    Sliders,
-    Activity,
-    Zap,
-    Brain,
-    Radio,
-    Globe,
-    Container,
-    FileText,
-    Terminal,
-    AlertTriangle,
-    Code,
-    HelpCircle,
-    HardDrive,
-    ArrowUpCircle,
-    Phone,
-    CalendarClock,
-    Search,
-} from 'lucide-react';
+import { MessageCircle, Search } from 'lucide-react';
+import { useAuth } from '../auth/AuthContext';
+import { openAskAva } from './assistant/AskAvaDrawer';
+import { NAV, topologyPage, type NavItem, visibleItem } from './layout/nav';
+import { Modal } from './ui/Modal';
+import { TextInput } from './ui/TextInput';
 
-type PageEntry = {
-    label: string;
-    path: string;
-    icon: React.ComponentType<{ className?: string }>;
-    group: string;
-    keywords?: string[];
-};
+// Topology is a view of Home with its own palette destination.
+const paletteGroups = NAV.map(group => group.title === 'Overview'
+    ? { ...group, items: [...group.items, topologyPage] } : group);
 
-const pages: PageEntry[] = [
-    { label: 'Dashboard', path: '/', icon: LayoutDashboard, group: 'Overview' },
-    { label: 'Call History', path: '/history', icon: Phone, group: 'Overview', keywords: ['calls', 'phone'] },
-    { label: 'Call Scheduling', path: '/scheduling', icon: CalendarClock, group: 'Overview', keywords: ['schedule', 'calendar'] },
-    { label: 'Setup Wizard', path: '/wizard', icon: Zap, group: 'Overview', keywords: ['setup', 'onboard'] },
-    { label: 'Providers', path: '/providers', icon: Server, group: 'Core Configuration', keywords: ['api', 'openai', 'google'] },
-    { label: 'Pipelines', path: '/pipelines', icon: Workflow, group: 'Core Configuration', keywords: ['flow'] },
-    { label: 'Audio Profiles', path: '/profiles', icon: Sliders, group: 'Core Configuration', keywords: ['audio', 'voice'] },
-    { label: 'Tools', path: '/tools', icon: Wrench, group: 'Core Configuration', keywords: ['function'] },
-    { label: 'MCP', path: '/mcp', icon: Plug, group: 'Core Configuration', keywords: ['model context'] },
-    { label: 'Voice Activity Detection', path: '/vad', icon: Activity, group: 'Advanced', keywords: ['vad', 'silence'] },
-    { label: 'Streaming', path: '/streaming', icon: Zap, group: 'Advanced', keywords: ['stream', 'real-time'] },
-    { label: 'LLM Defaults', path: '/llm', icon: Brain, group: 'Advanced', keywords: ['model', 'temperature'] },
-    { label: 'Audio Transport', path: '/transport', icon: Radio, group: 'Advanced', keywords: ['rtp', 'codec'] },
-    { label: 'Barge-in', path: '/barge-in', icon: AlertTriangle, group: 'Advanced', keywords: ['interrupt'] },
-    { label: 'Environment', path: '/env', icon: Globe, group: 'System', keywords: ['env', 'variables', 'config'] },
-    { label: 'Docker Services', path: '/docker', icon: Container, group: 'System', keywords: ['container', 'service'] },
-    { label: 'Asterisk', path: '/asterisk', icon: Phone, group: 'System', keywords: ['pbx', 'sip'] },
-    { label: 'Models', path: '/models', icon: HardDrive, group: 'System', keywords: ['download', 'local'] },
-    { label: 'Updates', path: '/updates', icon: ArrowUpCircle, group: 'System', keywords: ['upgrade', 'version'] },
-    { label: 'Logs', path: '/logs', icon: FileText, group: 'System', keywords: ['log', 'debug'] },
-    { label: 'Terminal', path: '/terminal', icon: Terminal, group: 'System', keywords: ['shell', 'console'] },
-    { label: 'Raw YAML', path: '/yaml', icon: Code, group: 'Danger Zone', keywords: ['config', 'edit'] },
-    { label: 'Help', path: '/help', icon: HelpCircle, group: 'Support', keywords: ['docs', 'faq'] },
-];
+export const openCommandPalette = () => window.dispatchEvent(new Event('ava:search'));
+function matches(text: string, query: string) {
+    let index = 0;
+    for (const char of text.toLowerCase()) if (char === query[index]) index++;
+    return index === query.length;
+}
 
-const CommandPalette: React.FC = () => {
+export default function CommandPalette() {
     const [open, setOpen] = useState(false);
     const [query, setQuery] = useState('');
-    const [selectedIndex, setSelectedIndex] = useState(0);
-    const inputRef = useRef<HTMLInputElement>(null);
-    const listRef = useRef<HTMLDivElement>(null);
+    const [index, setIndex] = useState(0);
+    const access = useAuth();
     const navigate = useNavigate();
-
-    const isFuzzyMatch = (text: string, query: string): boolean => {
-        let queryIdx = 0;
-        const queryLower = query.toLowerCase();
-        const textLower = text.toLowerCase();
-        for (const char of textLower) {
-            if (char === queryLower[queryIdx]) queryIdx++;
-        }
-        return queryIdx === queryLower.length;
-    };
-
-    const filtered = useMemo(() => {
-        if (!query) return pages;
-        return pages.filter(p =>
-            isFuzzyMatch(p.label, query) ||
-            isFuzzyMatch(p.group, query) ||
-            isFuzzyMatch(p.path, query) ||
-            (p.keywords || []).some(k => isFuzzyMatch(k, query))
-        );
-    }, [query]);
-
-    const close = useCallback(() => {
-        setOpen(false);
-        setQuery('');
-        setSelectedIndex(0);
-    }, []);
-
-    const selectItem = useCallback((index: number) => {
-        const item = filtered[index];
-        if (item) {
-            navigate(item.path);
-            close();
-        }
-    }, [filtered, navigate, close]);
-
+    const input = useRef<HTMLInputElement>(null);
+    const results = useRef<HTMLDivElement>(null);
+    const search = query.trim().toLowerCase();
+    const items = useMemo(
+        () =>
+            paletteGroups.flatMap(group =>
+                group.items
+                    .filter(
+                        item =>
+                            visibleItem(item, access) &&
+                            (!search ||
+                                [item.label, item.path, group.title, ...(item.keywords ?? [])].some(text =>
+                                    matches(text, search)
+                                ))
+                    )
+                    .map(item => ({ item, group: group.title }))
+            ),
+        [access.isAdmin, access.capabilities, search]
+    );
+    const ask =
+        access.capabilities.includes('calls.read') &&
+        (!items.length || !search || matches('Ask AVA', search));
+    const count = items.length + Number(ask);
+    const selected = Math.min(index, count - 1);
     useEffect(() => {
-        const handler = (e: KeyboardEvent) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
-                e.preventDefault();
-                setOpen(prev => !prev);
+        const show = () => {
+            setQuery('');
+            setIndex(0);
+            setOpen(true);
+        };
+        const shortcut = (event: KeyboardEvent) => {
+            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+                event.preventDefault();
+                if (open) setOpen(false);
+                else show();
             }
         };
-        window.addEventListener('keydown', handler);
-        return () => window.removeEventListener('keydown', handler);
-    }, []);
-
-    useEffect(() => {
-        if (open) {
-            inputRef.current?.focus();
-        }
+        window.addEventListener('ava:search', show);
+        window.addEventListener('keydown', shortcut);
+        return () => {
+            window.removeEventListener('ava:search', show);
+            window.removeEventListener('keydown', shortcut);
+        };
     }, [open]);
-
     useEffect(() => {
-        setSelectedIndex(0);
-    }, [query]);
-
+        if (open) input.current?.focus();
+    }, [open]);
     useEffect(() => {
-        const el = listRef.current?.children[selectedIndex] as HTMLElement | undefined;
-        el?.scrollIntoView({ block: 'nearest' });
-    }, [selectedIndex]);
-
-    const handleKeyDown = (e: React.KeyboardEvent) => {
-        if (e.key === 'ArrowDown') {
-            e.preventDefault();
-            setSelectedIndex(i => Math.min(i + 1, filtered.length - 1));
-        } else if (e.key === 'ArrowUp') {
-            e.preventDefault();
-            setSelectedIndex(i => Math.max(i - 1, 0));
-        } else if (e.key === 'Enter') {
-            e.preventDefault();
-            selectItem(selectedIndex);
-        } else if (e.key === 'Escape') {
-            close();
-        }
-    };
-
-    if (!open) return null;
-
+        results.current?.children[selected]?.scrollIntoView?.({ block: 'nearest' });
+    }, [selected]);
+    function hit(item: NavItem) {
+        setOpen(false);
+        if (!item.external) navigate(item.path);
+    }
+    function askAva() {
+        setOpen(false);
+        openAskAva(query.trim() ? { question: query.trim() } : undefined);
+    }
     return (
-        <div className="fixed inset-0 z-50 flex items-start justify-center pt-[20vh]" onClick={close}>
-            <div className="fixed inset-0 bg-black/50 backdrop-blur-sm" />
-            <div
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby="command-palette-title"
-                className="relative w-full max-w-lg bg-card border border-border rounded-xl shadow-2xl overflow-hidden"
-                onClick={e => e.stopPropagation()}
-            >
-                <h2 id="command-palette-title" className="sr-only">Command Palette</h2>
-                <div className="flex items-center gap-3 px-4 py-3 border-b border-border">
-                    <Search className="w-5 h-5 text-muted-foreground shrink-0" />
-                    <input
-                        ref={inputRef}
-                        type="text"
-                        placeholder="Search pages..."
-                        className="flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
-                        value={query}
-                        onChange={e => setQuery(e.target.value)}
-                        onKeyDown={handleKeyDown}
-                    />
-                    <kbd className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground bg-muted rounded border border-border">
-                        ESC
-                    </kbd>
-                </div>
-
-                <div ref={listRef} className="max-h-80 overflow-y-auto py-2">
-                    {filtered.length === 0 ? (
-                        <div className="px-4 py-8 text-center text-sm text-muted-foreground">
-                            No pages found
-                        </div>
-                    ) : (
-                        filtered.map((page, i) => {
-                            const Icon = page.icon;
-                            return (
-                                <button
-                                    key={page.path}
-                                    className={`w-full flex items-center gap-3 px-4 py-2.5 text-sm text-left transition-colors ${
-                                        i === selectedIndex
-                                            ? 'bg-accent text-accent-foreground'
-                                            : 'text-foreground hover:bg-accent/50'
-                                    }`}
-                                    onClick={() => selectItem(i)}
-                                    onMouseEnter={() => setSelectedIndex(i)}
-                                >
-                                    <Icon className="w-4 h-4 text-muted-foreground shrink-0" />
-                                    <span className="flex-1">{page.label}</span>
-                                    <span className="text-xs text-muted-foreground">{page.group}</span>
-                                </button>
+        <Modal isOpen={open} onClose={() => setOpen(false)} title="Command Palette">
+            <div className="flex items-center gap-2">
+                <Search size={18} aria-hidden="true" />
+                <TextInput
+                    ref={input}
+                    aria-label="Search or ask AVA"
+                    placeholder="Search or ask AVA"
+                    value={query}
+                    maxLength={4000}
+                    className="w-full rounded border bg-background px-3 py-2 text-sm"
+                    onChange={event => {
+                        setQuery(event.target.value);
+                        setIndex(0);
+                    }}
+                    onKeyDown={event => {
+                        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                            event.preventDefault();
+                            setIndex(
+                                Math.max(
+                                    0,
+                                    Math.min(count - 1, selected + (event.key === 'ArrowDown' ? 1 : -1))
+                                )
                             );
-                        })
-                    )}
-                </div>
-
-                <div className="flex items-center gap-4 px-4 py-2 border-t border-border text-[11px] text-muted-foreground">
-                    <span><kbd className="px-1 py-0.5 rounded bg-muted border border-border">&uarr;&darr;</kbd> Navigate</span>
-                    <span><kbd className="px-1 py-0.5 rounded bg-muted border border-border">Enter</kbd> Open</span>
-                    <span><kbd className="px-1 py-0.5 rounded bg-muted border border-border">Esc</kbd> Close</span>
-                </div>
+                        } else if (event.key === 'Enter' && selected >= 0) {
+                            event.preventDefault();
+                            (results.current?.children[selected] as HTMLElement | undefined)?.click();
+                        }
+                    }}
+                />
             </div>
-        </div>
+            <div ref={results} aria-label="Search results" className="mt-3 max-h-[50vh] overflow-y-auto">
+                {items.map(({ item, group }, i) => {
+                    const content = (
+                        <>
+                            <item.icon size={16} aria-hidden="true" />
+                            <span className="flex-1 text-left">{item.label}</span>
+                            <small>{group}</small>
+                        </>
+                    );
+                    const style = `w-full flex items-center gap-2 px-3 py-2 rounded-md text-sm ${i === selected ? 'bg-accent' : ''}`;
+                    return item.external ? (
+                        <a
+                            key={item.path}
+                            href={item.path}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onMouseEnter={() => setIndex(i)}
+                            onClick={() => hit(item)}
+                            className={style}
+                        >
+                            {content}
+                        </a>
+                    ) : (
+                        <button
+                            key={item.path}
+                            type="button"
+                            onMouseEnter={() => setIndex(i)}
+                            onClick={() => hit(item)}
+                            className={style}
+                        >
+                            {content}
+                        </button>
+                    );
+                })}
+                {ask && (
+                    <button
+                        type="button"
+                        onMouseEnter={() => setIndex(items.length)}
+                        onClick={askAva}
+                        className={`flex items-center gap-2 w-full p-2 rounded-md text-sm ${selected === items.length ? 'bg-accent' : ''}`}
+                    >
+                        <MessageCircle size={16} />
+                        {query.trim() ? `Ask AVA: ${query.trim()}` : 'Ask AVA'}
+                    </button>
+                )}
+            </div>
+            {!count && (
+                <p role="status" className="text-sm text-muted-foreground">
+                    No matching pages
+                </p>
+            )}
+        </Modal>
     );
-};
-
-export default CommandPalette;
+}

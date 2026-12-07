@@ -1,0 +1,5 @@
+{
+    "endpoint": "/api/config/yaml",
+    "ordinary": {"content": "# Operator note\nsettings: {}\n"},
+    "repair": {"content": "logging: {}\n", "repair_revision": "test-repair-id"}
+}

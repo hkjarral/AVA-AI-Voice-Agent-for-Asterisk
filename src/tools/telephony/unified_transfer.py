@@ -703,6 +703,7 @@ class UnifiedTransferTool(Tool):
                 transfer_state={"dialplan": "blind_transferred", "extension": "transferring",
                                 "queue": "in_queue", "ringgroup": "in_ringgroup"}[transfer_type],
                 require_valid_target=transfer_type == "dialplan",
+                attempt_id=action.get("id"),
                 expected_deferred_id=None if action.get("_immediate") else action.get("id"),
             )
 
@@ -718,6 +719,7 @@ class UnifiedTransferTool(Tool):
         description: str,
         *,
         dialplan_context: Optional[str] = None,
+        attempt_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Transfer to a direct extension using ARI redirect.
@@ -747,6 +749,7 @@ class UnifiedTransferTool(Tool):
             description=description,
             transfer_type="extension",
             dialplan_context=dialplan_context,
+            attempt_id=attempt_id,
             transfer_state="transferring",
         )
     
@@ -757,6 +760,7 @@ class UnifiedTransferTool(Tool):
         description: str,
         *,
         dialplan_context: Optional[str] = None,
+        attempt_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Transfer to a queue using ARI continue to FreePBX ext-queues context.
@@ -785,6 +789,7 @@ class UnifiedTransferTool(Tool):
             description=description,
             transfer_type="queue",
             dialplan_context=dialplan_context,
+            attempt_id=attempt_id,
             transfer_state="in_queue",
         )
     
@@ -795,6 +800,7 @@ class UnifiedTransferTool(Tool):
         description: str,
         *,
         dialplan_context: Optional[str] = None,
+        attempt_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Transfer to a ring group using ARI continue to FreePBX ext-group context.
@@ -823,6 +829,7 @@ class UnifiedTransferTool(Tool):
             description=description,
             transfer_type="ringgroup",
             dialplan_context=dialplan_context,
+            attempt_id=attempt_id,
             transfer_state="in_ringgroup",
         )
 

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { toast } from 'sonner';
 import EnvPage from './EnvPage';
+import originalRequest from '../__payloads__/EnvPage.json';
 
 vi.mock('axios');
 const mocks = vi.hoisted(() => ({
@@ -13,7 +14,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('../../auth/AuthContext', () => ({ useAuth: () => mocks.auth }));
 vi.mock('../../hooks/useConfirmDialog', () => ({ useConfirmDialog: () => ({ confirm: mocks.confirm }) }));
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { custom: vi.fn(), success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() } }));
 type Reply = { data: unknown };
 const deferred = <T,>() => {
     let resolve!: (value: T) => void;
@@ -32,7 +33,8 @@ const calls = (url: string) => vi.mocked(axios.get).mock.calls.filter(([path]) =
 beforeEach(() => {
     vi.resetAllMocks();
     mocks.auth = { token: 'synthetic-A', loading: false };
-    mocks.confirm.mockResolvedValue(false);
+    // Apply always confirms with its impact (S14); these tests exercise what happens after approval.
+    mocks.confirm.mockResolvedValue(true);
     window.history.replaceState(null, '', '/env#system');
     Element.prototype.scrollIntoView = vi.fn();
     readEnv = async () => ({ data: env });
@@ -55,10 +57,10 @@ describe('Environment action ownership', () => {
         readStatus = async () => ({ data: { apply_plan: [{ service: 'admin_ui', method: 'restart', endpoint: '/api/system/containers/admin_ui/restart' }], pending_restart: true } });
         render(page());
         await flush();
-        fireEvent.click(screen.getByRole('button', { name: 'Apply Changes' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
         await flush();
         expect(calls('/api/config/env/status')).toHaveLength(1);
-        expect(screen.getByRole('button', { name: 'Apply Changes' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Apply changes' })).toBeDisabled();
         expect(toast.info).toHaveBeenCalledWith('Admin UI restart requested. Refresh after it returns to verify pending changes.');
         expect(toast.success).not.toHaveBeenCalledWith('Changes applied');
     });
@@ -68,10 +70,10 @@ describe('Environment action ownership', () => {
         vi.mocked(axios.post).mockResolvedValue({ data: { status: 'warning', message: 'Synthetic active-call guard' } });
         render(page());
         await flush();
-        fireEvent.click(screen.getByRole('button', { name: 'Apply Changes' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
         await flush();
         expect(axios.post).toHaveBeenCalledTimes(1);
-        expect(screen.getByRole('button', { name: 'Apply Changes' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Apply changes' })).toBeDisabled();
         expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
         expect(toast.success).not.toHaveBeenCalledWith('Changes applied');
     });
@@ -80,9 +82,9 @@ describe('Environment action ownership', () => {
         vi.mocked(axios.post).mockRejectedValue(new Error('Synthetic lost response'));
         render(page());
         await flush();
-        fireEvent.click(screen.getByRole('button', { name: 'Apply Changes' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
         await flush();
-        expect(screen.getByRole('button', { name: 'Apply Changes' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Apply changes' })).toBeDisabled();
         expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
     });
 
@@ -93,17 +95,18 @@ describe('Environment action ownership', () => {
         vi.mocked(axios.post).mockReturnValueOnce(save.promise);
         render(page());
         await flush();
+        fireEvent.change(screen.getByLabelText('Tool Diagnostic Redaction'), {target:{value:'show_routing'}});
         fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await flush();
         expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
         await act(async () => { save.reject(new Error('Synthetic lost save response')); });
-        expect(screen.getByRole('button', { name: 'Apply Changes' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Apply changes' })).toBeDisabled();
         expect(screen.getByText(/Apply status is unknown/)).toBeInTheDocument();
         if (initialPlan.length) expect(screen.getByText('Pending changes require restart of: ai_engine')).toBeInTheDocument();
         readStatus = async () => ({ data: { apply_plan: [{ service: 'admin_ui', method: 'restart', endpoint: '/api/system/containers/admin_ui/restart' }], pending_restart: true } });
         fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
         await flush();
-        expect(screen.getByRole('button', { name: 'Apply Changes' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: 'Apply changes' })).toBeEnabled();
         expect(screen.getByText('Pending changes require restart of: admin_ui')).toBeInTheDocument();
         expect(axios.post).toHaveBeenCalledTimes(1);
     });
@@ -113,7 +116,7 @@ describe('Environment action ownership', () => {
         vi.mocked(axios.post).mockReturnValue(pending.promise);
         render(page());
         await flush();
-        fireEvent.click(screen.getByRole('button', { name: 'Apply Changes' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
         await flush();
         expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
         expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
@@ -123,7 +126,7 @@ describe('Environment action ownership', () => {
         expect(axios.post).toHaveBeenCalledTimes(1);
         expect(calls('/api/config/env')).toHaveLength(1);
         await act(async () => { pending.resolve({ data: { status: 'success' } }); });
-        expect(screen.getByRole('button', { name: 'Apply Changes' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: 'Apply changes' })).toBeEnabled();
         expect(screen.getByText('Pending changes require restart of: ai_engine')).toBeInTheDocument();
         expect(toast.success).not.toHaveBeenCalledWith('Changes applied');
     });
@@ -132,9 +135,9 @@ describe('Environment action ownership', () => {
         render(page());
         await flush();
         readStatus = async () => ({ data: { apply_plan: [], pending_restart: false } });
-        fireEvent.click(screen.getByRole('button', { name: 'Apply Changes' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
         await flush();
-        expect(screen.getByRole('button', { name: 'Apply Changes' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Apply changes' })).toBeDisabled();
         expect(toast.success).toHaveBeenCalledWith('Changes applied');
     });
 
@@ -142,15 +145,15 @@ describe('Environment action ownership', () => {
         render(page());
         await flush();
         readStatus = async () => { throw new Error('Synthetic status failure'); };
-        fireEvent.click(screen.getByRole('button', { name: 'Apply Changes' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
         await flush();
-        expect(screen.getByRole('button', { name: 'Apply Changes' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Apply changes' })).toBeDisabled();
         expect(screen.getByText(/Apply status is unknown/)).toBeInTheDocument();
         expect(toast.success).not.toHaveBeenCalledWith('Changes applied');
         readStatus = async () => ({ data: { apply_plan: plan, pending_restart: true } });
         fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
         await flush();
-        expect(screen.getByRole('button', { name: 'Apply Changes' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: 'Apply changes' })).toBeEnabled();
     });
 
     it('locks the draft before redaction consent and does not submit after unmount', async () => {
@@ -169,6 +172,7 @@ describe('Environment action ownership', () => {
     });
 
     it('releases a canceled confirmation without discarding the draft', async () => {
+        mocks.confirm.mockResolvedValue(false);
         render(page());
         await flush();
         fireEvent.change(screen.getByLabelText('Tool Diagnostic Redaction'), { target: { value: 'off' } });
@@ -213,7 +217,7 @@ describe('Environment action ownership', () => {
         readStatus = async () => ({ data: { apply_plan: [{ service: 'admin_ui', method: 'restart', endpoint: '/api/system/containers/admin_ui/restart' }], pending_restart: true } });
         const view = render(page());
         await flush();
-        fireEvent.click(screen.getByRole('button', { name: 'Apply Changes' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
         view.unmount();
         await act(async () => { consent.resolve(true); });
         expect(axios.post).not.toHaveBeenCalled();
@@ -225,7 +229,8 @@ describe('Environment action ownership', () => {
         vi.mocked(axios.post).mockReturnValue(pending.promise);
         const view = render(page());
         await flush();
-        fireEvent.click(screen.getByRole('button', { name: 'Apply Changes' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
+        await vi.waitFor(() => expect(axios.post).toHaveBeenCalledTimes(1));
         view.unmount();
         await act(async () => { pending.resolve({ data: { status: 'success' } }); });
         expect(axios.post).toHaveBeenCalledTimes(1);
@@ -235,9 +240,10 @@ describe('Environment action ownership', () => {
         render(page());
         await flush();
         readStatus = async () => { throw new Error('Synthetic unavailable'); };
+        fireEvent.change(screen.getByLabelText('Tool Diagnostic Redaction'), {target:{value:'show_routing'}});
         fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await flush();
-        expect(screen.getByRole('button', { name: 'Apply Changes' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Apply changes' })).toBeDisabled();
         expect(screen.getByText(/Apply status is unknown/)).toBeInTheDocument();
         expect(screen.getByText('Pending changes require restart of: ai_engine')).toBeInTheDocument();
     });
@@ -247,10 +253,11 @@ describe('Environment action ownership', () => {
         await flush();
         readStatus = async () => { throw new Error('Synthetic unavailable'); };
         vi.mocked(axios.post).mockResolvedValue({ data: { apply_plan: [], changed_keys: [] } });
+        fireEvent.change(screen.getByLabelText('Tool Diagnostic Redaction'), {target:{value:'show_routing'}});
         fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await flush();
         expect(screen.getByText('Pending changes require restart of: ai_engine')).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Apply Changes' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Apply changes' })).toBeDisabled();
         expect(toast.success).not.toHaveBeenCalled();
     });
 
@@ -260,14 +267,14 @@ describe('Environment action ownership', () => {
         vi.mocked(axios.post).mockResolvedValueOnce({ data: { status: 'success' } }).mockResolvedValueOnce({ data: { status: 'warning', message: 'Synthetic active calls' } });
         render(page());
         await flush();
-        fireEvent.click(screen.getByRole('button', { name: 'Apply Changes' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
         await flush();
-        expect(screen.getByRole('button', { name: 'Apply Changes' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Apply changes' })).toBeDisabled();
         readStatus = async () => ({ data: { apply_plan: plan, pending_restart: true } });
         fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
         await flush();
         readStatus = async () => ({ data: { apply_plan: [], pending_restart: false } });
-        fireEvent.click(screen.getByRole('button', { name: 'Apply Changes' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
         await flush();
         expect(vi.mocked(axios.post).mock.calls.filter(([url]) => url.includes('/local_ai_server/'))).toHaveLength(1);
         expect(vi.mocked(axios.post).mock.calls.filter(([url]) => url.includes('/ai_engine/'))).toHaveLength(2);
@@ -322,4 +329,51 @@ it.each([[' EN ', 'en'], ['invalid', 'auto'], ['', 'auto']])('normalizes configu
     readEnv = async () => ({ data: { LOCAL_STT_BACKEND: 'sherpa', SHERPA_MODEL_TYPE: 'offline', SHERPA_SENSE_VOICE_LANGUAGE: raw } });
     render(page());
     expect(await screen.findByLabelText('SenseVoice Language')).toHaveValue(expected);
+});
+
+it('preserves the original scoped environment patch and PBX normalization', async()=>{
+    render(page());
+    await flush();
+    fireEvent.change(screen.getByLabelText('Tool Diagnostic Redaction'), {target:{value:'show_routing'}});
+    fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
+    await flush();
+    expect(axios.post).toHaveBeenCalledWith(originalRequest.endpoint,originalRequest.body,
+        {headers:{Authorization:'Bearer synthetic-A'}});
+});
+
+it('omits a reverted public field, saves the remaining edit and keeps pending service actions', async () => {
+    render(page());
+    await flush();
+    const redaction = screen.getByLabelText('Tool Diagnostic Redaction');
+    fireEvent.change(redaction, {target:{value:'show_routing'}});
+    fireEvent.change(redaction, {target:{value:'strict'}});
+    expect(screen.getByRole('button', {name:'Save Changes'})).toBeDisabled();
+    expect(screen.getByRole('button', {name:'Apply changes'})).toBeEnabled();
+    fireEvent.change(screen.getByLabelText('Retention Days'), {target:{value:'14'}});
+    fireEvent.click(screen.getByRole('button', {name:'Save Changes'}));
+    await flush();
+    const write = vi.mocked(axios.post).mock.calls.find(([url]) => url === '/api/config/env');
+    expect(write?.[1]).toHaveProperty('CALL_HISTORY_RETENTION_DAYS', '14');
+    expect(write?.[1]).not.toHaveProperty('CALL_HISTORY_TOOL_REDACTION_MODE');
+    expect(screen.getByRole('button', {name:'Apply changes'})).toBeEnabled();
+});
+
+it.each(['recovered','failed','unavailable'])('keeps Apply unacknowledged after a normal HTTP200 %s result', async recovery_status => {
+    const data={status:'warning',recovery_status,service_available:recovery_status==='recovered',message:'The new engine did not become ready.',host_command:'unsafe forward recreate',inspection_command:'safe bound inspection',settings_pending:true,remediation:'Undo the saved changes before restarting.'};
+    vi.mocked(axios.post).mockResolvedValue({status:200,data});
+    render(page());
+    await flush();
+    fireEvent.click(screen.getByRole('button',{name:/^Apply changes$/i}));
+    await flush();
+    expect(toast.success).not.toHaveBeenCalledWith('Changes applied');
+    expect(recovery_status==='recovered'?toast.warning:toast.error).toHaveBeenCalledWith(data.message,{description:'The new settings are still saved and will apply when this service next reloads its settings.\nUndo the saved changes before restarting.\nsafe bound inspection'});
+    expect(vi.mocked(axios.post).mock.calls.some(([url])=>String(url).includes('applied'))).toBe(false);
+});
+
+it('retains pending Apply after a structured 409 binding refusal', async () => {
+    vi.mocked(axios.post).mockRejectedValue({response:{status:409,data:{detail:{message:'The saved image tag is unverified.',inspection_command:'safe bound inspection',remediation:'Check saved image identity.',host_command:'unsafe forward recreate'}}}});
+    render(page());await flush();
+    fireEvent.click(screen.getByRole('button',{name:/^Apply changes$/i}));await flush();
+    expect(toast.error).toHaveBeenCalledWith('Service operation refused',{description:'The saved image tag is unverified.\nCheck saved image identity.\nsafe bound inspection'});
+    expect(toast.success).not.toHaveBeenCalledWith('Changes applied');
 });

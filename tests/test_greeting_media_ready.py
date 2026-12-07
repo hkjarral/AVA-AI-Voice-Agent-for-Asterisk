@@ -345,7 +345,9 @@ def test_engine_passes_both_settings_without_activating_old_control(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_explicit_file_playback_does_not_enter_guard(monkeypatch):
+@pytest.mark.parametrize(("purpose", "expected"), [(None, None), ("greeting", "greeting_audio_first_sent"),
+                                                ("model_reply", "reply_audio_first_sent")])
+async def test_explicit_file_playback_does_not_enter_guard(monkeypatch, purpose, expected):
     import src.engine as module
     monkeypatch.setattr(module, 'get_outbound_store', lambda: Mock())
     config = AppConfig(default_provider='local', providers={'local': {'enabled': True}},
@@ -360,8 +362,9 @@ async def test_explicit_file_playback_does_not_enter_guard(monkeypatch):
     session = CallSession(call_id='file', caller_channel_id='file', provider_name='local')
     await engine.session_store.upsert_call(session)
     await engine.on_provider_event({'type': 'AgentAudio', 'call_id': 'file', 'data': b'\x21' * 160,
-                                   'encoding': 'ulaw', 'sample_rate': 8000})
+                                   'encoding': 'ulaw', 'sample_rate': 8000, 'stage_purpose': purpose})
     engine.playback_manager.play_audio.assert_awaited_once()
+    assert engine.playback_manager.play_audio.await_args.kwargs['stage_event'] == expected
     engine.streaming_playback_manager.start_streaming_playback.assert_not_awaited()
     assert not session.greeting_media.claimed
 
@@ -391,7 +394,7 @@ async def test_engine_readiness_requires_current_decoded_inbound_frame(monkeypat
         )
     else:
         engine.rtp_server = SimpleNamespace(
-            get_session_info=lambda _call: {'ssrc': 123}, has_remote_endpoint=lambda _call: True,
+            owns_media_source=lambda _call, ssrc: ssrc == 123,
         )
         await engine._on_transport_pcm('call', b'\x00' * 640, 16000, source='externalmedia', ssrc=123 if valid else 999)
     assert (rig.session.greeting_media.inbound_token is not None) is valid
@@ -567,7 +570,10 @@ async def test_failed_preroll_collects_full_greeting_and_releases_stream_gating(
     sid = await manager.start_streaming_playback('fallback', queue, playback_type=kind,
                                                  source_encoding='ulaw', source_sample_rate=8000)
     info = manager.active_streams['fallback']
+    from src.core.stage_events import StageAudioChunk
     chunks = [bytes([i + 1]) * 160 for i in range(20)]
+    if kind == 'greeting':
+        chunks[0] = StageAudioChunk(chunks[0], 'greeting')
 
     async def produce():
         for chunk in chunks:
@@ -581,6 +587,7 @@ async def test_failed_preroll_collects_full_greeting_and_releases_stream_gating(
         await asyncio.gather(info['streaming_task'], return_exceptions=True)
         playback.assert_awaited_once()
         assert playback.await_args.args == ('fallback', b''.join(chunks), 'streaming-fallback')
+        assert playback.await_args.kwargs['stage_event'] == 'greeting_audio_first_sent'
         assert 'fallback' not in manager.active_streams
         assert not session.tts_tokens
         assert session.audio_capture_enabled
@@ -589,3 +596,25 @@ async def test_failed_preroll_collects_full_greeting_and_releases_stream_gating(
         await asyncio.gather(producer, return_exceptions=True)
         if 'fallback' in manager.active_streams:
             await manager.stop_streaming_playback('fallback')
+
+
+@pytest.mark.asyncio
+async def test_completed_short_provider_turn_passes_its_purpose_to_file_fallback(monkeypatch):
+    import src.engine as module
+    monkeypatch.setattr(module, 'get_outbound_store', lambda: Mock())
+    config = AppConfig(default_provider='local', providers={'local': {'enabled': True}},
+                       asterisk={'host': '127.0.0.1', 'username': 'test', 'password': 'test'},
+                       llm={}, audio_transport='audiosocket')
+    engine = module.Engine(config)
+    # The experimental coalescing branch reads optional runtime attributes.
+    monkeypatch.setitem(vars(config.streaming), 'coalesce_enabled', True)
+    engine.streaming_playback_manager.continuous_stream = False
+    engine.playback_manager.play_audio = AsyncMock(return_value='file')
+    engine._stop_connection_audio = AsyncMock()
+    session = CallSession(call_id='micro', caller_channel_id='micro', provider_name='local')
+    await engine.session_store.upsert_call(session)
+    await engine.on_provider_event({'type': 'AgentAudio', 'call_id': 'micro', 'data': b'\x21'*160,
+                                   'encoding': 'ulaw', 'sample_rate': 8000, 'stage_purpose': 'model_reply'})
+    await engine.on_provider_event({'type': 'AgentAudioDone', 'call_id': 'micro'})
+    engine.playback_manager.play_audio.assert_awaited_once()
+    assert engine.playback_manager.play_audio.await_args.kwargs['stage_event'] == 'reply_audio_first_sent'

@@ -81,20 +81,45 @@ def recovery_help_ref_ok(script: str, latest: str, has_unreleased: bool) -> bool
     return refs == [f"v{latest}"] or (has_unreleased and refs == ["REPLACE_WITH_VERIFIED_RELEASE_OR_RC_TAG"])
 
 
+def declared_version(raw, read_metadata):
+    """Resolve only a literal or the declared src version, without executing code."""
+    tree = ast.parse(raw)
+    values = [key.value for node in ast.walk(tree)
+              if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'FastAPI'
+              for key in node.keywords if key.arg == 'version']
+    if len(values) != 1:
+        raise ValueError('ambiguous application version')
+    value = values[0]
+    if isinstance(value, ast.Name) and value.id == '__version__':
+        imports = [node for node in tree.body if isinstance(node, ast.ImportFrom) and node.module == 'src'
+                   for alias in node.names if alias.name == '__version__' and alias.asname is None]
+        if len(imports) != 1 or any(isinstance(node, ast.Name) and node.id == '__version__' and isinstance(node.ctx, ast.Store) for node in ast.walk(tree)):
+            raise ValueError('unverified application version binding')
+        metadata = ast.parse(read_metadata())
+        assignments = [node for node in metadata.body if isinstance(node, ast.Assign)
+                       and any(isinstance(target, ast.Name) and target.id == '__version__' for target in node.targets)]
+        if len(assignments) != 1 or len(assignments[0].targets) != 1:
+            raise ValueError('ambiguous source version')
+        value = assignments[0].value
+    text = getattr(value, 's', getattr(value, 'value', None)) if isinstance(value, getattr(ast, 'Str', getattr(ast, 'Constant', ()))) else None
+    if not isinstance(text, str) or re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', text) is None:
+        raise ValueError('unverified application version')
+    return text
+
+
 def source_version() -> str | None:
     """Read the declared application version without importing application code."""
     try:
-        tree = ast.parse(read("admin_ui/backend/main.py"))
-        versions = {
-            keyword.value.value
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "FastAPI"
-            for keyword in node.keywords
-            if keyword.arg == "version" and isinstance(keyword.value, ast.Constant)
-            and isinstance(keyword.value.value, str)
-        }
-        return next(iter(versions)) if len(versions) == 1 else None
-    except (OSError, SyntaxError):
+        raw = read("admin_ui/backend/main.py")
+        if len(raw.encode("utf-8")) > 256 * 1024:
+            return None
+        def metadata():
+            raw = read("src/__init__.py")
+            if len(raw.encode("utf-8")) > 4096:
+                raise ValueError("source version metadata is too large")
+            return raw
+        return declared_version(raw, metadata)
+    except (OSError, ValueError, SyntaxError, RecursionError):
         return None
 
 
@@ -214,7 +239,6 @@ def main(*, release: bool = False, verify_published: bool = False) -> int:
 
     checks: list[tuple[str, str, str]] = [
         ("README.md", f"version-{latest}-blue", "version badge"),
-        ("admin_ui/backend/main.py", f'version="{latest}"', "OpenAPI release version"),
         (
             "README.md",
             f"docs/INSTALLATION.md#upgrade-to-v{latest_anchor}-existing-checkout",
@@ -259,6 +283,9 @@ def main(*, release: bool = False, verify_published: bool = False) -> int:
         )
 
     failures: list[str] = []
+    actual_version = source_version()
+    if actual_version != latest:
+        failures.append(f"admin_ui/backend/main.py (src/__init__.py for imported metadata): OpenAPI release version must equal {latest!r}; resolved {actual_version!r}")
     cache: dict[str, str] = {}
     for path, expected, label in checks:
         content = cache.setdefault(path, read(path))

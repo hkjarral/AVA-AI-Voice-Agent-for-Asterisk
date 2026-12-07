@@ -19,6 +19,7 @@ import argparse
 import base64
 import concurrent.futures
 import ipaddress
+import html
 import re
 import secrets
 import sys
@@ -68,6 +69,8 @@ API_HOSTS = {
     "api.x.ai",
     "generativelanguage.googleapis.com",
     "speech.googleapis.com",
+    "eu-speech.googleapis.com",
+    "us-speech.googleapis.com",
     "graph.microsoft.com",
     "openrouter.ai",
     "voice-generator.pages.dev",
@@ -77,6 +80,8 @@ API_HOSTS = {
 # themselves. Probe a stable unauthenticated route instead so a removed or
 # renamed API is not mistaken for a valid base merely because its host exists.
 API_PROBES = {
+    "https://eu-speech.googleapis.com/v1": "https://eu-speech.googleapis.com/v1/speech:recognize",
+    "https://us-speech.googleapis.com/v1": "https://us-speech.googleapis.com/v1/speech:recognize",
     "https://speech.googleapis.com/v1": "https://speech.googleapis.com/v1/speech:recognize",
     "https://api.anthropic.com/v1": "https://api.anthropic.com/v1/models",
     "https://api.deepgram.com": "https://api.deepgram.com/v1/projects",
@@ -391,11 +396,54 @@ def _check_target_once(
         return UrlResult(target, False, 0, f"URLError: {error.reason}")
 
 
+def _repository_document_result(target: UrlTarget) -> UrlResult | None:
+    """Check this repository's doc links against the proposed tree, not main's network state."""
+    parsed = urllib.parse.urlsplit(target.url)
+    try:
+        canonical_origin = (parsed.scheme == "https" and parsed.hostname == "github.com"
+                            and parsed.username is None and parsed.password is None
+                            and parsed.port in (None, 443))
+    except ValueError:
+        canonical_origin = False
+    prefix = "/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/"
+    path = urllib.parse.unquote(parsed.path)
+    if not canonical_origin or not path.startswith(prefix):
+        return None
+    ref, marker, relative = path[len(prefix):].partition("/docs/")
+    if not marker or not ref:
+        return None
+    parts = Path(relative).parts
+    docs = (REPO_ROOT / "docs").resolve()
+    destination = (docs / relative).resolve()
+    if not parts or relative.startswith("/") or ".." in parts or docs not in destination.parents:
+        return UrlResult(target, False, 404, "repository documentation path escapes docs")
+    if not destination.is_file():
+        return UrlResult(target, False, 404, "repository documentation file is missing")
+    fragment = urllib.parse.unquote(parsed.fragment)
+    if fragment:
+        text = destination.read_text(encoding="utf-8")
+        anchors = set(re.findall(r"\bid=[\"']([^\"']+)[\"']", text))
+        duplicates: dict[str, int] = {}
+        for heading in re.findall(r"^ {0,3}#{1,6} +(.+)$", text, re.MULTILINE):
+            heading = re.sub(r"\[([^]]+)\]\([^)]*\)", r"\1", heading)
+            heading = re.sub(r"<[^>]+>", "", html.unescape(heading.strip().rstrip("#").strip()))
+            slug = re.sub(r"[^\w -]", "", heading.lower()).replace(" ", "-")
+            count = duplicates.get(slug, 0)
+            duplicates[slug] = count + 1
+            anchors.add(slug + (f"-{count}" if count else ""))
+        if fragment not in anchors:
+            return UrlResult(target, False, 404, "repository documentation anchor is missing")
+    return UrlResult(target, True, 200, "repository documentation file and anchor exist in working tree")
+
+
 def check_target(
     target: UrlTarget,
     timeout: int = 20,
     max_retries: int = 3,
 ) -> UrlResult:
+    local_document = _repository_document_result(target)
+    if local_document is not None:
+        return local_document
     opener = urllib.request.build_opener(HttpsOnlyRedirectHandler)
     delay = 1.0
     last_result = UrlResult(target, False, 0, "unknown failure")

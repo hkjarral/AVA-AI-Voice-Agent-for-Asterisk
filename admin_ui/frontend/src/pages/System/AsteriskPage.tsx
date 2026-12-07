@@ -1,3 +1,7 @@
+import CuratedReads from '../../components/pbx/CuratedReads';
+import CallAvaPanel from './CallAvaPanel';
+import SetupPanel, {type SetupStatusControls} from '../../components/pbx/SetupPanel';
+import {ConnectionSettings} from '../../components/config/ConnectionSettings';
 import { useState, useEffect, useCallback } from 'react';
 import {
     RefreshCw, CheckCircle2, XCircle, AlertCircle, Server, Wifi, WifiOff,
@@ -114,7 +118,7 @@ const formatUptime = (isoStr: string | null): string => {
     }
 };
 
-const AsteriskPage = () => {
+const AsteriskDiagnostics = () => {
     const [status, setStatus] = useState<AsteriskStatus | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
@@ -149,7 +153,8 @@ const AsteriskPage = () => {
 
     if (error && !status) {
         return (
-            <div className="p-6">
+            <div className="space-y-3">
+                <h2 className="text-lg font-semibold">Asterisk setup</h2>
                 <div className="flex items-center gap-2 text-red-500 mb-4">
                     <AlertCircle className="w-5 h-5" />
                     <span>{error}</span>
@@ -227,13 +232,13 @@ const AsteriskPage = () => {
     };
 
     return (
-        <div className="p-6 max-w-5xl mx-auto space-y-6">
+        <div className="space-y-6">
             {/* Header */}
             <div className="flex items-center justify-between">
                 <div className="flex items-center gap-3">
                     <Server className="w-6 h-6 text-primary" />
                     <div>
-                        <h1 className="text-2xl font-bold tracking-tight">Asterisk Setup</h1>
+                        <h2 className="text-lg font-semibold tracking-tight">Asterisk setup</h2>
                         <p className="text-sm text-muted-foreground">
                             Configuration status and connectivity checks
                         </p>
@@ -459,4 +464,12 @@ const AsteriskPage = () => {
     );
 };
 
-export default AsteriskPage;
+export default function AsteriskPage({isAdmin=false,statusControls,onBusyChange}:{isAdmin?:boolean;statusControls?:SetupStatusControls;onBusyChange?:(busy:boolean)=>void}={}) {
+    return <div className="max-w-6xl space-y-6 p-6">
+        <SetupPanel location="asterisk" canManage={isAdmin} statusControls={statusControls} onBusyChange={onBusyChange}/>
+        <CuratedReads canManage={isAdmin} preservesSectionNavigation={Boolean(statusControls)}/>
+        {isAdmin && <ConnectionSettings kind="asterisk" preservesSectionNavigation={Boolean(statusControls)}/>}
+        <CallAvaPanel isAdmin={isAdmin}/>
+        {isAdmin && <AsteriskDiagnostics/>}
+    </div>;
+}

@@ -1,0 +1,86 @@
+[
+  {
+    "selector": "default",
+    "selector_value": null,
+    "agent": "golden_desk",
+    "provider": "local",
+    "pipeline": null,
+    "outcome": "fallback_default",
+    "greeting": null,
+    "prompt_sha256": "0f34560f6539d67931eac0644b98a3a90a3ebc934d80ab4300f2326f80f08ddc",
+    "greeting_source": "builtin",
+    "prompt_source": "provider:local"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "golden_desk",
+    "agent": "golden_desk",
+    "provider": "local",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": null,
+    "prompt_sha256": "0f34560f6539d67931eac0644b98a3a90a3ebc934d80ab4300f2326f80f08ddc",
+    "greeting_source": "builtin",
+    "prompt_source": "provider:local"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "Golden Desk",
+    "agent": "golden_desk",
+    "provider": "local",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": null,
+    "prompt_sha256": "0f34560f6539d67931eac0644b98a3a90a3ebc934d80ab4300f2326f80f08ddc",
+    "greeting_source": "builtin",
+    "prompt_source": "provider:local"
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "GOLDEN-DESK",
+    "agent": "golden_desk",
+    "provider": "local",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": null,
+    "prompt_sha256": "0f34560f6539d67931eac0644b98a3a90a3ebc934d80ab4300f2326f80f08ddc",
+    "greeting_source": "builtin",
+    "prompt_source": "provider:local"
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "Golden Desk",
+    "agent": "golden_desk",
+    "provider": "local",
+    "pipeline": null,
+    "outcome": "resolved",
+    "greeting": null,
+    "prompt_sha256": "0f34560f6539d67931eac0644b98a3a90a3ebc934d80ab4300f2326f80f08ddc",
+    "greeting_source": "builtin",
+    "prompt_source": "provider:local"
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "default",
+    "agent": null,
+    "provider": null,
+    "pipeline": null,
+    "outcome": "rejected",
+    "greeting": null,
+    "prompt_sha256": null,
+    "greeting_source": null,
+    "prompt_source": null
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "demo_local_gpu",
+    "agent": null,
+    "provider": null,
+    "pipeline": null,
+    "outcome": "rejected",
+    "greeting": null,
+    "prompt_sha256": null,
+    "greeting_source": null,
+    "prompt_source": null
+  }
+]

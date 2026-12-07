@@ -1,3 +1,5 @@
+import HelpTooltip from '../ui/HelpTooltip';
+import { Field, TextArea, Toggle } from '@/components/ui';
 import { useState } from 'react';
 import { FormInput, FormSwitch } from '../ui/FormComponents';
 
@@ -56,16 +58,16 @@ export function MicrosoftBookingSettings({ config, onChange }: Props) {
             <legend className="text-sm font-medium">Working days</legend>
             <div className="flex flex-wrap gap-3">
                 {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map((day, index) =>
-                    <label key={day} className="text-sm flex items-center gap-1">
-                        <input type="checkbox" aria-label={`Microsoft working day ${day}`} checked={days.includes(index)}
+                    <div key={day} className="flex items-center gap-1"><label key={day} className="text-sm flex items-center gap-1">
+                        <Toggle role="checkbox" aria-label={`Microsoft working day ${day}`} checked={days.includes(index)}
                             onChange={event => onChange({ working_days: event.target.checked ? [...days, index].sort() : days.filter(value => value !== index) })} />
                         {day}
-                    </label>)}
+                    </label><HelpTooltip ariaLabel={`Help for ${day} working day`} content="Working day used for Microsoft calendar availability and booking limits."/></div>)}
             </div>
         </fieldset>
         <FormSwitch label="Allow caller invitations" checked={config.invitations_enabled === true}
             onChange={event => onChange({ invitations_enabled: event.target.checked })}
-            description="When enabled, the agent must confirm the booking, every attendee email and permission to send invitations. Microsoft generates the invitations; delivery and attendee acceptance are not verified." />
+            description="When enabled, the agent must confirm the booking, every attendee email and permission to send invitations. Microsoft generates the invitations; delivery and attendee acceptance are not verified."  tooltip="Allow invitations after the caller confirms the booking and attendee details."/>
         <FormSwitch label="Create Microsoft Teams meetings" checked={config.teams_enabled === true}
             onChange={event => onChange({ teams_enabled: event.target.checked })}
             tooltip="Requires a Teams-capable selected calendar and enabled caller invitations. Verify the selection, then Save & Apply for new calls. Existing appointments retain their original type."
@@ -75,14 +77,15 @@ export function MicrosoftBookingSettings({ config, onChange }: Props) {
         {config.invitations_enabled === true && <div className="space-y-3">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {operatorFields.map(key => <FormInput key={key} label={{ business_name: 'Business name', location: 'Appointment location', contact_details: 'Contact details', rescheduling_instructions: 'Cancellation / rescheduling instructions' }[key]}
-                    value={config[key] || ''} onChange={event => onChange({ [key]: event.target.value })} />)}
+                    value={config[key] || ''} onChange={event => onChange({ [key]: event.target.value })}  tooltip={{ business_name: 'Business name included in booking invitations.', location: 'Where the appointment takes place.', contact_details: 'Contact information included in booking invitations.', rescheduling_instructions: 'How invitees should cancel or reschedule.' }[key]}/>)}
             </div>
             <FormInput label="Invitation subject template" value={config.invitation_subject_template ?? MICROSOFT_INVITATION_SUBJECT}
-                onChange={event => onChange({ invitation_subject_template: event.target.value })} />
-            <label className="block text-sm font-medium" htmlFor="microsoft-invitation-body">Invitation body template (plain text)</label>
-            <textarea id="microsoft-invitation-body" rows={8} className="w-full border rounded p-2 bg-background text-sm"
+                onChange={event => onChange({ invitation_subject_template: event.target.value })}  tooltip="Invitation subject. Supported placeholders are filled from the confirmed booking details."/>
+            <Field label="Invitation body template (plain text)" htmlFor="microsoft-invitation-body" help="Plain-text invitation content. Supported placeholders are filled from the confirmed booking details.">
+                <TextArea id="microsoft-invitation-body" rows={8}
                 value={config.invitation_body_template ?? MICROSOFT_INVITATION_BODY}
                 onChange={event => onChange({ invitation_body_template: event.target.value })} />
+            </Field>
             <p className="text-xs text-muted-foreground">Placeholders: {placeholderNames.map(key => `{{${key}}}`).join(', ')}. Caller name, purpose and notes must be confirmed. Only supported placeholders are rendered; no code or HTML is executed.</p>
             <div aria-label="Invitation preview" className="rounded border p-3 text-sm">
                 <p className="font-medium">Preview with synthetic Phoenix booking details</p>

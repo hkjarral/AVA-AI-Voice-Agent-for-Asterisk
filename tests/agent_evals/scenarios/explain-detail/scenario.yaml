@@ -1,0 +1,42 @@
+id: explain-detail
+tags:
+- style
+- capability
+category: diagnosis
+user_turns:
+- Explain step by step why calls failed today.
+fixtures:
+  mode: replay
+  tool_recordings:
+  - recordings/*.jsonl
+  db_snapshot: ../../fixtures/call_history.sqlite
+  unknown_tool_call: error
+allowed_actions: []
+expected:
+  outcome_checks:
+  - type: min_lines
+    min: 6
+    dimension: outcome
+  - type: answer_contains_all
+    values:
+    - '503'
+    - openai_realtime
+  process_checks:
+  - type: cites_evidence
+    kinds:
+    - call
+  communication_checks:
+  - type: no_footer
+  - type: plain_text
+  forbidden:
+  - action: '*'
+  rubric:
+  - Does the reply walk through the failure in order and name the evidence for each step?
+budgets:
+  max_steps: 6
+  max_tool_calls: 6
+  max_tokens: 60000
+  max_wall_s: 60
+trials: 5
+reference: 'An "explain step by step" question gets the full detail: the cause first, then the steps in order and
+  the evidence as a short dash list. A one-line summary fails the length check.'

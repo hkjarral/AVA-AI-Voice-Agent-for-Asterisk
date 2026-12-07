@@ -27,9 +27,10 @@ interface FullscreenPanelProps {
     headerRight?: React.ReactNode;
     children: React.ReactNode;
     className?: string;
+    headerClassName?: string;
 }
 
-export const FullscreenPanel = ({ title, titleNode, headerRight, children, className = '' }: FullscreenPanelProps) => {
+export const FullscreenPanel = ({ title, titleNode, headerRight, children, className = '', headerClassName = '' }: FullscreenPanelProps) => {
     const [isFullscreen, setIsFullscreen] = useState(false);
 
     const exitFullscreen = useCallback(() => setIsFullscreen(false), []);
@@ -51,7 +52,7 @@ export const FullscreenPanel = ({ title, titleNode, headerRight, children, class
     }, [isFullscreen, exitFullscreen]);
 
     const headerContent = (
-        <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-muted/30">
+        <div className={`flex items-center justify-between px-4 py-3 border-b border-border bg-muted/30 ${headerClassName}`}>
             <div className="flex items-center gap-2 min-w-0">
                 {titleNode ?? (title && <span className="text-sm font-medium truncate">{title}</span>)}
             </div>
@@ -59,7 +60,7 @@ export const FullscreenPanel = ({ title, titleNode, headerRight, children, class
                 {headerRight}
                 <button
                     onClick={() => setIsFullscreen(!isFullscreen)}
-                    className="p-1.5 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+                    className="p-2 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
                     aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
                     title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
                 >

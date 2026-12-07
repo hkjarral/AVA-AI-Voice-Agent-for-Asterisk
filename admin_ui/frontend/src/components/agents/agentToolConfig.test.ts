@@ -317,3 +317,52 @@ it('retains opaque resource restrictions across partial form changes', () => {
     form.googleCalendarKeys = ['example'];
     expect(serializeAgentConfig(form).tool_configs_json).toBe(stored);
 });
+
+
+it('preserves unedited completion extensions beside knowledge and future tool policy', () => {
+    const policies = {hangup_call:{default_next_step:'menu',destination_keys:['menu'],future_policy:{deny:['secret']}},search_knowledge:{folders:['Desk']},future_tool:{opaque:true}};
+    const state=parseAgentConfig({tool_configs_json:JSON.stringify(policies)});
+    state.backgroundMusic='lobby';
+    expect(JSON.parse(serializeAgentConfig(state).tool_configs_json!)).toEqual(policies);
+});
+
+describe('unticking a tool drops its stale resource scope', () => {
+    const tool = (name: string) => ({ name, phase: 'in_call', source: 'builtin' });
+    it('removes the Google Calendar scope and restores inherit when ticked again', () => {
+        let state = parseAgentConfig({ tools_json: JSON.stringify(['google_calendar']),
+            tool_configs_json: JSON.stringify({ google_calendar: { calendar_policy: 'selected', calendar_keys: ['sales'] } }) });
+        state = toggleTool(state, tool('google_calendar'));
+        expect(isToolChecked(state, tool('google_calendar'))).toBe(false);
+        expect(serializeAgentConfig(state).tool_configs_json).toBeNull();
+        state = toggleTool(state, tool('google_calendar'));
+        expect(state.googleCalendarPolicy).toBe('inherit');
+        expect(serializeAgentConfig(state).tool_configs_json).toBeNull();
+    });
+
+    it.each([
+        ['microsoft_calendar', { microsoft_calendar: { account_policy: 'selected', account_keys: ['desk'] } }],
+        ['calendly_calendar', { calendly_calendar: { appointment_policy: 'none', appointment_keys: [] } }],
+        ['leave_voicemail', { voicemail: { mailbox_policy: 'selected', mailbox_key: 'support' } }],
+        ['blind_transfer', { transfer: { destination_policy: 'selected', destination_keys: ['front desk'] } }],
+    ])('removes the %s scope', (name, configs) => {
+        const state = toggleTool(parseAgentConfig({ tools_json: JSON.stringify([name, 'hangup_call']),
+            tool_configs_json: JSON.stringify(configs) }), tool(name));
+        expect(serializeAgentConfig(state).tool_configs_json).toBeNull();
+    });
+
+    it('keeps the transfer scope while another transfer tool stays ticked', () => {
+        const state = toggleTool(parseAgentConfig({ tools_json: JSON.stringify(['blind_transfer', 'attended_transfer']),
+            tool_configs_json: JSON.stringify({ transfer: { destination_policy: 'selected', destination_keys: ['desk'] } }) }),
+        tool('blind_transfer'));
+        expect(JSON.parse(serializeAgentConfig(state).tool_configs_json || '{}').transfer)
+            .toEqual({ destination_policy: 'selected', destination_keys: ['desk'] });
+    });
+
+    it('keeps unrelated scopes when another tool is unticked', () => {
+        const state = toggleTool(parseAgentConfig({ tools_json: JSON.stringify(['google_calendar', 'hangup_call']),
+            tool_configs_json: JSON.stringify({ google_calendar: { calendar_policy: 'none', calendar_keys: [] } }) }),
+        tool('hangup_call'));
+        expect(JSON.parse(serializeAgentConfig(state).tool_configs_json || '{}'))
+            .toEqual({ google_calendar: { calendar_policy: 'none', calendar_keys: [] } });
+    });
+});

@@ -1120,7 +1120,7 @@ BUILTIN_RESERVED_TOOL_NAMES = frozenset({
     "transfer", "attended_transfer", "cancel_transfer", "hangup_call",
     "leave_voicemail", "check_extension_status",
     "send_email_summary", "request_transcript",
-    "update_call_metadata",
+    "update_call_metadata", "record_callback_request",
     "google_calendar", "microsoft_calendar", "calendly_calendar",
     # Engine-registered tool names the AI calls (may differ from config keys).
     "transfer_call", "transfer_to_queue", "live_agent_transfer",
@@ -1524,13 +1524,10 @@ def _reserved_builtin_names() -> frozenset:
 
     names = set(BUILTIN_RESERVED_TOOL_NAMES)
     try:
-        project_root = os.environ.get("PROJECT_ROOT")
-        if not project_root:
-            here = os.path.abspath(os.path.dirname(__file__))
-            project_root = os.path.abspath(os.path.join(here, "..", "..", "..", ".."))
+        from settings import PROJECT_ROOT
         import sys
-        if project_root and project_root not in sys.path:
-            sys.path.insert(0, project_root)
+        if PROJECT_ROOT and PROJECT_ROOT not in sys.path:
+            sys.path.append(PROJECT_ROOT)
         from src.tools.registry import ToolRegistry  # type: ignore
         probe = ToolRegistry.isolated()
         probe.initialize_default_tools()

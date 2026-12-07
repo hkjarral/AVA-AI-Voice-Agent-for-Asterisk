@@ -1,0 +1,1 @@
+"""Isolated Asterisk configuration helper."""

@@ -61,7 +61,7 @@ const ComboboxInput: React.FC<ComboboxInputProps> = ({
           {filtered.map((s) => (
             <li
               key={s}
-              className="px-3 py-1.5 text-sm cursor-pointer hover:bg-accent hover:text-accent-foreground"
+              className="px-3 py-2 text-sm cursor-pointer hover:bg-accent hover:text-accent-foreground"
               onMouseDown={(e) => {
                 e.preventDefault();
                 onChange(s);

@@ -473,6 +473,10 @@ class RTPServer:
         else:
             session.frames_processed += 1
 
+    def owns_media_source(self, call_id: str, ssrc: int) -> bool:
+        session = self.sessions.get(call_id)
+        return bool(session and session.ssrc == ssrc and session.remote_host and session.remote_port)
+
     def get_session_info(self, call_id: str) -> Optional[Dict[str, Any]]:
         session = self.sessions.get(call_id)
         if not session:

@@ -1,0 +1,176 @@
+{
+  "not_installed": {
+    "generated_at": "2026-11-28T12:00:00+00:00",
+    "day": "2026-11-28",
+    "day_basis": "UTC",
+    "connection": {
+      "channel": null,
+      "status": "not_installed",
+      "last_report_at": null
+    },
+    "today": {
+      "requests": 0,
+      "replies_delivered": null
+    },
+    "lifetime": {
+      "requests": null,
+      "replies_delivered": 0
+    },
+    "approvals": {
+      "enabled": true,
+      "used_today": 0,
+      "limit": 5,
+      "undo_available": false,
+      "undo_expires_at": null
+    },
+    "license": {
+      "state": "awaiting",
+      "expires_at": null
+    }
+  },
+  "zero_today_lifetime": {
+    "generated_at": "2026-11-28T12:00:00+00:00",
+    "day": "2026-11-28",
+    "day_basis": "UTC",
+    "connection": {
+      "channel": "telegram",
+      "status": "offline",
+      "last_report_at": "2026-11-28T12:00:00+00:00"
+    },
+    "today": {
+      "requests": 0,
+      "replies_delivered": null
+    },
+    "lifetime": {
+      "requests": null,
+      "replies_delivered": 7
+    },
+    "approvals": {
+      "enabled": true,
+      "used_today": 0,
+      "limit": 5,
+      "undo_available": false,
+      "undo_expires_at": null
+    },
+    "license": {
+      "state": "awaiting",
+      "expires_at": null
+    }
+  },
+  "utc_midnight": {
+    "generated_at": "2026-11-28T00:05:00+00:00",
+    "day": "2026-11-28",
+    "day_basis": "UTC",
+    "connection": {
+      "channel": null,
+      "status": "not_installed",
+      "last_report_at": null
+    },
+    "today": {
+      "requests": 1,
+      "replies_delivered": null
+    },
+    "lifetime": {
+      "requests": null,
+      "replies_delivered": 0
+    },
+    "approvals": {
+      "enabled": true,
+      "used_today": 0,
+      "limit": 5,
+      "undo_available": false,
+      "undo_expires_at": null
+    },
+    "license": {
+      "state": "awaiting",
+      "expires_at": null
+    }
+  },
+  "approvals_3_of_5_undo": {
+    "generated_at": "2026-11-28T12:00:00+00:00",
+    "day": "2026-11-28",
+    "day_basis": "UTC",
+    "connection": {
+      "channel": null,
+      "status": "not_installed",
+      "last_report_at": null
+    },
+    "today": {
+      "requests": 0,
+      "replies_delivered": null
+    },
+    "lifetime": {
+      "requests": null,
+      "replies_delivered": 0
+    },
+    "approvals": {
+      "enabled": true,
+      "used_today": 3,
+      "limit": 5,
+      "undo_available": true,
+      "undo_expires_at": "2026-11-28T12:05:00+00:00"
+    },
+    "license": {
+      "state": "awaiting",
+      "expires_at": null
+    }
+  },
+  "offline": {
+    "generated_at": "2026-11-28T12:02:00+00:00",
+    "day": "2026-11-28",
+    "day_basis": "UTC",
+    "connection": {
+      "channel": "telegram",
+      "status": "offline",
+      "last_report_at": "2026-11-28T12:00:00+00:00"
+    },
+    "today": {
+      "requests": 0,
+      "replies_delivered": null
+    },
+    "lifetime": {
+      "requests": null,
+      "replies_delivered": 0
+    },
+    "approvals": {
+      "enabled": true,
+      "used_today": 0,
+      "limit": 5,
+      "undo_available": false,
+      "undo_expires_at": null
+    },
+    "license": {
+      "state": "trial",
+      "expires_at": "2026-12-08T12:00:00+00:00"
+    }
+  },
+  "grace": {
+    "generated_at": "2026-11-28T12:00:00+00:00",
+    "day": "2026-11-28",
+    "day_basis": "UTC",
+    "connection": {
+      "channel": "telegram",
+      "status": "online",
+      "last_report_at": "2026-11-28T12:00:00+00:00"
+    },
+    "today": {
+      "requests": 0,
+      "replies_delivered": null
+    },
+    "lifetime": {
+      "requests": null,
+      "replies_delivered": 0
+    },
+    "approvals": {
+      "enabled": true,
+      "used_today": 0,
+      "limit": 5,
+      "undo_available": false,
+      "undo_expires_at": null
+    },
+    "license": {
+      "state": "grace",
+      "expires_at": "2026-12-01T12:00:00+00:00"
+    }
+  }
+}

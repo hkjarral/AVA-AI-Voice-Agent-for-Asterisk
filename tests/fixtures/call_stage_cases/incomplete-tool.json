@@ -1,0 +1,94 @@
+{
+  "name": "incomplete-tool",
+  "record": {
+    "call_id": "synthetic",
+    "diagnostics_snapshot": {
+      "stage_events": {
+        "v": 1,
+        "events": {
+          "session_registered": {
+            "at_ms": 0,
+            "source": "engine",
+            "detail": null
+          },
+          "greeting_audio_first_sent": {
+            "at_ms": 150,
+            "source": "engine",
+            "detail": null
+          },
+          "caller_frame_first_received": {
+            "at_ms": 300,
+            "source": "engine",
+            "detail": null
+          },
+          "user_transcript_first_final": {
+            "at_ms": 450,
+            "source": "provider",
+            "detail": null
+          },
+          "model_output_first": {
+            "at_ms": 600,
+            "source": "provider",
+            "detail": null
+          },
+          "reply_audio_first_sent": {
+            "at_ms": 750,
+            "source": "engine",
+            "detail": null
+          }
+        },
+        "tools": [
+          {
+            "invocation_id": "inv",
+            "name": "lookup",
+            "start_ms": 1200,
+            "end_ms": null,
+            "status": null,
+            "source": "engine"
+          }
+        ],
+        "transfer": null,
+        "hangup": null
+      }
+    }
+  },
+  "expected_stages": [
+    {
+      "name": "reached",
+      "status": "ok"
+    },
+    {
+      "name": "greeting",
+      "status": "ok"
+    },
+    {
+      "name": "caller_audio",
+      "status": "ok"
+    },
+    {
+      "name": "speech_recognised",
+      "status": "ok"
+    },
+    {
+      "name": "reply_generated",
+      "status": "ok"
+    },
+    {
+      "name": "reply_spoken",
+      "status": "ok"
+    },
+    {
+      "name": "tools",
+      "status": "unknown"
+    },
+    {
+      "name": "transfer",
+      "status": "unknown"
+    },
+    {
+      "name": "hangup",
+      "status": "unknown"
+    }
+  ],
+  "expected_failing_stage": null
+}

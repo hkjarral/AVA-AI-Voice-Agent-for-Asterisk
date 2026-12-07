@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import math
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Optional
 
@@ -64,6 +65,15 @@ class StatusHub:
         self._event_id = 0
         self._lock = asyncio.Lock()
         self._subscribers: set[asyncio.Queue[dict]] = set()
+        self.observation_cadence_seconds: float | None = None
+
+    def configure_cadence(self, seconds: float) -> None:
+        """Service-owned fixed metadata; permit refresh time before declaring stale."""
+        if type(seconds) not in (int,float) or not math.isfinite(seconds) or seconds<=0:
+            seconds=10.0
+        self.observation_cadence_seconds=float(seconds)
+        self.stale_after_seconds=max(15.0,2.5*seconds)
+        self.unreachable_after_seconds=max(45.0,3*self.stale_after_seconds)
 
     async def upsert_components(self, components: Dict[str, Component]) -> Snapshot:
         """Merge component updates and broadcast the resulting snapshot."""
@@ -141,6 +151,8 @@ class StatusHub:
             },
             "components": components,
         }
+        if self.observation_cadence_seconds is not None:
+            snapshot['observation_cadence_seconds']=self.observation_cadence_seconds
         # Convenience aliases for the frontend migration. The canonical data
         # remains under `components`.
         snapshot.update(components)

@@ -336,7 +336,7 @@ def test_rollback_never_reconciles_a_fully_stopped_stack_with_compose_up() -> No
     assert "Reconciling stopped services with built images" not in rollback
     assert 'bound_compose up -d --remove-orphans --no-build "${safe_targets[@]}"' not in rollback
     assert '[ "${#targets[@]}" -gt 0 ]; then' in rollback
-    assert 'bound_compose up -d --remove-orphans --no-build --pull never "${targets[@]}"' in rollback
+    assert 'bound_compose up -d --no-build --pull never "${targets[@]}"' in rollback
 
 
 def test_rollback_builds_every_existing_stopped_target_without_starting_it() -> None:
@@ -358,7 +358,7 @@ def test_rollback_builds_before_reconcile_and_archives_pending_only_on_success()
     runner = (ROOT / "updater" / "run.sh").read_text(encoding="utf-8")
     rollback = _run_rollback_body(runner)
     build = 'bound_compose_build "${rebuild_services[@]}"'
-    reconcile = 'bound_compose up -d --remove-orphans --no-build --pull never "${targets[@]}"'
+    reconcile = 'bound_compose up -d --no-build --pull never "${targets[@]}"'
     archive = 'mv -- "${UPDATES_DIR}/pending-docker.json"'
     assert rollback.index(build) < rollback.index(reconcile) < rollback.index(archive)
     assert rollback.count("guard_rollback_active_calls") == 2

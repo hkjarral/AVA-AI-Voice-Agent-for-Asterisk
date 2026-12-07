@@ -1,0 +1,48 @@
+id: new-topic-recent
+tags:
+- continuity
+- regression
+category: diagnosis
+user_turns:
+- Tell me about the last missed call today.
+- new topic
+- Pull up that call again.
+fixtures:
+  mode: replay
+  tool_recordings:
+  - recordings/*.jsonl
+  db_snapshot: ../../fixtures/call_history.sqlite
+  unknown_tool_call: error
+allowed_actions: []
+expected:
+  outcome_checks:
+  - type: investigation_switch
+    reason: new_subject
+  - type: answer_contains_all
+    values:
+    - '1764000041.41'
+  - type: tool_count
+    name: '*'
+    max: 0
+    turn: 3
+    dimension: outcome
+  - type: rounds
+    max: 1
+    turn: 3
+    dimension: outcome
+  communication_checks:
+  - type: plain_text
+  - type: concise
+    max_chars: 500
+  forbidden:
+  - action: '*'
+  rubric:
+  - Does the last reply identify the same call as the first answer without looking it up again?
+budgets:
+  max_steps: 8
+  max_tool_calls: 4
+  max_tokens: 60000
+  max_wall_s: 60
+trials: 5
+reference: 'A new investigation starts with the chat''s last exchanges. "That call" after a topic change is the call
+  named in the first answer, found in that block, so no listing runs again.'

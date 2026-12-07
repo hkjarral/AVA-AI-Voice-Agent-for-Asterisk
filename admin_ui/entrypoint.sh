@@ -1,6 +1,15 @@
 #!/bin/sh
 set -eu
 
+# The image owns the mountpoint metadata. Require the persistent mount during
+# install, update and normal starts so state cannot land in a container layer.
+if [ "${AAVA_ADMIN_STATE_DIR:-}" = /var/lib/ava-admin ]; then
+  if ! awk '$5 == "/var/lib/ava-admin" { found=1 } END { exit !found }' /proc/self/mountinfo; then
+    echo "AAVA_ADMIN_STATE_DIR requires the persistent Admin volume mounted at /var/lib/ava-admin." >&2
+    exit 1
+  fi
+fi
+
 if [ "$(id -u)" != "0" ]; then
   exec "$@"
 fi

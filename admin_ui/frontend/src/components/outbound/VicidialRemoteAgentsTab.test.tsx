@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import axios from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { VicidialRemoteAgentsTab } from './VicidialRemoteAgentsTab';
+import { VicidialRemoteAgentsTab, vicidialSummaryFigures, type VicidialSummary } from './VicidialRemoteAgentsTab';
 
+const preferenceSave = vi.hoisted(() => vi.fn(async () => true));
+vi.mock('../../lib/uiPreferences', () => ({ useUiPreferences: () => ({ preferences: {}, loading: false, error: '', saving: false, save: preferenceSave, retry: () => {} }) }));
 vi.mock('axios');
 
 const connection = {
@@ -73,6 +75,7 @@ describe('VicidialRemoteAgentsTab tooltips', () => {
     beforeEach(() => {
         retiredRoutes = [];
         vi.mocked(axios.get).mockImplementation(async url => {
+            if (url === '/api/outbound/vicidial/summary') return { data: { generated_at: '2026-11-28T12:00:00Z', connections: { total: 1, verified: 1, last_verified_at: null }, mappings: { total: 1, valid: 1, logged_in_now: null, logged_in_available: false, extensions_reachable: 1 }, activity: { range: '7d', handled: 3, finalized: 2, median_duration_s: 42 }, attention: { unconfirmed_or_errors: 1, confirmed_failures: 0, needs_real_call_test: 1 } } };
             if (url === '/api/outbound/vicidial/connections') return { data: [connection] };
             if (url === '/api/outbound/vicidial/mappings') return { data: [mapping] };
             if (url === '/api/outbound/vicidial/retired-routes') {
@@ -325,13 +328,35 @@ describe('VicidialRemoteAgentsTab tooltips', () => {
         expect(screen.getByRole('button', { name: 'Detect SIP endpoints' })).toBeInTheDocument();
     });
 
+    it('uses the shared 24h · 7d · 30d · All chips for activity, remembered per account', async () => {
+        render(<VicidialRemoteAgentsTab />);
+        const chips = await screen.findByRole('radiogroup', { name: 'Activity range' });
+        expect(within(chips).getAllByRole('radio').map(chip => chip.textContent)).toEqual(['24h', '7d', '30d', 'All']);
+        expect(within(chips).getByRole('radio', { name: '7d' })).toHaveAttribute('aria-checked', 'true');
+        expect(screen.queryByText('Today')).toBeNull();
+        fireEvent.click(within(chips).getByRole('radio', { name: '24h' }));
+        expect(preferenceSave).toHaveBeenCalledWith({ periods: { 'vicidial.activity': '24h' } });
+        await waitFor(() => expect(axios.get).toHaveBeenCalledWith('/api/outbound/vicidial/activity', expect.objectContaining({ params: expect.objectContaining({ range: '24h' }) })));
+        expect(screen.getByText('All mappings · Last 24 hours')).toBeInTheDocument();
+    });
+    it('reloads when the page header Refresh bumps the token and carries no intro card', async () => {
+        const view = render(<VicidialRemoteAgentsTab refreshToken={0} />);
+        expect(await screen.findByText('Step 1 · Connect APIs')).toBeInTheDocument();
+        expect(screen.queryByRole('heading', { name: 'VICIdial Remote Agents' })).toBeNull();
+        const loads = () => vi.mocked(axios.get).mock.calls.filter(([url]) => url === '/api/outbound/vicidial/connections').length;
+        const before = loads();
+        view.rerender(<VicidialRemoteAgentsTab refreshToken={1} />);
+        await waitFor(() => expect(loads()).toBe(before + 1));
+    });
     it('shows independent setup progress and the missing call direction', async () => {
         render(<VicidialRemoteAgentsTab />);
 
-        expect(await screen.findByText('1/1 verified')).toBeInTheDocument();
-        expect(screen.getByText('1/1 valid')).toBeInTheDocument();
-        expect(screen.getByText('1/1 reachable')).toBeInTheDocument();
-        expect(screen.getByText('0/1 verified')).toBeInTheDocument();
+        expect(await screen.findByText('Step 1 · Connect APIs')).toBeInTheDocument();
+        expect(screen.getByText('Steps 2–3 · Map and reach PBX')).toBeInTheDocument();
+        expect(screen.getByText('Step 4 · Verify real calls')).toBeInTheDocument();
+        expect(within(screen.getByRole('region', { name: 'Connections' })).getByText('1 of 1')).toBeInTheDocument();
+        expect(within(screen.getByRole('region', { name: 'Remote agents' })).getByText('Mappings valid')).toBeInTheDocument();
+        expect(screen.getByText('Dial attempts that never reached AVA are counted in VICIdial, not here.')).toBeInTheDocument();
         expect(
             screen.getByText('Configuration valid — inbound call test required')
         ).toBeInTheDocument();
@@ -420,6 +445,19 @@ describe('VicidialRemoteAgentsTab tooltips', () => {
         expect(screen.getByLabelText('callback VICIdial status')).toHaveValue('CALLBK');
     });
 
+    it('keeps activity review and retired-route controls reachable with synthetic rows and no mutation',async()=>{
+        retiredRoutes.push({id:'retired-route-proof',mapping_id:'mapping-old',trusted_context:'from-vicidial-old',conf_exten:'8370',trusted_endpoint:'vicidial-old',deleted_at:'2026-07-20T22:00:00Z'});
+        const postCount=vi.mocked(axios.post).mock.calls.length;
+        const deleteCount=vi.mocked(axios.delete).mock.calls.length;
+        render(<VicidialRemoteAgentsTab/>);
+        expect(await screen.findByRole('link',{name:'Details'})).toHaveAttribute('href','/history?id=record-1');
+        const review=screen.getByText('Review 1 retired PBX routes',{selector:'summary'});
+        expect(review.closest('details')).not.toHaveAttribute('open');
+        fireEvent.click(review);expect(review.closest('details')).toHaveAttribute('open');
+        expect(screen.getByRole('button',{name:'Confirm PBX route removed'})).toBeVisible();
+        expect(vi.mocked(axios.post).mock.calls.length).toBe(postCount);expect(vi.mocked(axios.delete).mock.calls.length).toBe(deleteCount);
+    });
+
     it('retires fail-closed route protection only after explicit PBX confirmation', async () => {
         retiredRoutes.push({
             id: 'retired-route-1',
@@ -433,7 +471,8 @@ describe('VicidialRemoteAgentsTab tooltips', () => {
 
         render(<VicidialRemoteAgentsTab />);
 
-        expect(await screen.findByText('Retired PBX routes')).toBeInTheDocument();
+        fireEvent.click(await screen.findByText('Review 1 retired PBX routes'));
+        expect(screen.getByText('Retired PBX routes')).toBeInTheDocument();
         expect(screen.getByText('[from-vicidial-ra-old] / 8370')).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Confirm PBX route removed' }));
 
@@ -453,10 +492,10 @@ describe('VicidialRemoteAgentsTab tooltips', () => {
 
         expect(await screen.findByText('Remote Agent activity')).toBeInTheDocument();
         expect(screen.getByText('Only calls delivered to AAVA are counted.')).toBeInTheDocument();
-        expect(screen.getByText('Handled by AAVA')).toBeInTheDocument();
+        expect(screen.getByText('Handled by AVA')).toBeInTheDocument();
         expect(screen.getByText('Finalized in VICIdial')).toBeInTheDocument();
-        expect(screen.getByText('Unconfirmed / errors')).toBeInTheDocument();
-        expect(screen.getByText('Confirmed failures')).toBeInTheDocument();
+        expect(within(screen.getByRole('region', { name: 'Needs attention' })).getByText('Unconfirmed / errors')).toBeInTheDocument();
+        expect(within(screen.getByRole('region', { name: 'Needs attention' })).getByText('Confirmed failures')).toBeInTheDocument();
         expect(screen.getByText('•••9284')).toBeInTheDocument();
         expect(screen.getByText('AIHU')).toBeInTheDocument();
         expect(screen.getByText(/AIHU · 1/)).toBeInTheDocument();
@@ -465,13 +504,24 @@ describe('VicidialRemoteAgentsTab tooltips', () => {
             '/history?id=record-1'
         );
 
-        fireEvent.change(screen.getByLabelText('Activity range'), { target: { value: '30d' } });
+        fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Activity range' })).getByRole('radio', { name: '30d' }));
         await waitFor(() =>
             expect(axios.get).toHaveBeenCalledWith('/api/outbound/vicidial/activity', {
                 params: { range: '30d', mapping_id: undefined, limit: 10 },
             })
         );
     });
+    it('filters returned recent calls while retaining full activity summary figures', async () => {
+        render(<VicidialRemoteAgentsTab />);
+        await screen.findByText('•••9284');
+        fireEvent.change(screen.getByLabelText('Recent call result'), { target: { value: 'unconfirmed' } });
+        expect(screen.queryByRole('link', { name: 'Details' })).not.toBeInTheDocument();
+        expect(screen.getByText('Showing 0 of 1 returned recent calls.')).toBeInTheDocument();
+        expect(screen.getByText('Handled by AVA')).toBeInTheDocument();
+        fireEvent.change(screen.getByLabelText('Recent call result'), { target: { value: '' } });
+        expect(screen.getByRole('link', { name: 'Details' })).toHaveAttribute('href', '/history?id=record-1');
+    });
+
     it('renders an activity request failure as text and recovers after refresh', async () => {
         const original = vi.mocked(axios.get).getMockImplementation()!;
         let failed = true;
@@ -483,9 +533,9 @@ describe('VicidialRemoteAgentsTab tooltips', () => {
         expect((await screen.findAllByText('Activity unavailable')).length).toBeGreaterThan(0);
         expect(screen.getByText('VICIdial Lab')).toBeInTheDocument();
         failed = false;
-        fireEvent.change(screen.getByLabelText('Activity range'), { target: { value: '30d' } });
+        fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Activity range' })).getByRole('radio', { name: '30d' }));
         await waitFor(() => expect(screen.queryAllByText('Activity unavailable')).toHaveLength(0));
-        expect(screen.getByText('Handled by AAVA')).toBeInTheDocument();
+        expect(screen.getByText('Handled by AVA')).toBeInTheDocument();
     });
 
     it('normalizes an absent SIP host when editing a saved connection', async () => {
@@ -500,4 +550,36 @@ describe('VicidialRemoteAgentsTab tooltips', () => {
         expect(screen.getByLabelText('VICIdial timezone')).not.toHaveValue('');
     });
 
+it('keeps a newer VICIdial range summary when an older response arrives late', async () => {
+    let resolveOld!: (value: { data: unknown }) => void;
+    const old = new Promise<{ data: unknown }>(resolve => { resolveOld = resolve; });
+    const original = vi.mocked(axios.get).getMockImplementation()!;
+    const result = (range: string, duration: number) => ({ data: { generated_at: '2026-11-28T12:00:00Z', connections: { total: 1, verified: 1, last_verified_at: null }, mappings: { total: 1, valid: 1, logged_in_now: null, logged_in_available: false, extensions_reachable: 1 }, activity: { range, handled: 3, finalized: 2, median_duration_s: duration }, attention: { unconfirmed_or_errors: 1, confirmed_failures: 0, needs_real_call_test: 1 } } });
+    vi.mocked(axios.get).mockImplementation(async (url, config) => url === '/api/outbound/vicidial/summary' ? (config?.params as { range: string }).range === '7d' ? old : result('30d', 90) : original(url, config));
+    render(<VicidialRemoteAgentsTab />);
+    await screen.findByRole('radiogroup', { name: 'Activity range' });
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Activity range' })).getByRole('radio', { name: '30d' }));
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Activity' })).toHaveTextContent('1m 30s'));
+    await act(async () => resolveOld(result('7d', 999)));
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Activity' })).toHaveTextContent('1m 30s'));
+    expect(screen.getByRole('region', { name: 'Remote agents' })).toHaveTextContent('Unavailable');
+});
+
+});
+
+describe('VICIdial summary API', () => {
+    const summary: VicidialSummary = {
+        generated_at: '2026-11-28T12:00:00Z',
+        connections: { total: 2, verified: 1, last_verified_at: null },
+        mappings: { total: 3, valid: 2, logged_in_now: null, logged_in_available: false, extensions_reachable: 2 },
+        activity: { range: '7d', handled: 12, finalized: 10, median_duration_s: 74 },
+        attention: { unconfirmed_or_errors: 2, confirmed_failures: 1, needs_real_call_test: 2 },
+    };
+    it('keeps unavailable login counts distinct from zero', () => {
+        expect(vicidialSummaryFigures(summary).loggedIn).toBe('Unavailable');
+        expect(vicidialSummaryFigures({ ...summary, mappings: { ...summary.mappings, logged_in_available: true, logged_in_now: 0 } }).loggedIn).toBe('0');
+    });
+    it('formats median duration from its dedicated field', () => {
+        expect(vicidialSummaryFigures(summary).medianDuration).toBe('1m 14s');
+    });
 });

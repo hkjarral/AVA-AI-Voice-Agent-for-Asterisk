@@ -1,0 +1,245 @@
+# Classifications of stock CLI syntax in Asterisk 20.20.1. Descriptions retain only privacy keywords.
+installed	acl show -- Display information
+installed	aeap show client -- Display information
+installed	aeap show clients -- Display information
+installed	agent show -- Display information
+installed	agent show all -- Display information
+installed	agent show online -- Display information
+installed	agi show commands [topic] -- Display information
+installed	ari show app -- Display information
+installed	ari show apps -- Display information
+withheld	ari show outbound-websocket -- Display information
+withheld	ari show outbound-websockets -- Display information
+installed	ari show status -- Display information
+withheld	ari show user -- Display information
+withheld	ari show users -- Display information
+installed	ari show websocket sessions -- Display information
+installed	bridge show -- Display information
+curated	bridge show all -- Display information
+curated	bridge technology show -- Display information
+installed	calendar show calendar -- Display information
+installed	calendar show calendars -- Display information
+installed	calendar show types -- Display information
+installed	cdr show active -- Display information
+installed	cdr show status -- Display information
+installed	cel show status -- Display information
+withheld	cli show permissions -- Display information
+installed	confbridge list -- Display information
+installed	confbridge show menu -- Display information
+installed	confbridge show menus -- Display information
+installed	confbridge show profile bridge -- Display information
+installed	confbridge show profile bridges -- Display information
+installed	confbridge show profile user -- Display information
+installed	confbridge show profile users -- Display information
+installed	config list -- Display information
+installed	config show help -- Display information
+installed	console list available -- Display information
+installed	console list devices -- Display information
+curated,withheld	core show application -- Display information
+curated,withheld	core show applications [like|describing] -- Display information
+curated	core show calls [uptime] -- Display information
+selector	core show channel -- Display information
+curated,installed	core show channels [concise|verbose|count] -- Display information
+installed	core show channeltype -- Display information
+curated	core show channeltypes -- Display information
+installed	core show codec -- Display information
+curated	core show codecs [audio|video|image|text] -- Display information
+installed	core show config mappings -- Display information
+curated	core show file formats -- Display information
+installed	core show function -- Display information
+installed,withheld	core show functions [like] -- Display information
+installed	core show hanguphandlers -- Display information
+installed	core show hanguphandlers all -- Display information
+installed	core show help -- Display information
+installed	core show hint -- Display information
+installed	core show hints -- Display information
+curated	core show image formats -- Display information
+installed	core show license -- Display information
+installed	core show profile -- Display information
+withheld	core show settings -- Display information
+installed	core show sound -- Display information
+installed	core show sounds -- Display information
+installed	core show switches -- Display information
+installed	core show sysinfo -- Display information
+curated	core show taskprocessor alerted subsystems -- Display information
+withheld	core show taskprocessor name -- Display information
+curated,withheld	core show taskprocessors [like] -- Display information
+installed	core show threads -- Display information
+installed	core show translation -- Display information
+curated	core show uptime [seconds] -- Display information
+curated	core show version -- Display information
+installed	core show warranty -- Display information
+withheld	database show -- Display information
+installed	devstate list -- Display information
+installed	dialplan locks show -- Display information
+selector	dialplan show -- Display information
+withheld	dialplan show chanvar -- Display information
+withheld	dialplan show globals -- Display information
+installed	digium_phones show settings -- Display information
+installed	digium_phones show version -- Display information
+installed	dundi show cache -- Display information
+installed	dundi show entityid -- Display information
+installed	dundi show hints -- Display information
+installed	dundi show mappings -- Display information
+withheld	dundi show peer -- Display information
+installed,withheld	dundi show peers [registered|include|exclude|begin] -- Display information
+installed	dundi show precache -- Display information
+installed	dundi show requests -- Display information
+installed	dundi show trans -- Display information
+installed	fax show capabilities -- Display information
+installed	fax show session -- Display information
+installed	fax show sessions -- Display information
+installed	fax show settings -- Display information
+installed	fax show stats -- Display information
+installed	fax show version -- Display information
+installed	features show -- Display information
+installed	g729 show hostid -- Display information
+installed	g729 show licenses -- Display information
+installed	g729 show version -- Display information
+installed	geoloc list locations -- Display information
+installed	geoloc list profiles -- Display information
+installed	geoloc show gml_shape_defs -- Display information
+installed	geoloc show profiles -- Display information
+installed	group show channels -- Display information
+withheld	http show status -- Display information
+installed	iax2 show cache -- Display information
+installed	iax2 show callnumber usage -- Display information
+installed	iax2 show channels -- Display information
+installed	iax2 show firmware -- Display information
+installed	iax2 show netstats -- Display information
+withheld	iax2 show peer -- Display information
+installed	iax2 show peers -- Display information
+withheld	iax2 show provisioning -- Display information
+installed	iax2 show registry -- Display information
+installed	iax2 show stats -- Display information
+installed	iax2 show threads -- Display information
+withheld	iax2 show users [like] -- Display information
+installed	indication show -- Display information
+withheld	keys show -- Contains key
+installed	local show channels -- Display information
+installed	logger filter show -- Display information
+installed	logger show channels -- Display information
+installed	logger show levels -- Display information
+installed	manager show command -- Display information
+installed	manager show commands -- Display information
+installed	manager show connected -- Display information
+installed	manager show event -- Display information
+installed	manager show eventq -- Display information
+installed	manager show events -- Display information
+withheld	manager show settings -- Display information
+withheld	manager show user -- Display information
+withheld	manager show users -- Display information
+installed	media cache show -- Display information
+withheld	media cache show all -- Display information
+installed	meetme list -- Display information
+curated,withheld	module show [like] -- Display information
+installed	moh show classes -- Display information
+installed	moh show files -- Display information
+withheld	odbc show -- Display information
+installed	ooh323 show config -- Display information
+installed	ooh323 show gk -- Display information
+withheld	ooh323 show peer -- Display information
+installed	ooh323 show peers -- Display information
+withheld	ooh323 show user -- Display information
+installed	ooh323 show users -- Display information
+installed	parking show -- Display information
+installed	pjproject show buildopts -- Display information
+installed	pjproject show log level -- Display information
+installed	pjproject show log mappings -- Display information
+installed	pjsip list aors -- Display information
+withheld	pjsip list auths -- Display information
+installed	pjsip list channels -- Display information
+installed	pjsip list ciphers -- Display information
+curated	pjsip list contacts -- Display information
+curated	pjsip list endpoints -- Display information
+installed	pjsip list identifies -- Display information
+curated	pjsip list registrations -- Display information
+installed,withheld	pjsip list subscriptions {inbound|outbound} [like] -- Display information
+installed	pjsip list transports -- Display information
+installed	pjsip show aor -- Display information
+installed	pjsip show aors -- Display information
+withheld	pjsip show auth -- Display information
+withheld	pjsip show auths -- Display information
+installed	pjsip show channel -- Display information
+installed	pjsip show channels -- Display information
+installed	pjsip show channelstats -- Display information
+installed	pjsip show contact -- Display information
+curated	pjsip show contacts -- Display information
+selector	pjsip show endpoint -- Display information
+curated	pjsip show endpoints -- Display information
+withheld	pjsip show history -- Display information
+installed	pjsip show identifiers -- Display information
+installed	pjsip show identifies -- Display information
+installed	pjsip show identify -- Display information
+installed	pjsip show maintenance -- Display information
+withheld	pjsip show qualify aor -- Display information
+withheld	pjsip show qualify endpoint -- Display information
+withheld	pjsip show registration -- Display information
+curated	pjsip show registrations -- Display information
+installed	pjsip show scheduled_tasks -- Display information
+installed	pjsip show settings -- Display information
+installed	pjsip show subscription {inbound|outbound} -- Display information
+installed,withheld	pjsip show subscriptions {inbound|outbound} [like] -- Display information
+installed	pjsip show transport -- Display information
+installed	pjsip show transport-monitors -- Display information
+installed	pjsip show transports -- Display information
+installed	pjsip show unidentified_requests -- Display information
+curated	pjsip show version -- Display information
+installed	pktccops show cmtses -- Display information
+installed	pktccops show gates -- Display information
+installed	pktccops show pools -- Display information
+installed	presencestate list -- Display information
+installed	prometheus show metrics -- Display information
+installed	prometheus show status -- Display information
+curated	queue show -- Display information
+withheld	queue show rules -- Display information
+installed	rtp show settings -- Display information
+installed	sip show channel -- Display information
+installed	sip show channelstats -- Display information
+installed	sip show domains -- Display information
+withheld	sip show history -- Display information
+installed	sip show inuse [all] -- Display information
+installed	sip show mwi -- Display information
+installed	sip show objects -- Display information
+withheld	sip show peer -- Display information
+withheld	sip show peers [like] -- Display information
+withheld	sip show registry -- Display information
+installed	sip show sched -- Display information
+withheld	sip show settings -- Display information
+installed	sip show tcp -- Display information
+withheld	sip show user -- Display information
+withheld	sip show users [like] -- Display information
+installed	sip show {channels|subscriptions} -- Display information
+installed	siren14 show version -- Display information
+installed	siren7 show version -- Display information
+installed	skinny show device -- Display information
+installed	skinny show devices -- Display information
+installed	skinny show line -- Display information
+installed	skinny show lines [verbose] -- Display information
+installed	skinny show settings -- Display information
+installed	sla show stations -- Display information
+installed	sla show trunks -- Display information
+installed	sorcery memory cache show -- Display information
+installed	sorcery show settings -- Display information
+installed	stasis show topic -- Display information
+installed	stasis show topics -- Display information
+installed	stir_shaken show attestation -- Display information
+installed	stir_shaken show eprofile -- Display information
+installed	stir_shaken show eprofiles -- Display information
+installed	stir_shaken show profile -- Display information
+installed	stir_shaken show profiles -- Display information
+installed	stir_shaken show tn -- Display information
+installed	stir_shaken show tns -- Display information
+installed	stir_shaken show verification -- Display information
+installed	stun show status -- Display information
+installed	transcoder show -- Display information
+installed	udptl show config -- Display information
+installed	unistim show devices -- Display information
+installed	unistim show info -- Display information
+installed	voicemail show aliases -- Display information
+withheld	voicemail show mailbox -- Display information
+withheld	voicemail show users [for] -- Display information
+installed	voicemail show zones -- Display information
+installed	xmpp list nodes -- Display information
+installed	xmpp show buddies -- Display information
+installed	xmpp show connections -- Display information

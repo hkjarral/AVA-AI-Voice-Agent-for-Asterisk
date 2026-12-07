@@ -4,21 +4,24 @@ package main
 
 import (
 	"encoding/json"
+	"golang.org/x/sys/unix"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/hkjarral/ava-ai-voice-agent-for-asterisk/cli/internal/prepare8"
 )
 
 func TestConsumedWebRunnerAdoptsFD201WithoutHostNamespaces(t *testing.T) {
+	previousVersion := version
+	version = "v8.0.0-rc1"
+	defer func() { version = previousVersion }()
 	root, source, _ := initRecoveryUpdateRepo(t)
 	os.MkdirAll(filepath.Join(root, "updater"), 0700)
-	os.WriteFile(filepath.Join(root, "updater", "upgrade-readiness.json"), []byte(`{"schema_version":1,"target_version":"8.0.0","min_source_version":"7.7.6","account_migration":{"state":"included","note_id":"account_migration_included"},"cli_min_version":"7.7.6","docker_min":"23.0.0","compose_min":"2.20.0","notes":[]}`), 0600)
+	os.WriteFile(filepath.Join(root, "updater", "upgrade-readiness.json"), []byte(`{"schema_version":1,"target_version":"8.0.0","min_source_version":"7.7.7","account_migration":{"state":"included","note_id":"account_migration_included"},"cli_min_version":"7.7.6","docker_min":"23.0.0","compose_min":"2.20.0","notes":[]}`), 0600)
 	os.WriteFile(filepath.Join(root, "admin_ui", "backend", "main.py"), []byte("app = FastAPI(version=\"8.0.0\")\n"), 0600)
 	os.MkdirAll(filepath.Join(root, "scripts"), 0700)
 	os.WriteFile(filepath.Join(root, "scripts", "ava-upgrade-backup.sh"), []byte("different target recovery bytes\n"), 0600)
@@ -102,16 +105,16 @@ h.write_job(directory,job,os.geteuid());print(value['record_id'])
 	if err := lockUpdateFile(controlFile); err != nil {
 		t.Fatal(err)
 	}
-	saved, saveErr := syscall.Dup(201)
-	if err := syscall.Dup2(int(controlFile.Fd()), 201); err != nil {
+	saved, saveErr := unix.Dup(201)
+	if err := unix.Dup2(int(controlFile.Fd()), 201); err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
 		if saveErr == nil {
-			syscall.Dup2(saved, 201)
-			syscall.Close(saved)
+			unix.Dup2(saved, 201)
+			unix.Close(saved)
 		} else {
-			syscall.Close(201)
+			unix.Close(201)
 		}
 	}()
 	var release func()

@@ -70,7 +70,37 @@ def test_redacted_recovery_export_omits_private_fields_and_preserves_public_valu
     with AgentsStore(db_path=str(tmp_path / "agents.db")) as store:
         store.create(display_name="Support", provider="local", prompt="Public prompt",
                      extra_json='{"pipeline":"local","tool_overrides":{"hook":{"url":"https://fixture.invalid/secret","headers":{"X-Version":"private","Content-Type":"text/plain"}}}}')
-        assert "fixture.invalid/secret" in export_yaml(store)
+        assert "fixture.invalid/secret" in export_yaml(store, redact=False)
+        assert export_yaml(store) == export_yaml(store, redact=True)
         context = yaml.safe_load(export_yaml(store, redact=True))["contexts"]["support"]
         assert context["pipeline"] == "local" and context["prompt"] == "Public prompt"
         assert context["tool_overrides"]["hook"] == {"headers": {"Content-Type": "text/plain"}}
+
+
+def test_recovery_cli_requires_explicit_secret_opt_in(tmp_path, monkeypatch, capsys):
+    import export_agents_yaml as recovery
+
+    database = str(tmp_path / "agents.db")
+    with AgentsStore(db_path=database) as store:
+        store.create(display_name="Support", provider="local", prompt="Visible",
+                     extra_json='{"api_key":"synthetic-private-value","language":"en"}')
+        original = recovery.export_yaml(store, redact=False)
+    monkeypatch.setattr(recovery, "AgentsStore", lambda: AgentsStore(db_path=database))
+
+    for flags in ([], ["--redact"]):
+        recovery.main(flags)
+        output = capsys.readouterr()
+        assert "synthetic-private-value" not in output.out
+        assert yaml.safe_load(output.out)["contexts"]["support"]["language"] == "en"
+        assert output.err == ""
+
+    recovery.main(["--include-secrets"])
+    output = capsys.readouterr()
+    assert output.out == original
+    assert "synthetic-private-value" in output.out
+    assert "credentials" in output.err
+    assert "synthetic-private-value" not in output.err
+
+    with pytest.raises(SystemExit):
+        recovery.main(["--include-secrets", "--redact"])
+    assert not capsys.readouterr().out

@@ -1,0 +1,19 @@
+services:
+  pbx:
+    build: .
+    image: ava-h1-asterisk:20.20.1
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    user: "999:996"
+    environment:
+      FIXTURE_INCLUDES: ${FIXTURE_INCLUDES:-yes}
+    tmpfs:
+      - /var/www/html/admin/modules/core/etc:rw,nosuid,nodev,noexec,size=1m,uid=999,gid=996,mode=0700
+      - /var/www/html/admin/modules/arimanager/etc:rw,nosuid,nodev,noexec,size=1m,uid=999,gid=996,mode=0700
+    volumes:
+      - conf:/etc/asterisk
+      - run:/var/run/asterisk
+volumes:
+  conf: {}
+  run: {}

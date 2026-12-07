@@ -23,6 +23,7 @@ from src.audio.resampler import (
     pcm16le_to_mulaw,
     resample_audio,
 )
+from src.core.stage_events import StageAudioChunk
 from src.core.session_store import SessionStore
 from src.audio.transports.output import OutputFrame, create_output_transport
 from src.core.models import CallSession, GreetingMediaState, PlaybackRef
@@ -465,6 +466,7 @@ class StreamingPlaybackManager:
         source_sample_rate: Optional[int] = None,
         target_encoding: Optional[str] = None,
         target_sample_rate: Optional[int] = None,
+        stage_purpose: Optional[str] = None,
     ) -> Optional[str]:
         """
         Start streaming audio playback for a call.
@@ -843,11 +845,16 @@ class StreamingPlaybackManager:
             # Initialize call-level taps if enabled
             self._ensure_call_tap_buffers(call_id, resolved_target_rate)
 
+            rec = getattr(session, 'stage_events', None)
             self.active_streams[call_id] = {
                 'stream_id': stream_id,
                 'audio_source_queue': audio_chunks,
                 'segment_gate_epoch': 0,
                 'playback_type': playback_type,
+                # Only positively attributed source audio may satisfy a stage.
+                'pending_stage': rec.pending_audio(
+                    stage_purpose or {"pipeline-tts": "model_reply", "pipeline-tts-greeting": "greeting"}.get(playback_type)
+                ) if rec else None,
                 'streaming_task': streaming_task,
                 'pacer_task': pacer_task,
                 'keepalive_task': keepalive_task,
@@ -1416,6 +1423,10 @@ class StreamingPlaybackManager:
             if isinstance(chunk, _TransportBoundary):
                 stream_info["transport_pending_boundary"] = chunk
                 break
+            if isinstance(chunk, StageAudioChunk):
+                stream_info["pending_stage"] = session.stage_events.pending_audio(chunk.stage_purpose)
+                # The first paced frame may still contain an earlier turn's tail.
+                stream_info["stage_skip_bytes"] = len(pending)
             stream_info["transport_pending_item_key"] = getattr(chunk, "audio_item_key", None)
             processed_chunk = await self._process_audio_chunk(call_id, chunk)
             session = await self.session_store.get_by_call_id(call_id)
@@ -1789,6 +1800,13 @@ class StreamingPlaybackManager:
                 logger.debug("Greeting fallback check failed", call_id=call_id, exc_info=True)
             return "error"
         if not filler:
+            if emitting_info.get("pending_stage"):
+                rec = session.stage_events
+                skip = emitting_info.get("stage_skip_bytes", 0)
+                if skip:
+                    emitting_info["stage_skip_bytes"] = max(0, skip - len(frame))
+                if rec.audio_written(emitting_info["pending_stage"], frame, target_fmt, skip):
+                    emitting_info["pending_stage"] = None
             if guard:
                 guard.phase = 'done'
                 emitting_info.pop('greeting_media_guard', None)
@@ -3745,6 +3763,7 @@ class StreamingPlaybackManager:
 
             # Collect any remaining audio chunks
             remaining_audio = bytearray()
+            stage_event = info.get("pending_stage") if not info.get("stage_skip_bytes") else None
             # Include any remainder frames already drained from the jitter buffer.
             # Otherwise, a failed first outbound send can leave nothing to play on fallback.
             try:
@@ -3802,6 +3821,12 @@ class StreamingPlaybackManager:
                     if chunk and isinstance(chunk, (bytes, bytearray)):
                         if collect_live and len(remaining_audio) + len(chunk) > 8 * 1024 * 1024:
                             raise ValueError("Greeting fallback audio exceeds the bounded collection limit")
+                        if isinstance(chunk, StageAudioChunk):
+                            tagged_event = session.stage_events.pending_audio(chunk.stage_purpose)
+                            if not remaining_audio:
+                                stage_event = tagged_event
+                            elif stage_event != tagged_event:
+                                stage_event = None
                         remaining_audio.extend(chunk)
                         self._decrement_buffered_bytes(call_id, len(chunk))
             
@@ -3849,6 +3874,7 @@ class StreamingPlaybackManager:
                 # registration. Carry the same admission fence to its ARI boundary.
                 fallback_playback_id = await self.fallback_playback_manager.play_audio(
                     call_id, mulaw_audio, "streaming-fallback",
+                    stage_event=stage_event,
                     owner_check=lambda: self._stream_send_owner_current(call_id, stream_id, session, info),
                 )
                 if not self._stream_send_owner_current(call_id, stream_id, session, info):

@@ -4,6 +4,8 @@ These instructions apply to the entire repository.
 
 ## Project context and working workflow
 
+For an existing installation upgrade to 8.0, follow [the assistant upgrade procedure](docs/UPGRADE_8_FOR_AI_ASSISTANTS.md) before taking deployment actions.
+
 Before answering project questions, implementing changes, or troubleshooting a
 deployment, read [AVA.mdc](AVA.mdc). It is the shared entry point for architecture,
 research, development, deployment, call analysis, and contribution guidance.

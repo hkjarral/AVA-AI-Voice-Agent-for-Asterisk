@@ -1,0 +1,79 @@
+{
+  "name": "key-pipeline-rtp",
+  "record": {
+    "call_id": "synthetic",
+    "diagnostics_snapshot": {
+      "stage_events": {
+        "v": 1,
+        "events": {
+          "session_registered": {
+            "at_ms": 0,
+            "source": "engine",
+            "detail": null
+          },
+          "greeting_audio_first_sent": {
+            "at_ms": 150,
+            "source": "engine",
+            "detail": null
+          },
+          "caller_frame_first_received": {
+            "at_ms": 300,
+            "source": "engine",
+            "detail": null
+          }
+        },
+        "tools": [],
+        "transfer": null,
+        "hangup": null,
+        "errors": {
+          "speech_recognised": {
+            "at_ms": 450,
+            "source": "provider",
+            "error_class": "authentication"
+          }
+        }
+      }
+    },
+    "provider_name": "pipeline",
+    "audio_transport": "rtp"
+  },
+  "expected_stages": [
+    {
+      "name": "reached",
+      "status": "ok"
+    },
+    {
+      "name": "greeting",
+      "status": "ok"
+    },
+    {
+      "name": "caller_audio",
+      "status": "ok"
+    },
+    {
+      "name": "speech_recognised",
+      "status": "failed"
+    },
+    {
+      "name": "reply_generated",
+      "status": "not_reached"
+    },
+    {
+      "name": "reply_spoken",
+      "status": "not_reached"
+    },
+    {
+      "name": "tools",
+      "status": "not_reached"
+    },
+    {
+      "name": "transfer",
+      "status": "not_reached"
+    },
+    {
+      "name": "hangup",
+      "status": "unknown"
+    }
+  ],
+  "expected_failing_stage": "speech_recognised"
+}

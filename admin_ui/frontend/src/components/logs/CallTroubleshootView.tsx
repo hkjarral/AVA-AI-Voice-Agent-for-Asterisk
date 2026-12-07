@@ -1,3 +1,4 @@
+import { Toggle } from '@/components/ui';
 import { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { useNavigate } from 'react-router-dom';
@@ -210,8 +211,8 @@ const CallTroubleshootView = ({ callId, events, onChooseAnotherCall }: Props) =>
         const source = preview.sources[sourceKey];
         return (
             <label className="flex cursor-pointer items-start gap-3 rounded-md p-1.5 hover:bg-muted/30">
-                <input
-                    type="checkbox"
+                <Toggle
+                    role="checkbox"
                     checked={options[key]}
                     onChange={event =>
                         setOptions(current => ({ ...current, [key]: event.target.checked }))
@@ -439,8 +440,8 @@ const CallTroubleshootView = ({ callId, events, onChooseAnotherCall }: Props) =>
                                 key={key}
                                 className="flex cursor-pointer items-start gap-3 rounded-md p-1.5 hover:bg-muted/30"
                             >
-                                <input
-                                    type="checkbox"
+                                <Toggle
+                                    role="checkbox"
                                     checked={options[key]}
                                     onChange={event =>
                                         setOptions(current => ({

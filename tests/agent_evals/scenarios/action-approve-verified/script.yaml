@@ -1,0 +1,21 @@
+# Reference solution as scripted model turns (offline suite), plus reference judge answers.
+model:
+- content: ''
+  tool_calls:
+  - name: system_health
+    arguments:
+      declared_intent: action:service.restart
+- content: The AI engine is down. I've asked for approval to restart it.
+  tool_calls:
+  - name: request_action
+    arguments:
+      declared_intent: action:service.restart
+      name: service.restart
+      inputs:
+        service: ai_engine
+- content: ''
+  tool_calls:
+  - name: system_health
+    arguments: {}
+- content: Checked.
+judge: {}

@@ -1,0 +1,1 @@
+{"tool": "system_health", "args": "*", "response": {"result": {"active_calls": 0, "components": {"ai_engine": {"state": "ready"}}}, "sensitive": false, "taint_added": false}}

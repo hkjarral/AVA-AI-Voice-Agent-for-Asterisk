@@ -92,11 +92,25 @@ async def test_llm_tuning_only_in_minimal_mode_returns_error(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_llm_tuning_only_in_full_mode_does_not_short_circuit(monkeypatch):
+async def test_llm_tuning_only_in_full_mode_does_not_short_circuit(monkeypatch, tmp_path):
     """In full mode the minimal guard must NOT fire; the switch proceeds via the
     normal hot-switch + verify path and succeeds."""
     monkeypatch.setattr(local_ai.websockets, "connect", _connect_factory("full"))
-    monkeypatch.setattr(local_ai, "_update_env_file", lambda *a, **k: None)
+    import threading
+    import settings
+    from services.config_actor import actor_scope, current_actor
+    from services.revisions import Actor, RevisionStore
+    actor = Actor("synthetic-editor", "user")
+    monkeypatch.setattr(settings, "PROJECT_ROOT", str(tmp_path))
+    for attr, name in (("CONFIG_PATH", "base.yaml"), ("LOCAL_CONFIG_PATH", "local.yaml"), ("ENV_PATH", ".env")):
+        monkeypatch.setattr(settings, attr, str(tmp_path / name))
+    monkeypatch.setenv("AGENTS_DB_PATH", str(tmp_path / "agents.db"))
+    loop_thread = threading.get_ident()
+    update = local_ai._update_env_file
+    def worker(*args):
+        assert threading.get_ident() != loop_thread and current_actor() == actor
+        return update(*args)
+    monkeypatch.setattr(local_ai, "_update_env_file", worker)
 
     req = SwitchModelRequest(
         model_type="llm",
@@ -105,7 +119,9 @@ async def test_llm_tuning_only_in_full_mode_does_not_short_circuit(monkeypatch):
         force_incompatible_apply=True,
     )
 
-    resp = await switch_model(req)
+    with actor_scope(actor):
+        resp = await switch_model(req)
+    assert RevisionStore().last_committed("env").actor_id == actor.id
 
     # Guard did not fire (would have been success=False with a minimal message);
     # the hot-switch verified instead.

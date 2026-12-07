@@ -29,7 +29,7 @@ debian:
     enable_cmd: "sudo systemctl enable docker"
     user_group_cmd: "sudo usermod -aG docker $USER"
     rootless_start_cmd: "systemctl --user start docker"
-    rootless_docs: "docs/CROSS_PLATFORM_PLAN.md"
+    rootless_docs: "docs/contributing/references/CROSS_PLATFORM_PLAN.md"
   
   compose:
     install_docs: "https://docs.docker.com/compose/install/linux/"
@@ -106,7 +106,7 @@ rhel:
     enable_cmd: "sudo systemctl enable docker"
     user_group_cmd: "sudo usermod -aG docker $USER"
     rootless_start_cmd: "systemctl --user start docker"
-    rootless_docs: "docs/CROSS_PLATFORM_PLAN.md"
+    rootless_docs: "docs/contributing/references/CROSS_PLATFORM_PLAN.md"
   
   compose:
     install_docs: "https://docs.docker.com/compose/install/linux/"

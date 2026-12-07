@@ -49,7 +49,7 @@ export function UpdateOwnershipNotice({ targetRef }: { targetRef?: string }) {
             </ol>
             <p>
                 Use the corrected published release or RC tag for the release you were updating to, or the reviewed <code className="rounded bg-muted px-1 font-mono">release/7.7</code> maintenance branch for the first hop.
-                Use 7.7.6 for the first hop, or 8.x for the major upgrade. If none is available,
+                Use 7.7.7 for the first hop, or 8.x for the major upgrade. If none is available,
                 stop and get upgrade help; do not use the v7.7.5 script or substitute main.
             </p>
             <FormSelect
@@ -57,7 +57,7 @@ export function UpdateOwnershipNotice({ targetRef }: { targetRef?: string }) {
                 value={stage ?? ''}
                 options={[
                     { value: '', label: 'Choose the release you were updating to' },
-                    { value: '7.7.6', label: '7.7.6 first hop' },
+                    { value: '7.7.6', label: '7.7.7 first hop' },
                     { value: '8', label: '8.x major upgrade' },
                 ]}
                 onChange={event => {

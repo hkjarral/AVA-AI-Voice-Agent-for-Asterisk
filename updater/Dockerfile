@@ -93,6 +93,7 @@ COPY --from=agent-builder /out/agent /usr/local/bin/agent
 COPY updater/runtime_evidence.py /usr/local/lib/aava-update-runtime-evidence.py
 # Read-only guidance remains available after checking out historical source.
 COPY admin_ui/backend/services/rollback_guidance.py /usr/local/lib/aava-rollback-guidance.py
+COPY scripts/optional_capture.py scripts/optional_rollback.py /usr/local/lib/
 COPY updater/run.sh /usr/local/bin/aava-update-runner
 COPY cli/internal/buildpolicy/compose-build.sh /usr/local/bin/aava-compose-build
 RUN chmod +x /usr/local/bin/aava-update-runner /usr/local/bin/aava-compose-build

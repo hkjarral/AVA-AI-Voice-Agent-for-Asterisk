@@ -25,7 +25,15 @@ WORKDIR /usr/src/app
 # Install build tooling only when those backends are enabled to keep CI "ci-min" builds lean.
 # Upgrade glibc and libzstd1 even when the base image predates the security fixes.
 RUN apt-get -o Acquire::Retries=5 update && \
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libc6 libc-bin libzstd1 && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libc6 libc-bin libzstd1 passwd openssl libssl3t64 openssl-provider-legacy && \
+    for AAVA_OPENSSL_PACKAGE in openssl libssl3t64 openssl-provider-legacy; do \
+        AAVA_OPENSSL_VERSION="$(dpkg-query -W -f='${Version}' "$AAVA_OPENSSL_PACKAGE")" || exit 1; \
+        echo "$AAVA_OPENSSL_PACKAGE=$AAVA_OPENSSL_VERSION"; \
+        dpkg --compare-versions "$AAVA_OPENSSL_VERSION" ge '3.5.10-1~deb13u1' || exit 1; \
+    done && \
+    AAVA_PASSWD_VERSION="$(dpkg-query -W -f='${Version}' passwd)" && \
+    echo "passwd=$AAVA_PASSWD_VERSION" && \
+    dpkg --compare-versions "$AAVA_PASSWD_VERSION" ge '1:4.17.4-2+deb13u1' && \
     AAVA_ZSTD_VERSION="$(dpkg-query -W -f='${Version}' libzstd1)" && \
     echo "libzstd1=$AAVA_ZSTD_VERSION" && \
     dpkg --compare-versions "$AAVA_ZSTD_VERSION" ge '1.5.7+dfsg-1+deb13u1' && \
@@ -209,7 +217,19 @@ RUN apt-get -o Acquire::Retries=5 update && DEBIAN_FRONTEND=noninteractive apt-g
     espeak-ng \
     zlib1g \
     libzstd1 \
-    && AAVA_ZSTD_VERSION="$(dpkg-query -W -f='${Version}' libzstd1)" \
+    passwd \
+    openssl \
+    libssl3t64 \
+    openssl-provider-legacy \
+    && for AAVA_OPENSSL_PACKAGE in openssl libssl3t64 openssl-provider-legacy; do \
+        AAVA_OPENSSL_VERSION="$(dpkg-query -W -f='${Version}' "$AAVA_OPENSSL_PACKAGE")" || exit 1; \
+        echo "$AAVA_OPENSSL_PACKAGE=$AAVA_OPENSSL_VERSION"; \
+        dpkg --compare-versions "$AAVA_OPENSSL_VERSION" ge '3.5.10-1~deb13u1' || exit 1; \
+    done && \
+    AAVA_PASSWD_VERSION="$(dpkg-query -W -f='${Version}' passwd)" && \
+    echo "passwd=$AAVA_PASSWD_VERSION" && \
+    dpkg --compare-versions "$AAVA_PASSWD_VERSION" ge '1:4.17.4-2+deb13u1' && \
+    AAVA_ZSTD_VERSION="$(dpkg-query -W -f='${Version}' libzstd1)" \
     && echo "libzstd1=$AAVA_ZSTD_VERSION" \
     && dpkg --compare-versions "$AAVA_ZSTD_VERSION" ge '1.5.7+dfsg-1+deb13u1' \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' zlib1g)" ge '1:1.3.dfsg+really1.3.1-1+deb13u1' \
@@ -272,11 +292,15 @@ WORKDIR /app
 
 # Create non-root user for security
 RUN useradd --create-home appuser
-USER appuser
 
 # Copy the virtual environment from builder
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder --chown=appuser:appuser /opt/silero-cache /app/models/tts/silero
+
+# Refresh vulnerable vendored build libraries while retaining pkg_resources for optional backends.
+RUN /usr/local/bin/python -m pip install --no-cache-dir --no-deps setuptools==80.10.2 && \
+    /opt/venv/bin/python -m pip install --no-cache-dir --no-deps setuptools==80.10.2
+USER appuser
 
 # Copy application source code
 COPY --chown=appuser:appuser . .

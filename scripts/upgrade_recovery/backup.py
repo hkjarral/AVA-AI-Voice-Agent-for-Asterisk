@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 sys.dont_write_bytecode = True
@@ -36,6 +37,99 @@ _SELECTORS = (
     "COMPOSE_PROFILES",
     "COMPOSE_PATH_SEPARATOR",
 )
+
+
+_PROC_ROOT = Path('/proc')
+
+
+def _proc_comm(path):
+    with path.open('r') as stream:
+        value = stream.read(65)
+    if len(value) > 64:
+        raise ValueError('Unbounded process name')
+    return value.strip()
+
+
+def _listener_inode(path):
+    with (_PROC_ROOT / 'net/unix').open('r') as stream:
+        raw = stream.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024:
+        raise ValueError('Unbounded Unix socket table')
+    lines = raw.splitlines()
+    if not lines or lines[0].split() != ['Num','RefCount','Protocol','Flags','Type','St','Inode','Path']:
+        raise ValueError('Invalid Unix socket table')
+    selected = str(path.resolve(strict=True))
+    matches = []
+    for line in lines[1:]:
+        fields = line.split(None, 7)
+        if (len(fields) not in (7, 8) or not re.fullmatch(r'[0-9a-fA-F]+:', fields[0])
+                or any(not re.fullmatch(r'[0-9a-fA-F]{8}', value) for value in fields[1:4])
+                or not re.fullmatch(r'[0-9a-fA-F]{4}', fields[4])
+                or not re.fullmatch(r'[0-9a-fA-F]{2}', fields[5])
+                or not re.fullmatch(r'[0-9]{1,20}', fields[6])):
+            raise ValueError('Invalid Unix socket entry')
+        if (len(fields) == 8 and fields[7].startswith('/')
+                and os.path.realpath(fields[7]) == selected
+                and int(fields[2], 16) == 0 and int(fields[3], 16) & 0x10000
+                and int(fields[4], 16) == 1 and int(fields[5], 16) == 1):
+            matches.append(fields[6])
+    if len(matches) != 1 or int(matches[0]) <= 0:
+        raise ValueError('Ambiguous Unix listener')
+    return matches[0]
+
+
+def _dockerd_peer_pid(path, pid, uid):
+    """Keep direct peers; prove PID1 socket activation by the kernel listener inode."""
+    try:
+        if type(pid) is not int or pid <= 0:
+            raise ValueError('Invalid peer')
+        comm = _proc_comm(_PROC_ROOT / str(pid) / 'comm')
+        if comm == 'dockerd':
+            return pid
+        if pid != 1 or uid != 0 or comm != 'systemd':
+            raise ValueError('Foreign peer')
+        # Filesystem inode only witnesses pathname replacement; it is NEVER
+        # compared with the kernel socket inode from /proc/net/unix.
+        before = path.stat()
+        canonical = str(path.resolve(strict=True))
+        inode = _listener_inode(path)
+        holders = {}
+        deadline = time.monotonic() + 3
+        with os.scandir(str(_PROC_ROOT)) as processes:
+            for count, entry in enumerate(processes):
+                if count >= 65536 or time.monotonic() > deadline:
+                    raise ValueError('Process observation exceeded bounds')
+                if not re.fullmatch(r'[1-9][0-9]{0,9}', entry.name) or not entry.is_dir(follow_symlinks=False):
+                    continue
+                process = Path(entry.path)
+                try:
+                    if _proc_comm(process / 'comm') != 'dockerd':
+                        continue
+                    with os.scandir(str(process / 'fd')) as files:
+                        for number, descriptor in enumerate(files):
+                            if number >= 65536 or time.monotonic() > deadline:
+                                raise ValueError('Descriptor observation exceeded bounds')
+                            try:
+                                link = os.readlink(descriptor.path)
+                            except FileNotFoundError:
+                                continue
+                            if link == 'socket:[' + inode + ']':
+                                holders[int(entry.name)] = Path(descriptor.path)
+                except FileNotFoundError:
+                    continue
+        if len(holders) != 1:
+            raise ValueError('Ambiguous dockerd holder')
+        daemon_pid, descriptor = next(iter(holders.items()))
+        after = path.stat()
+        if (str(path.resolve(strict=True)) != canonical
+                or (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino)
+                or _listener_inode(path) != inode
+                or _proc_comm(_PROC_ROOT / str(daemon_pid) / 'comm') != 'dockerd'
+                or os.readlink(str(descriptor)) != 'socket:[' + inode + ']'):
+            raise ValueError('Socket ownership changed')
+        return daemon_pid
+    except (OSError, ValueError):
+        raise common.Refused('The selected socket is a forwarder/proxy, not a proven local Docker daemon.') from None
 
 
 class Runtime:
@@ -64,7 +158,7 @@ class Runtime:
                 or type(self._daemon_pid) is not int or self._daemon_pid <= 0):
             raise backup_receipt.Unavailable()
         # Docker State.Pid is meaningful here only in the caller's PID namespace.
-        # This daemon PID came from the existing local socket SO_PEERCRED proof.
+        # This daemon PID came from the local peer or proven inherited-listener holder.
         try:
             caller_ns = os.readlink("/proc/self/ns/pid")
             daemon_ns = os.readlink("/proc/" + str(self._daemon_pid) + "/ns/pid")
@@ -161,11 +255,7 @@ class Runtime:
                     socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")
                 ),
             )
-        if Path("/proc/{}/comm".format(pid)).read_text().strip() != "dockerd":
-            raise common.Refused(
-                "The selected socket is a forwarder/proxy, not a proven local Docker daemon."
-            )
-        self._daemon_pid = pid
+        self._daemon_pid = _dockerd_peer_pid(path, pid, uid)
         self.host = host
         info = self.docker_json("info", "--format", "{{json .}}")
         if (

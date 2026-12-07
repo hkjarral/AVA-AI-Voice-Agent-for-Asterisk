@@ -19,6 +19,8 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(agents_api, "_yaml_path", lambda: str(tmp_path / "ai-agent.yaml"))
     monkeypatch.setattr(agents_api, "_contexts_dir", lambda: str(tmp_path / "contexts"))
     app = FastAPI()
+    from admin_session_fixture import authorize_admin
+    authorize_admin(app)
     app.include_router(agents_api.router, prefix="/api")
     return TestClient(app)
 
@@ -27,7 +29,7 @@ def client(tmp_path, monkeypatch):
 def agent(client):
     """Create the agent that the PATCH tests modify and return its stored row."""
     r = client.post("/api/agents", json={
-        "display_name": "Sales", "provider": "x", "prompt": "original prompt",
+        "display_name": "Sales", "provider": "openai_realtime", "prompt": "original prompt",
         "greeting": "hello", "notes": "keep me"})
     assert r.status_code == 201, r.text
     return r.json()
@@ -106,7 +108,7 @@ def test_admin_form_payload_shape_is_still_accepted(client, agent):
     # only the keys whose value changed, so this is the widest body it produces.
     payload = {
         "display_name": "Sales Desk",
-        "provider": "x",
+        "provider": "openai_realtime",
         "voice": None,
         "avatar_preset": "female",
         "avatar_image": None,
