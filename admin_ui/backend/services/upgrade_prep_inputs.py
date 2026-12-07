@@ -160,8 +160,8 @@ def _selected_fields(loader, declaration, fields, file_presence, file_reference=
                         default = reference[1]
                         # A complete default endpoint needs only presence, never
                         # its URL or variable name in the metadata protocol.
-                        if all(33 <= ord(char) <= 126 and char not in ('$', '{', '#', '\\', '"', "'") for char in default):
-                            token = {'endpoint_configured':bool(default)}
+                        if default and all(33 <= ord(char) <= 126 and char not in ('$', '{', '#', '\\', '"', "'") for char in default):
+                            token = {'endpoint_configured':True}
             selected[name] = token
         elif kind == 'options':
             slots = {}

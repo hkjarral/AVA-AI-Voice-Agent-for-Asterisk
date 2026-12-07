@@ -582,3 +582,20 @@ func TestPreparationAdapterScalarClasses(t *testing.T) {
 		}
 	}
 }
+
+func TestPreparationAdapterQuotedScalarWitness(t *testing.T) {
+	for raw, safe := range map[string]bool{"ordinary-key": true, "false": true, "0": true, "\u00a0null\u00a0": true, "a\tb": true, "$EMPTY": false, "${SET}": false, "synthetic-private-\"broken": false, "synthetic-private-'broken": false, "a\\b": false, "\u2028": false, "\u2029": false} {
+		request, _ := json.Marshal(map[string]any{"kind": "process_presence", "names": []string{"KEY"}, "environment": map[string]string{"KEY": raw}})
+		output, err := preparationAdapter(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fact := output["KEY"].(map[string]any)
+		if fact["yaml_quoted_safe"] != safe {
+			t.Fatal("quoted scalar witness mismatch")
+		}
+		if strings.Contains(raw, "$") && fact["yaml_value"] != "unknown" {
+			t.Fatal("second expansion classified")
+		}
+	}
+}

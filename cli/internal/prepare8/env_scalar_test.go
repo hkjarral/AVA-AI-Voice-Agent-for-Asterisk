@@ -27,7 +27,7 @@ func TestYAMLValueClassPairedActualFacts(t *testing.T) {
 	if python == "" {
 		t.Skip("set AAVA_PREP_TEST_PYTHON for paired actual scalar qualification")
 	}
-	cases := []string{"null", "Null", "NULL", "~", " null ", " ", "\t", "\u00a0null\u00a0", "null\u00a0", "\u00a0", "false", "False", "FALSE", "true", "True", "yes", "no", "on", "off", "y", "n", "0", "+0", "-0", "1", "-1", "+1", "01", "09", "0xFF", "0o10", "0b10", "1_000", "1.0", "1e3", ".inf", "-.Inf", ".nan", "1:20", "2026-12-07", "2026-12-07T01:02:03Z", "123abc", "0abcd", "123e4567-e89b-12d3-a456-426614174000", "[]", "{}", "[a]", "{a: b}", "[", "{", "a: b", "!!str false", "!local x", "&a null", "*a", "null\nx: y", "null\r", "null\x00", "---", "...", "# comment", "''", "' '", "'false'", "'0'", `"\x1c"`, `"\u00a0"`, `"null"`, "|", ">", strings.Repeat("a", 4096), strings.Repeat("a", 4097), strings.Repeat("[", 100) + strings.Repeat("]", 100), "[" + strings.Repeat("a,", 100) + "a]", strings.Repeat("9", 100)}
+	cases := []string{"$EMPTY", "${SET}", "ordinary$SET", "synthetic-private-\"broken", "synthetic-private-'broken", "a\\b", "\u2028", "\u2029", "a\tb", "é", "😀", "null", "Null", "NULL", "~", " null ", " ", "\t", "\u00a0null\u00a0", "null\u00a0", "\u00a0", "false", "False", "FALSE", "true", "True", "yes", "no", "on", "off", "y", "n", "0", "+0", "-0", "1", "-1", "+1", "01", "09", "0xFF", "0o10", "0b10", "1_000", "1.0", "1e3", ".inf", "-.Inf", ".nan", "1:20", "2026-12-07", "2026-12-07T01:02:03Z", "123abc", "0abcd", "123e4567-e89b-12d3-a456-426614174000", "[]", "{}", "[a]", "{a: b}", "[", "{", "a: b", "!!str false", "!local x", "&a null", "*a", "null\nx: y", "null\r", "null\x00", "---", "...", "# comment", "''", "' '", "'false'", "'0'", `"\x1c"`, `"\u00a0"`, `"null"`, "|", ">", strings.Repeat("a", 4096), strings.Repeat("a", 4097), strings.Repeat("[", 100) + strings.Repeat("]", 100), "[" + strings.Repeat("a,", 100) + "a]", strings.Repeat("9", 100)}
 	for _, prefix := range []string{"", "+", "-"} {
 		for _, value := range []string{"0", "00", "1", "10", "1.2", "1e2", "123abc", "0abcd", "2026-1-1"} {
 			cases = append(cases, prefix+value)
@@ -56,7 +56,7 @@ print(json.dumps([binding_fact(raw,defined=True) for raw in json.load(sys.stdin)
 		t.Fatal("incomplete paired facts")
 	}
 	for i, raw := range cases {
-		want := map[string]any{"state": "nonempty", "nonblank": ScalarNonblank(raw), "yaml_value": YAMLValueClass(raw)}
+		want := map[string]any{"state": "nonempty", "nonblank": ScalarNonblank(raw), "yaml_value": YAMLValueClass(raw), "yaml_quoted_safe": YAMLQuotedSafe(raw)}
 		if want["yaml_value"] == "null" {
 			want["yaml_null"] = true
 		}
@@ -74,5 +74,23 @@ func TestYAMLValueClassBoundsAndUnsupportedSyntax(t *testing.T) {
 	}
 	if YAMLValueClass(strings.Repeat("a", 4096)) != "truthy" {
 		t.Fatal("bounded string not qualified")
+	}
+}
+
+func TestYAMLQuotedSafeAndExpansionGuard(t *testing.T) {
+	for _, raw := range []string{"$EMPTY", "${SET}", "ordinary$SET", "'$EMPTY'"} {
+		if YAMLValueClass(raw) != "unknown" {
+			t.Fatal("second expansion became proved scalar")
+		}
+	}
+	for _, raw := range []string{"ordinary-key", "false", "0", "\u00a0null\u00a0", "a\tb", "é", "😀", strings.Repeat("a", 4096)} {
+		if !YAMLQuotedSafe(raw) {
+			t.Fatal("literal-safe fixture rejected")
+		}
+	}
+	for _, raw := range []string{"$EMPTY", "synthetic-private-\"broken", "synthetic-private-'broken", "a\\b", "a\r", "a\n", "a\x00", "\u2028", "\u2029", "\x7f", "\u0085", "\ufffe", "\uffff", "\xff", strings.Repeat("a", 4097)} {
+		if YAMLQuotedSafe(raw) {
+			t.Fatal("unsafe quoted fixture proved literal")
+		}
 	}
 }

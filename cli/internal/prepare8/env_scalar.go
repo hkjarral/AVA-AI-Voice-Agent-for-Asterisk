@@ -20,7 +20,7 @@ var scalarTimestamp = regexp.MustCompile(`^[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}(?:[Tt 
 // YAMLValueClass projects no raw values or parser diagnostics. The wrapper
 // matches expansion into an unquoted mapping value, including empty YAML null.
 func YAMLValueClass(raw string) string {
-	if len(raw) > 4096 || !utf8.ValidString(raw) || strings.ContainsAny(raw, "\r\n\t\x00") {
+	if len(raw) > 4096 || !utf8.ValidString(raw) || strings.ContainsAny(raw, "$\r\n\t\x00") {
 		return "unknown"
 	}
 	dec := yaml.NewDecoder(strings.NewReader("v: " + raw + "\n"))
@@ -113,4 +113,21 @@ func YAMLValueClass(raw string) string {
 // the four information separators that unicode.IsSpace alone excludes.
 func ScalarNonblank(value string) bool {
 	return strings.TrimFunc(value, func(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f }) != ""
+}
+
+// YAMLQuotedSafe proves the raw value is the same literal inside either YAML
+// quote style, with no second environment expansion or escape processing.
+func YAMLQuotedSafe(raw string) bool {
+	if len(raw) > 4096 || !utf8.ValidString(raw) {
+		return false
+	}
+	for _, r := range raw {
+		if r == '$' || r == '\'' || r == '"' || r == '\\' || r == 0x2028 || r == 0x2029 {
+			return false
+		}
+		if !(r == '\t' || r >= 0x20 && r <= 0x7e || r >= 0xa0 && r <= 0xd7ff || r >= 0xe000 && r <= 0xfffd || r >= 0x10000 && r <= 0x10ffff) {
+			return false
+		}
+	}
+	return true
 }

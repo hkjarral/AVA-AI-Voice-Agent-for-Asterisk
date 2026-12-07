@@ -1314,7 +1314,7 @@
       {
         "fields": {
           "base_url": {
-            "endpoint_configured": false
+            "typing": "ambiguous"
           },
           "type": {
             "value": "openai"

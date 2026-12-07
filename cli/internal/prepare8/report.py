@@ -628,8 +628,9 @@ def _valid_presence_fact(value):
         return False
     if value.get('state') in ('unset','empty','unavailable'):
         return set(value) == {'state'}
-    return (value.get('state') == 'nonempty' and {'state','nonblank'} <= set(value) <= {'state','nonblank','yaml_null','yaml_value'}
+    return (value.get('state') == 'nonempty' and {'state','nonblank'} <= set(value) <= {'state','nonblank','yaml_null','yaml_value','yaml_quoted_safe'}
             and type(value['nonblank']) is bool and type(value.get('yaml_null',False)) is bool
+            and ('yaml_quoted_safe' not in value or type(value['yaml_quoted_safe']) is bool)
             and ('yaml_value' not in value or isinstance(value['yaml_value'],str)
                  and value['yaml_value'] in ('null','falsy','blank','truthy','unknown')))
 
@@ -696,6 +697,10 @@ def _reference_resolution(token, environment):
         if not isinstance(environment,_EngineEnvironment):
             return 'unknown'
         if token['quoted']:
+            # Raw presence proves quoted expansion only when both quote
+            # contexts and the loader's second dollar expansion are safe.
+            if fact.get('yaml_quoted_safe') is not True:
+                return 'unknown'
             return 'present' if fact['nonblank'] else 'blank'
         # The witness describes the parsed expansion, whose truthiness can
         # differ from its raw environment string. Unknown typing never proves

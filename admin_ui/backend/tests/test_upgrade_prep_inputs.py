@@ -264,3 +264,24 @@ def test_deleting_first_pipeline_moves_absent_active_pin_to_next_declaration():
     source=dict(schema_version=2,main=main,local=local,external=dict(schema_version=1,source_state='observed',contexts=[]),environment=dict(schema_version=2,source_state='observed',process_profile='engine_container',process={},file=dict(schema_version=1,source_state='observed',parser_profile='python_dotenv_last_binding',values={})))
     agents=dict(source_state='observed',migration_complete=True,rows=[dict(slug='fixture',active=True,default=True,provider=None,pipeline=None)])
     assert report.assess_configuration(source,agents,checked_at='2026-12-01T00:00:00Z')['reason']=='config_agents_compatible'
+
+
+@pytest.mark.parametrize('field', ['base_url','ws_url','chat_base_url','tts_base_url','realtime_base_url'])
+@pytest.mark.parametrize('quoted', [False, True])
+def test_empty_endpoint_default_has_no_absence_proof(tmp_path,monkeypatch,field,quoted):
+    from src.config.loaders import load_yaml_with_env_expansion
+    endpoint='${FIXTURE_ENDPOINT:-}'
+    scalar=json.dumps(endpoint) if quoted else endpoint
+    text='providers:\n  fixture:\n    '+field+': '+scalar+'\n'
+    path=tmp_path/'ai-agent.yaml';path.write_text(text)
+    metadata=[]
+    for value in (None,'https://synthetic-private.example.test/v1'):
+        if value is None:monkeypatch.delenv('FIXTURE_ENDPOINT',raising=False)
+        else:monkeypatch.setenv('FIXTURE_ENDPOINT',value)
+        actual=load_yaml_with_env_expansion(str(path))
+        assert bool(actual['providers']['fixture'][field]) == (value is not None)
+        metadata.append(inputs.parse_metadata(text))
+    assert metadata[0]==metadata[1]
+    assert metadata[0]['providers'][0]['fields'][field]=={'typing':'ambiguous'}
+    assert 'FIXTURE_ENDPOINT' not in json.dumps(metadata) and 'synthetic-private' not in json.dumps(metadata)
+    canonical()._config_metadata_model(metadata[0])

@@ -169,13 +169,13 @@ func endpointMetadata(original *yaml.Node) any {
 			"openai": host == "api.openai.com", "groq": host == "api.groq.com", "minimax": host == "api.minimax.io" || host == "api.minimaxi.com", "telnyx": host == "api.telnyx.com",
 		}}
 	}
-	if match := credentialReference.FindStringSubmatch(raw); match != nil && match[2] == "-" {
+	if match := credentialReference.FindStringSubmatch(raw); match != nil && match[2] == "-" && match[3] != "" {
 		for _, r := range match[3] {
 			if r < 33 || r > 126 || strings.ContainsRune("${#\\\"'", r) {
 				return ambiguous()
 			}
 		}
-		return map[string]any{"endpoint_configured": match[3] != ""}
+		return map[string]any{"endpoint_configured": true}
 	}
 	return ambiguous()
 }

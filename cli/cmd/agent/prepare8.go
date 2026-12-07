@@ -234,6 +234,7 @@ func preparationAdapter(raw []byte) (map[string]any, error) {
 					state = "nonempty"
 					fact["nonblank"] = prepare8.ScalarNonblank(*value)
 					fact["yaml_value"] = prepare8.YAMLValueClass(*value)
+					fact["yaml_quoted_safe"] = prepare8.YAMLQuotedSafe(*value)
 					if fact["yaml_value"] == "null" {
 						fact["yaml_null"] = true
 					}

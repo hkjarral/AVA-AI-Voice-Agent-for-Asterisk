@@ -22,7 +22,7 @@ def inputs(text, process=None, dotenv=None, route=None):
  requirements = report.configuration_requirements(source, route or roster())
  names = set(requirements.get('environment_names', [])) | set(process or {}) | set(dotenv or {})
  def facts(values):
-  return {name:{'state':'nonempty','nonblank':True,'yaml_value':'truthy'} if values.get(name) else {'state':'unset'} for name in names}
+  return {name:{'state':'nonempty','nonblank':True,'yaml_value':'truthy','yaml_quoted_safe':True} if values.get(name) else {'state':'unset'} for name in names}
  source['schema_version'] = 2
  source['environment'] = {'schema_version':2,'source_state':'observed','process_profile':'engine_container','process':facts(process or {}),'file':{'schema_version':1,'source_state':'observed','parser_profile':'python_dotenv_last_binding','values':facts(dotenv or {})}}
  return source
@@ -55,7 +55,7 @@ def test_shipped_configs_with_engine_presence_witness(path):
  expected='config_route_unresolved' if path.name=='ai-agent.golden-local-hybrid.yaml' else 'config_agents_compatible'
  assert requirements['source_state']==('unavailable' if expected=='config_route_unresolved' else 'observed'),requirements
  for name in requirements.get('environment_names',[]):
-  source['environment']['process'][name]={'state':'nonempty','nonblank':True,'yaml_value':'truthy'}
+  source['environment']['process'][name]={'state':'nonempty','nonblank':True,'yaml_value':'truthy','yaml_quoted_safe':True}
   source['environment']['file']['values'][name]={'state':'unset'}
  model=report.combine_config_metadata(source['main'],source['local'])['model']
  provider=report._scalar(model.get('default_provider'))
@@ -422,7 +422,7 @@ def test_shipped_default_with_synthetic_cloud_keys_is_compatible():
  names=set(re.findall(r'\$\{([A-Za-z_][A-Za-z0-9_]*)',text))
  assert 'OPENAI_API_KEY' in names
  source=inputs(text,{name:True for name in names},route=roster('local_hybrid'))
- assert source['environment']['process']['OPENAI_API_KEY']=={'state':'nonempty','nonblank':True,'yaml_value':'truthy'}
+ assert source['environment']['process']['OPENAI_API_KEY']=={'state':'nonempty','nonblank':True,'yaml_value':'truthy','yaml_quoted_safe':True}
  assert report.assess_configuration(source,roster('local_hybrid'),checked_at=STAMP)['reason']=='config_agents_compatible'
 
 
@@ -451,8 +451,10 @@ def test_yaml_value_witness_matches_actual_runtime_registration(tmp_path,monkeyp
   with pytest.raises(PipelineOrchestratorError,match="cannot resolve llm component 'custom_llm'"):
    runtime._validate_pipeline_entry('fixture',config.pipelines['fixture'])
  source=inputs(text,process={'CUSTOM_API_KEY':legacy},route=roster(None,'fixture'))
- source['environment']['process']['CUSTOM_KEY']={'state':'nonempty','nonblank':bool(raw.strip()),'yaml_value':witness}
- assert report.assess_configuration(source,roster(None,'fixture'),checked_at=STAMP)['reason']==('config_agents_compatible' if accepted else 'config_credentials_missing')
+ source['environment']['process']['CUSTOM_KEY']={'state':'nonempty','nonblank':bool(raw.strip()),'yaml_value':witness,'yaml_quoted_safe':not any(char in raw for char in ("'",'"','\\','$'))}
+ expected='config_agents_compatible' if accepted else 'config_credentials_missing'
+ if quoted and not source['environment']['process']['CUSTOM_KEY']['yaml_quoted_safe']:expected='config_metadata_ambiguous'
+ assert report.assess_configuration(source,roster(None,'fixture'),checked_at=STAMP)['reason']==expected
 
 
 @pytest.mark.parametrize('witness',['null','falsy','blank','truthy','unknown'])
@@ -471,11 +473,11 @@ def test_yaml_value_fact_rejects_invalid_enum(witness):
 @pytest.mark.parametrize('default',[False,True])
 @pytest.mark.parametrize('quoted',[False,True])
 @pytest.mark.parametrize('proof',[{}, {'yaml_value':'unknown'}, {'yaml_null':False}])
-def test_unproved_yaml_expansion_is_unknown_but_quoted_uses_raw_presence(default,quoted,proof):
+def test_unproved_yaml_expansion_is_unknown_without_literal_safety_proof(default,quoted,proof):
  token=dict(environment='CUSTOM_KEY',reference_kind='default' if default else 'bare',quoted=quoted,
             default_present=default,default_raw_nonempty=default,default_safe=True)
  env=report._EngineEnvironment(CUSTOM_KEY=dict(state='nonempty',nonblank=True,**proof))
- assert report._reference_resolution(token,env)==('present' if quoted else 'unknown')
+ assert report._reference_resolution(token,env)=='unknown'
 
 
 @pytest.mark.parametrize('default',[False,True])
@@ -484,3 +486,54 @@ def test_legacy_yaml_null_proof_remains_accepted_for_unquoted_references(default
             default_present=default,default_raw_nonempty=default,default_safe=True)
  env=report._EngineEnvironment(CUSTOM_KEY={'state':'nonempty','nonblank':True,'yaml_null':True})
  assert report._reference_resolution(token,env)=='empty'
+
+
+@pytest.mark.parametrize('raw,actual',[
+ ('$EMPTY',False),('$SET',True),('synthetic-private-"broken',None),("synthetic-private-'broken",None),
+ ('false',True),('0',True),(' ',False)])
+@pytest.mark.parametrize('quote',["'",'"'])
+@pytest.mark.parametrize('default',[False,True])
+def test_unsafe_quoted_expansion_matches_actual_loader_and_stays_unknown(tmp_path,monkeypatch,raw,actual,quote,default):
+ from src.config.loaders import load_yaml_with_env_expansion
+ from src.config.security import inject_provider_api_keys
+ from src.pipelines.orchestrator import PipelineOrchestrator
+ from types import SimpleNamespace
+ import yaml
+ monkeypatch.setenv('SOURCE',raw);monkeypatch.setenv('EMPTY','');monkeypatch.setenv('SET','synthetic-present')
+ monkeypatch.delenv('CUSTOM_API_KEY',raising=False);monkeypatch.delenv('OPENAI_API_KEY',raising=False)
+ ref='${SOURCE:-synthetic-default}' if default else '${SOURCE}'
+ text='providers:\n local: {type: local}\n custom_llm:\n  type: openai\n  chat_base_url: https://synthetic.invalid\n  api_key: '+quote+ref+quote+'\npipelines: {fixture: {stt: local_stt, llm: custom_llm, tts: local_tts}}'
+ path=tmp_path/'unsafe.yaml';path.write_text(text)
+ # A quote is a syntax failure only in its matching outer quote context.
+ invalid=actual is None and quote in raw
+ if invalid:
+  with pytest.raises(yaml.YAMLError):load_yaml_with_env_expansion(str(path))
+ else:
+  data=load_yaml_with_env_expansion(str(path));inject_provider_api_keys(data)
+  runtime=PipelineOrchestrator.__new__(PipelineOrchestrator);runtime.config=SimpleNamespace(providers=data['providers'])
+  registered=[];runtime._make_openai_llm_factory=lambda config:object();runtime.register_factory=lambda name,factory:registered.append(name)
+  runtime._register_configured_llm_factories()
+  assert bool(registered)==(True if actual is None else actual)
+ source=inputs(text,route=roster(None,'fixture'))
+ safe=raw in ('false','0',' ')
+ source['environment']['process']['SOURCE']={'state':'nonempty','nonblank':bool(raw.strip()),'yaml_value':'unknown','yaml_quoted_safe':safe}
+ expected=('config_agents_compatible' if actual else 'config_credentials_missing') if safe else 'config_metadata_ambiguous'
+ assert report.assess_configuration(source,roster(None,'fixture'),checked_at=STAMP)['reason']==expected
+
+
+@pytest.mark.parametrize('flag',[True,False])
+def test_quoted_safety_fact_is_optional_strict_boolean(flag):
+ assert report._valid_presence_fact({'state':'nonempty','nonblank':True,'yaml_quoted_safe':flag})
+ assert not report._valid_presence_fact({'state':'empty','yaml_quoted_safe':flag})
+
+
+@pytest.mark.parametrize('flag',[None,0,1,'true',[],{}])
+def test_quoted_safety_fact_rejects_nonboolean(flag):
+ assert not report._valid_presence_fact({'state':'nonempty','nonblank':True,'yaml_quoted_safe':flag})
+
+
+@pytest.mark.parametrize('proof',[{}, {'yaml_quoted_safe':False}])
+def test_legacy_quoted_facts_without_literal_safety_proof_are_unknown(proof):
+ token=dict(environment='SOURCE',reference_kind='bare',quoted=True,default_present=False,default_raw_nonempty=False,default_safe=True)
+ environment=report._EngineEnvironment(SOURCE=dict(state='nonempty',nonblank=True,**proof))
+ assert report._reference_resolution(token,environment)=='unknown'

@@ -26,7 +26,7 @@ def yaml_value_class(raw):
     PyYAML is optional for native-host facts; its absence leaves unknown.
     """
     try:
-        if len(raw.encode('utf-8')) > 4096 or any(c in raw for c in '\r\n\t\x00'):
+        if len(raw.encode('utf-8')) > 4096 or any(c in raw for c in '$\r\n\t\x00'):
             return 'unknown'
         import yaml
         from yaml.tokens import TagToken, AnchorToken, AliasToken
@@ -78,6 +78,24 @@ def yaml_value_class(raw):
         return 'unknown'
 
 
+def yaml_quoted_safe(raw):
+    """Prove exact raw literals in both quote styles, without expansion."""
+    try:
+        if len(raw.encode('utf-8')) > 4096:
+            return False
+    except UnicodeError:
+        return False
+    for char in raw:
+        code = ord(char)
+        if char in "$'\"\\" or code in (0x2028, 0x2029):
+            return False
+        if not (code == 0x09 or 0x20 <= code <= 0x7e
+                or 0xa0 <= code <= 0xd7ff or 0xe000 <= code <= 0xfffd
+                or 0x10000 <= code <= 0x10ffff):
+            return False
+    return True
+
+
 def binding_fact(value, *, defined):
     """Keep Python truthiness-before-strip distinct from stripped presence."""
     if type(defined) is not bool:
@@ -90,6 +108,7 @@ def binding_fact(value, *, defined):
         return {'state': 'empty'}
     fact = {'state': 'nonempty', 'nonblank': bool(value.strip())}
     fact['yaml_value'] = yaml_value_class(value)
+    fact['yaml_quoted_safe'] = yaml_quoted_safe(value)
     if fact['yaml_value'] == 'null':
         fact['yaml_null'] = True
     return fact
@@ -102,9 +121,10 @@ def valid_fact(fact):
         return set(fact) == {'state'}
     return (fact.get('state') == 'nonempty'
             and {'state', 'nonblank'} <= set(fact)
-            and set(fact) <= {'state', 'nonblank', 'yaml_null', 'yaml_value'}
+            and set(fact) <= {'state', 'nonblank', 'yaml_null', 'yaml_value', 'yaml_quoted_safe'}
             and type(fact['nonblank']) is bool
             and ('yaml_null' not in fact or type(fact['yaml_null']) is bool)
+            and ('yaml_quoted_safe' not in fact or type(fact['yaml_quoted_safe']) is bool)
             and ('yaml_value' not in fact or isinstance(fact['yaml_value'], str)
                  and fact['yaml_value'] in _YAML_VALUES))
 

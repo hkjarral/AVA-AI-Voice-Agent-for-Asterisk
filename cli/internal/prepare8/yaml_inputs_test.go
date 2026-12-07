@@ -166,10 +166,12 @@ func TestEndpointDefaultUnknownHostWitness(t *testing.T) {
 		if _, exists := token["host_membership"]; exists {
 			t.Fatal("dynamic endpoint has guessed host witness")
 		}
-		if endpoint != "${FIXTURE}" {
+		if endpoint == "${FIXTURE:-https://api.openai.com}" {
 			if _, exists := token["endpoint_configured"]; !exists {
 				t.Fatal("safe default endpoint lost presence token")
 			}
+		} else if !reflect.DeepEqual(token, ambiguous()) {
+			t.Fatal("dynamic endpoint without a nonempty default claimed presence or absence")
 		}
 	}
 }
@@ -194,6 +196,7 @@ func TestNativeEndpointReportParity(t *testing.T) {
 		{"native_llm", "http://127.0.0.1:8080/v1", "not-needed", "config_agents_compatible", false},
 		{"fixture_llm", "https://api.openai.com/v1", "discarded", "config_agents_compatible", true},
 		{"fixture_llm", "${ENDPOINT:-https://api.openai.com}", "discarded", "config_credentials_unavailable", true},
+		{"fixture_llm", "${ENDPOINT:-}", "discarded", "config_metadata_ambiguous", true},
 	}
 	payload := []map[string]any{}
 	for _, p := range probes {
@@ -225,7 +228,15 @@ for index,case in enumerate(json.load(sys.stdin)):
  native=report.assess_configuration(source,roster,checked_at=stamp)
  assert native==admin,(index,native,admin)
  assert native['reason']==case['expected'],(index,native)
-print('5 native/Admin metadata and report probes passed')`
+ if index==5:
+  assert native['state']=='not_observed',native
+  for provider in source['main']['providers']:
+   if provider['name']=={'value':'fixture_llm'}:
+    provider['fields']['chat_base_url']={'endpoint_configured':False}
+  previous=report.assess_configuration(source,roster,checked_at=stamp)
+  assert previous['state']==native['state'],(previous,native)
+  print('empty default previous/current conservative reasons:',previous['reason'],native['reason'])
+print('6 native/Admin metadata and report probes passed')`
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, python, "-I", "-B", "-c", code, root)

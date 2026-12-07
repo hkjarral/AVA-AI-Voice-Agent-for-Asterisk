@@ -383,6 +383,6 @@ def test_produced_yaml_value_drives_reference_resolution(raw,witness,quoted,defa
     token=dict(environment='SOURCE',reference_kind='default' if default else 'bare',quoted=quoted,
                default_present=default,default_raw_nonempty=default,default_safe=True)
     environment=report._EngineEnvironment(SOURCE=fact)
-    expected=('present' if raw.strip() else 'blank') if quoted else {
+    expected=(('present' if raw.strip() else 'blank') if fact.get('yaml_quoted_safe') else 'unknown') if quoted else {
         'null':'empty','falsy':'empty','blank':'blank','truthy':'present','unknown':'unknown'}[witness]
     assert report._reference_resolution(token,environment)==expected
