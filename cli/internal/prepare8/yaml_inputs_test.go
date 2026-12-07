@@ -206,14 +206,23 @@ func TestNativeEndpointReportParity(t *testing.T) {
 	code := `import json,sys,importlib.util
 from pathlib import Path
 root=Path(sys.argv[1]);sys.path.insert(0,str(root/'admin_ui/backend'))
-spec=importlib.util.spec_from_file_location('gate',root/'tests/test_upgrade_prep_config_gate.py')
-gate=importlib.util.module_from_spec(spec);spec.loader.exec_module(gate)
+from services.upgrade_prep_inputs import parse_metadata
+spec=importlib.util.spec_from_file_location('report',root/'cli/internal/prepare8/report.py')
+report=importlib.util.module_from_spec(spec);spec.loader.exec_module(report)
+stamp='2026-12-01T00:00:00Z'
+roster={'source_state':'observed','migration_complete':True,'rows':[{'slug':'fixture','active':True,'default':True,'provider':None,'pipeline':'fixture'}]}
 for index,case in enumerate(json.load(sys.stdin)):
- source=gate.inputs(case['text'],{'OPENAI_API_KEY':True} if case['present'] else {})
- admin=gate.report.assess_configuration(source,gate.roster(None,'fixture'),checked_at=gate.STAMP)
+ source={'schema_version':1,'main':parse_metadata(case['text']),'local':{'schema_version':1,'source_state':'missing'},'external':{'schema_version':1,'source_state':'observed','contexts':[]}}
+ requirements=report.configuration_requirements(source,roster)
+ assert requirements['source_state']=='observed',(index,requirements)
+ names=set(requirements.get('environment_names',[]))|({'OPENAI_API_KEY'} if case['present'] else set())
+ process={name:({'state':'nonempty','nonblank':True} if name=='OPENAI_API_KEY' and case['present'] else {'state':'unset'}) for name in names}
+ source['schema_version']=2
+ source['environment']={'schema_version':2,'source_state':'observed','process_profile':'engine_container','process':process,'file':{'schema_version':1,'source_state':'observed','parser_profile':'python_dotenv_last_binding','values':{name:{'state':'unset'} for name in names}}}
+ admin=report.assess_configuration(source,roster,checked_at=stamp)
  assert source['main']==case['metadata'],index
  source['main']=case['metadata']
- native=gate.report.assess_configuration(source,gate.roster(None,'fixture'),checked_at=gate.STAMP)
+ native=report.assess_configuration(source,roster,checked_at=stamp)
  assert native==admin,(index,native,admin)
  assert native['reason']==case['expected'],(index,native)
 print('5 native/Admin metadata and report probes passed')`
@@ -225,6 +234,52 @@ print('5 native/Admin metadata and report probes passed')`
 	output, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("actual report parity failed: %s %v", output, err)
+	}
+	t.Log(string(output))
+}
+
+func TestPipelineOrderIncludesMergedDeclarations(t *testing.T) {
+	source := "a: &a {shared: {llm: local_llm}, first: {llm: local_llm}}\nb: &b {shared: {llm: other_llm}, second: {llm: local_llm}}\npipelines: {<<: [*a, *b], tail: {llm: local_llm}}"
+	metadata := ParseYAMLMetadata([]byte(source))
+	if !reflect.DeepEqual(metadata["pipeline_order"], []string{"shared", "second", "first", "tail"}) {
+		t.Fatalf("pipeline declaration order absent or changed: %v", metadata["pipeline_order"])
+	}
+}
+
+func TestNativePipelineOrderMergeMatchesAdmin(t *testing.T) {
+	python := os.Getenv("AAVA_PREP_TEST_PYTHON")
+	if python == "" {
+		t.Skip("set paired parser interpreter")
+	}
+	root, err := filepath.Abs("../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := "pipelines: {a: {llm: a_llm}, b: {llm: b_llm}, c: {llm: c_llm}}"
+	local := "pipelines: {b: {llm: changed_llm}, a: null, d: {llm: d_llm}}"
+	payload, _ := json.Marshal(map[string]any{"main_text": main, "local_text": local, "main": ParseYAMLMetadata([]byte(main)), "local": ParseYAMLMetadata([]byte(local))})
+	code := `import json,sys,importlib.util
+from pathlib import Path
+root=Path(sys.argv[1]);sys.path.insert(0,str(root/'admin_ui/backend'))
+from services.upgrade_prep_inputs import parse_metadata
+spec=importlib.util.spec_from_file_location('report',root/'cli/internal/prepare8/report.py')
+report=importlib.util.module_from_spec(spec);spec.loader.exec_module(report)
+case=json.load(sys.stdin)
+for role in ('main','local'):
+ assert case[role]==parse_metadata(case[role+'_text']),role
+native=report.combine_config_metadata(case['main'],case['local'])
+assert native['model']['pipeline_order']==['b','c','d'],native
+assert 'a' not in native['model']['pipelines']
+assert native['model']['pipelines']['b']['llm']=={'value':'changed_llm'}
+print('native/Admin merged declaration order and deletion parity passed')`
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, python, "-I", "-B", "-c", code, root)
+	command.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
+	command.Stdin = strings.NewReader(string(payload))
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("native ordered merge parity failed: %s %v", output, err)
 	}
 	t.Log(string(output))
 }

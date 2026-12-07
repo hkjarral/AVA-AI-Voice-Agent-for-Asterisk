@@ -717,5 +717,27 @@ async def test_real_admin_collector_host_gate_matches_cli(installed,name,host,ke
     connection.commit();connection.close()
     installed['engine']['Config']['Env'].extend(name+'=synthetic-key' for name in env)
     actual=(await installed_read(installed))['observations']['config_agents']
-    cli=report.assess_configuration(inputs(text,env),roster(None,'fixture'),checked_at=STAMP)
+    cli=report.assess_configuration(inputs(text,env,route=roster(None,'fixture')),roster(None,'fixture'),checked_at=STAMP)
     assert actual['reason']==cli['reason']==expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('expected',['config_agents_compatible','agents_missing','legacy_import_pending','config_invalid','config_route_unresolved'])
+@pytest.mark.parametrize('fault',['missing','changed','environment_changed'])
+async def test_static_configuration_outcomes_do_not_require_engine_authority(installed,expected,fault):
+    import sqlite3
+    text='providers: {fixture: {type: local}}\n'
+    connection=sqlite3.connect(installed['database'])
+    if expected in ('agents_missing','legacy_import_pending'):connection.execute('DELETE FROM agents')
+    if expected=='legacy_import_pending':
+        connection.execute('DELETE FROM schema_migrations')
+        text+='contexts: {legacy: {provider: fixture}}\n'
+    elif expected=='config_invalid':connection.execute('UPDATE agents SET is_default=0')
+    elif expected=='config_route_unresolved':connection.execute("UPDATE agents SET provider='missing'")
+    connection.commit();connection.close()
+    (installed['root']/'config/ai-agent.yaml').write_text(text)
+    if fault=='missing':installed['profile']={}
+    elif fault=='changed':installed['mutate']=lambda:installed['engine'].__setitem__('RestartCount',1)
+    else:installed['mutate']=lambda:installed['engine']['Config']['Env'].append('UNRELATED=changed')
+    actual=(await installed_read(installed))['observations']['config_agents']
+    assert actual['reason']==expected

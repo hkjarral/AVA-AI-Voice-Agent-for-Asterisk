@@ -218,3 +218,49 @@ def test_endpoint_host_witness_is_boolean_only(host,family):
     assert token=={'endpoint_configured':True,'host_membership':{name:name==family for name in ('openai','groq','minimax','telnyx')}}
     assert host not in json.dumps(source) and 'secret-path' not in json.dumps(source)
     canonical()._config_metadata_model(source)
+
+
+@pytest.mark.parametrize('text,order',[
+    ('pipelines: {zeta: {}, alpha: {}}',['zeta','alpha']),
+    ('base: &base {zeta: {}, alpha: {}}\npipelines: {<<: *base, zeta: null, last: {}}',['zeta','alpha','last']),
+    ('pipelines: {}',[]),
+    ('pipelines: null',None),
+    ('providers: {}',None),
+    ('pipelines: {"https://synthetic.invalid": {}}',None),
+])
+def test_pipeline_order_projects_native_declaration_order_without_values(text,order):
+    result=inputs.parse_metadata(text)
+    assert result['source_state']=='observed'
+    if order is None:assert 'pipeline_order' not in result
+    else:assert result['pipeline_order']==order
+    assert 'https:' not in json.dumps(result)
+
+
+def test_pipeline_order_overlay_matches_runtime_dictionary_merge():
+    import importlib.util
+    from pathlib import Path
+    import yaml
+    from src.config.loaders import deep_merge_dicts
+    spec=importlib.util.spec_from_file_location('admin_order_report',Path(__file__).resolve().parents[3]/'cli/internal/prepare8/report.py')
+    report=importlib.util.module_from_spec(spec);spec.loader.exec_module(report)
+    main='pipelines: {a: {}, b: {}, c: {}}\n'
+    local='pipelines: {b: {llm: local_llm}, a: null, d: {}}\n'
+    native=deep_merge_dicts(yaml.safe_load(main),yaml.safe_load(local))
+    combined=report.combine_config_metadata(inputs.parse_metadata(main),inputs.parse_metadata(local))
+    assert combined['source_state']=='observed'
+    assert combined['model']['pipeline_order']==list(native['pipelines'])==['b','c','d']
+
+
+def test_deleting_first_pipeline_moves_absent_active_pin_to_next_declaration():
+    import importlib.util
+    from pathlib import Path
+    spec=importlib.util.spec_from_file_location('admin_pin_report',Path(__file__).resolve().parents[3]/'cli/internal/prepare8/report.py')
+    report=importlib.util.module_from_spec(spec);spec.loader.exec_module(report)
+    main=inputs.parse_metadata('providers: {local: {type: local}}\npipelines: {a: {stt: missing_stt, llm: missing_llm, tts: missing_tts}, b: {stt: local_stt, llm: local_llm, tts: local_tts}}\n')
+    local=inputs.parse_metadata('pipelines: {a: null}\n')
+    combined=report.combine_config_metadata(main,local)
+    assert combined['model']['pipeline_order']==['b']
+    assert 'active_pipeline' not in combined['model']
+    source=dict(schema_version=2,main=main,local=local,external=dict(schema_version=1,source_state='observed',contexts=[]),environment=dict(schema_version=2,source_state='observed',process_profile='engine_container',process={},file=dict(schema_version=1,source_state='observed',parser_profile='python_dotenv_last_binding',values={})))
+    agents=dict(source_state='observed',migration_complete=True,rows=[dict(slug='fixture',active=True,default=True,provider=None,pipeline=None)])
+    assert report.assess_configuration(source,agents,checked_at='2026-12-01T00:00:00Z')['reason']=='config_agents_compatible'

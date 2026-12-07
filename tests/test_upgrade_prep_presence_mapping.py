@@ -340,3 +340,32 @@ def test_ordered_family_match_is_identical_to_runtime(name,kind,url_field,url):
     family,candidates=report._injection_candidates(name,fields)
     assert (family['name'] if family else None)==expected
     assert bool(candidates)==bool(expected)
+
+
+@pytest.mark.parametrize('raw,expected',[
+    ('null',True),('Null',True),('NULL',True),('~',True),(' \tNull\n',True),
+    ('nUlL',False),('null-value',False),('true',False),('0',False),('synthetic-private-key',False),(' ',False),('',False),
+])
+def test_admin_presence_producer_projects_only_exact_yaml_null_literals(raw,expected):
+    from services.upgrade_prep_presence import binding_fact,parse_env_presence_metadata,valid_fact
+    fact=binding_fact(raw,defined=True)
+    assert fact.get('yaml_null',False) is expected
+    assert valid_fact(fact)
+    if raw.strip() and '\n' not in raw:
+        file=parse_env_presence_metadata('CUSTOM_KEY='+json.dumps(raw)+'\n',['CUSTOM_KEY'])
+        assert file['values']['CUSTOM_KEY'].get('yaml_null',False) is expected
+    assert 'synthetic-private-key' not in json.dumps(fact)
+
+
+@pytest.mark.parametrize('flag',[True,False])
+def test_optional_yaml_null_fact_accepts_only_boolean_nonempty_shape(flag):
+    from services.upgrade_prep_presence import valid_fact
+    assert valid_fact({'state':'nonempty','nonblank':True,'yaml_null':flag})
+    assert valid_fact({'state':'nonempty','nonblank':True})
+    assert not valid_fact({'state':'unset','yaml_null':flag})
+
+
+@pytest.mark.parametrize('flag',[0,1,'true',None,[],{}])
+def test_optional_yaml_null_fact_refuses_nonboolean_values(flag):
+    from services.upgrade_prep_presence import valid_fact
+    assert not valid_fact({'state':'nonempty','nonblank':True,'yaml_null':flag})

@@ -397,6 +397,56 @@ func retiredDemoMetadata(name string, node *yaml.Node) (map[string]any, error) {
 	return map[string]any{"_retired_demo": token}, nil
 }
 
+// pipelineDeclarationOrder mirrors PyYAML's flattened merge-key insertion
+// order. Native decoding still owns values and merge precedence.
+func pipelineDeclarationOrder(original *yaml.Node, budget *int, depth int) ([]string, error) {
+	*budget--
+	if *budget < 0 || depth > 32 {
+		return nil, errMetadataTooLarge
+	}
+	node := dereference(original)
+	if node.Kind == yaml.SequenceNode {
+		result := []string{}
+		for i := len(node.Content) - 1; i >= 0; i-- {
+			names, err := pipelineDeclarationOrder(node.Content[i], budget, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			result = append(result, names...)
+		}
+		return result, nil
+	}
+	if node.Kind != yaml.MappingNode {
+		return nil, errors.New("invalid pipeline declaration order")
+	}
+	result := []string{}
+	for i := 0; i < len(node.Content); i += 2 {
+		key := node.Content[i]
+		if key.Value == "<<" && key.ShortTag() == "!!merge" {
+			names, err := pipelineDeclarationOrder(node.Content[i+1], budget, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			result = append(result, names...)
+		}
+	}
+	for i := 0; i < len(node.Content); i += 2 {
+		key := node.Content[i]
+		if key.Value != "<<" || key.ShortTag() != "!!merge" {
+			result = append(result, key.Value)
+		}
+	}
+	seen := map[string]bool{}
+	unique := []string{}
+	for _, name := range result {
+		if !seen[name] {
+			unique = append(unique, name)
+			seen[name] = true
+		}
+	}
+	return unique, nil
+}
+
 func ParseYAMLMetadata(text []byte) map[string]any {
 	invalid := map[string]any{"schema_version": 1, "source_state": "invalid"}
 	node, err := nativeMetadataNode(text)
@@ -449,6 +499,14 @@ func ParseYAMLMetadata(text []byte) map[string]any {
 		}
 		if err != nil {
 			return invalid
+		}
+		if key == "pipelines" {
+			orderBudget := 10000
+			order, err := pipelineDeclarationOrder(&node, &orderBudget, 0)
+			if err != nil {
+				return metadataFailure(err)
+			}
+			result["pipeline_order"] = order
 		}
 		entries := []map[string]any{}
 		for name, declaration := range declarations {

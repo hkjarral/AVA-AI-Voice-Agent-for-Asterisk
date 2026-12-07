@@ -105,3 +105,15 @@ func TestEnvPresenceUnprovedBoundariesAndBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeYAMLNullFactIsExactAndValueFree(t *testing.T) {
+	for _, value := range []string{"null", "Null", "NULL", "~", " null ", "ordinary", "true", "0", "nUlL"} {
+		encoded, _ := json.Marshal(value)
+		observed := ParseEnvPresenceMetadata([]byte("KEY="+string(encoded)+"\n"), []string{"KEY"})
+		fact := observed["values"].(map[string]any)["KEY"].(map[string]any)
+		want := value == "null" || value == "Null" || value == "NULL" || value == "~" || value == " null "
+		if got, _ := fact["yaml_null"].(bool); got != want {
+			t.Errorf("value %q null fact mismatch", value)
+		}
+	}
+}

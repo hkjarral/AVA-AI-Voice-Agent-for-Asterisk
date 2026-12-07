@@ -500,6 +500,12 @@ def collect(root, *, target_ref, target_commit, cli_version, selection, tool_ide
     current_binding = None
     sources = None
     runtime = None
+    configuration_engine_dependent = False
+    runtime_changed = False
+    configuration_bracket_failed = False
+    handles = []
+    family = None
+    database = None
     try:
         sources = Sources(root)
         runtime = snapshot(root)
@@ -518,9 +524,7 @@ def collect(root, *, target_ref, target_commit, cli_version, selection, tool_ide
             observations['accounts'] = report.assess_accounts(json.loads(raw_users), checked_at=checked)
         inputs,references = source_metadata(sources)
         database = agents_database(root, runtime, sources)
-        handles = []
         connection = None
-        family = None
         try:
             family = report._family_witness(database, handles)
             connection = sqlite3.connect(database.as_uri()+'?mode=ro', uri=True, timeout=.25, isolation_level=None)
@@ -528,7 +532,20 @@ def collect(root, *, target_ref, target_commit, cli_version, selection, tool_ide
             reason, counts = report._agent_rows(connection, deadline)
             if reason in ('agents_readable', 'agents_missing'):
                 facts = report._agent_configuration(connection, deadline)
+                baseline = report.assess_configuration(dict(inputs, schema_version=2,
+                    environment=dict(schema_version=2, source_state='observed', process_profile='engine_container',
+                        process={}, file=dict(schema_version=1, source_state='observed',
+                            parser_profile='go_cli_first_binding', values={}))), facts, checked_at=checked)
+                engine_independent = baseline['reason'] in report.ENGINE_INDEPENDENT_REASONS
                 required = report.configuration_requirements(inputs, facts)
+                if engine_independent and required.get('source_state') != 'observed':
+                    # An early static conclusion still needs its source/DB bracket.
+                    try:
+                        sources.check()
+                    except (OSError, ValueError):
+                        raise report._ChangedInput from None
+                    report._check_family(database, family, handles)
+                    observations['config_agents'] = baseline
                 require(required.get('source_state') == 'observed')
                 credential_files(sources,inputs,references,required['file_fields'])
                 names = required['environment_names']
@@ -540,14 +557,13 @@ def collect(root, *, target_ref, target_commit, cli_version, selection, tool_ide
                 inputs = dict(inputs, schema_version=2, environment=dict(schema_version=2, source_state='observed',
                     process_profile='engine_container', process=process, file=file_presence))
                 observations['config_agents'] = report.assess_configuration(inputs, facts, checked_at=checked)
+                configuration_engine_dependent = not engine_independent
             else:
                 observations['config_agents'] = report._observation(reason, checked, counts)
             report._check_family(database, family, handles)
         finally:
             if connection is not None:
                 connection.close()
-            for fd in handles:
-                os.close(fd)
         engine_env = environment(runtime['services']['ai_engine']['Config']['Env'])
         inspected_env = runtime['services']['ai_engine']['Config']['Env']
         main_yaml = report.expand_listener_yaml((sources.read('config/ai-agent.yaml') or b'').decode('utf-8'), inspected_env).encode()
@@ -583,17 +599,31 @@ def collect(root, *, target_ref, target_commit, cli_version, selection, tool_ide
                 selection_sha256=receipt.binding.digest_json(dict(schema_version=1, updates=selection, compose_selection_sha256=chosen['selection_sha256'])),
                 prior_runtime_sha256=chosen['prior_runtime_sha256'], configuration=configuration,
                 tool_sha256=receipt.binding.digest_json(tool_identity))
-        sources.check()
-        require(runtime == snapshot(root))
+        configuration_bracket_failed = True
+        try:
+            sources.check()
+        except (OSError, ValueError):
+            raise report._ChangedInput from None
+        if family is not None:
+            report._check_family(database, family, handles)
+        configuration_bracket_failed = False
+        runtime_changed = runtime != snapshot(root)
+        require(not runtime_changed)
         require(source == git(root, 'rev-parse', 'HEAD', maximum=64).decode('ascii').strip())
     except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError, sqlite3.Error, subprocess.SubprocessError,
-            report._ChangedInput, report._OversizedInput, report._UnavailableInput):
+            report._ChangedInput, report._OversizedInput, report._UnavailableInput) as error:
         current_binding = None
         backup = receipt.unavailable('unavailable')
+        if isinstance(error, report._ChangedInput) or (runtime_changed and configuration_engine_dependent):
+            observations['config_agents'] = report._unchecked('input_changed')
+        elif configuration_engine_dependent or configuration_bracket_failed:
+            observations['config_agents'] = report._observation('config_inputs_unavailable',checked)
         # Never preserve a previous call/ownership result outside its bracket.
         observations['active_calls'] = dict(state='not_observed', reason='calls_unavailable', checked_at=checked)
         observations['ownership'] = dict(state='not_observed', reason='ownership_unavailable', checked_at=checked)
     finally:
+        for fd in handles:
+            os.close(fd)
         if sources is not None:
             sources.close()
     raw = None

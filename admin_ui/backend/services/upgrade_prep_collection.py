@@ -275,6 +275,17 @@ def _collect_observations(root, database, request_facts, *, checked_at, configur
             result = canonical._observation(reason,checked_at,counts)
         else:
             agents = canonical._agent_configuration(connection,deadline)
+            if engine_profile is not None:
+                # Static outcomes remain authoritative without engine facts,
+                # even when requirement discovery cannot resolve a route.
+                baseline = canonical.assess_configuration({**inputs,'schema_version':2,
+                    'environment':{'schema_version':2,'source_state':'observed','process_profile':'engine_container',
+                        'process':{},'file':{'schema_version':1,'source_state':'observed',
+                            'parser_profile':'python_dotenv_last_binding','values':{}}}},
+                    agents,checked_at=checked_at)
+                engine_independent = baseline['reason'] in canonical.ENGINE_INDEPENDENT_REASONS
+                if engine_independent:
+                    result = baseline
             required = canonical.configuration_requirements(inputs,agents)
             if required['source_state']=='too_large':
                 raise _TooLarge
@@ -299,7 +310,7 @@ def _collect_observations(root, database, request_facts, *, checked_at, configur
                     'environment':{'schema_version':2,'source_state':'observed','process_profile':'engine_container',
                         'process':{name:{'state':'unavailable'} for name in names},'file':file}},
                     agents,checked_at=checked_at)
-                engine_independent = baseline['reason']=='config_agents_compatible'
+                engine_independent = baseline['reason'] in canonical.ENGINE_INDEPENDENT_REASONS
                 if engine_independent:
                     result = baseline
             else:

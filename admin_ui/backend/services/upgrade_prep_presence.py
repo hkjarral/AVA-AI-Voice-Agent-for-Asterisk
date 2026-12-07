@@ -22,7 +22,10 @@ def binding_fact(value, *, defined):
         return {'state': 'unavailable'}
     if value == '':
         return {'state': 'empty'}
-    return {'state': 'nonempty', 'nonblank': bool(value.strip())}
+    fact = {'state': 'nonempty', 'nonblank': bool(value.strip())}
+    if value.strip() in ('null', 'Null', 'NULL', '~'):
+        fact['yaml_null'] = True
+    return fact
 
 
 def valid_fact(fact):
@@ -31,8 +34,9 @@ def valid_fact(fact):
     if fact.get('state') in ('unset', 'empty', 'unavailable'):
         return set(fact) == {'state'}
     return (fact.get('state') == 'nonempty'
-            and set(fact) == {'state', 'nonblank'}
-            and type(fact['nonblank']) is bool)
+            and set(fact) in ({'state', 'nonblank'}, {'state', 'nonblank', 'yaml_null'})
+            and type(fact['nonblank']) is bool
+            and ('yaml_null' not in fact or type(fact['yaml_null']) is bool))
 
 
 def parse_env_presence_metadata(text, names):

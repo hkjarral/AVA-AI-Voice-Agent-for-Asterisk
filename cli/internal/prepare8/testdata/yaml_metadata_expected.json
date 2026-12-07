@@ -275,6 +275,9 @@
     "source_state": "observed"
   },
   {
+    "pipeline_order": [
+      "fixture"
+    ],
     "pipelines": [
       {
         "fields": {
@@ -316,6 +319,9 @@
     "source_state": "observed"
   },
   {
+    "pipeline_order": [
+      "fixture"
+    ],
     "pipelines": [
       {
         "fields": {
@@ -338,6 +344,9 @@
     "source_state": "observed"
   },
   {
+    "pipeline_order": [
+      "fixture"
+    ],
     "pipelines": [
       {
         "fields": {
@@ -387,6 +396,9 @@
     "source_state": "observed"
   },
   {
+    "pipeline_order": [
+      "fixture"
+    ],
     "pipelines": [
       {
         "fields": {

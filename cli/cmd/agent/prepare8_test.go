@@ -545,3 +545,23 @@ func TestPreparationAdapterBoundsEnginePresence(t *testing.T) {
 		}
 	}
 }
+
+func TestPreparationAdapterExactYAMLNullFacts(t *testing.T) {
+	for _, value := range []string{"null", "Null", "NULL", "~", " \tNull\n", "nUlL", "null-value", "true", "0", "synthetic-private-key", " ", ""} {
+		expected := value == "null" || value == "Null" || value == "NULL" || value == "~" || value == " \tNull\n"
+		request, _ := json.Marshal(map[string]any{"kind": "process_presence", "names": []string{"CUSTOM_KEY"}, "environment": map[string]string{"CUSTOM_KEY": value}})
+		output, err := preparationAdapter(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fact := output["CUSTOM_KEY"].(map[string]any)
+		flag, _ := fact["yaml_null"].(bool)
+		if flag != expected {
+			t.Fatalf("yaml null flag mismatch: %v", fact)
+		}
+		raw, _ := json.Marshal(output)
+		if strings.Contains(string(raw), "synthetic-private-key") {
+			t.Fatal("source value escaped projection")
+		}
+	}
+}

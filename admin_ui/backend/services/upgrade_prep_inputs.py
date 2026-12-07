@@ -256,6 +256,9 @@ def parse_metadata(text, *, file_presence=None, file_reference=None):
                         entry['fields'].update(_retired_demo_metadata(key.value,declaration,loader))
                 entries.append(entry)
             result[section] = sorted(entries,key=lambda entry:json.dumps(entry,sort_keys=True,separators=(',',':'),ensure_ascii=False))
+            if section == 'pipelines':
+                # Native loaded dictionaries preserve declaration/merge order.
+                result['pipeline_order'] = list(value[section])
         if len(json.dumps(result,allow_nan=False).encode()) > MAX_METADATA_BYTES:
             raise _TooLarge
         return result

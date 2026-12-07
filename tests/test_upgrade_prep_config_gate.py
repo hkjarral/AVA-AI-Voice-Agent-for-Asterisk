@@ -17,9 +17,9 @@ CASES = [
 ]
 def roster(provider='fixture', pipeline=None):
  return {'source_state':'observed','migration_complete':True,'rows':[{'slug':'fixture','active':True,'default':True,'provider':provider,'pipeline':pipeline}]}
-def inputs(text, process=None, dotenv=None):
+def inputs(text, process=None, dotenv=None, route=None):
  source = {'schema_version':1,'main':parse_metadata(text),'local':{'schema_version':1,'source_state':'missing'},'external':{'schema_version':1,'source_state':'observed','contexts':[]}}
- requirements = report.configuration_requirements(source, roster())
+ requirements = report.configuration_requirements(source, route or roster())
  names = set(requirements.get('environment_names', [])) | set(process or {}) | set(dotenv or {})
  def facts(values):
   return {name:{'state':'nonempty','nonblank':True} if values.get(name) else {'state':'unset'} for name in names}
@@ -146,7 +146,7 @@ def test_runtime_host_gate_probes(monkeypatch,name,url,inline,env,expected):
  block={'type':'openai','chat_base_url':url,'api_key':inline}
  runtime=yaml.safe_load(_expand_env_vars_with_defaults(yaml.safe_dump({'providers':{name:block}})))
  inject_provider_api_keys(runtime)
- source=inputs(yaml.safe_dump({'providers':{name:block, 'local':{'type':'local'}}, 'pipelines':{'fixture':{'stt':'local_stt','llm':name,'tts':'local_tts'}}}),env)
+ source=inputs(yaml.safe_dump({'providers':{name:block, 'local':{'type':'local'}}, 'pipelines':{'fixture':{'stt':'local_stt','llm':name,'tts':'local_tts'}}}),env,route=roster(None,'fixture'))
  assert report.assess_configuration(source,roster(None,'fixture'),checked_at=STAMP)['reason']==expected
  metadata=next(entry['fields'] for entry in source['main']['providers'] if entry['name']['value']==name)
  injected=report.apply_provider_injection_metadata(name,metadata,report.qualified_environment_facts(source['environment']))
@@ -154,7 +154,7 @@ def test_runtime_host_gate_probes(monkeypatch,name,url,inline,env,expected):
 
 
 def test_shared_type_without_host_witness_is_ambiguous():
- source=inputs('providers: {fixture_llm: {type: openai, base_url: "https://api.openai.com/v1"}, local: {type: local}}\npipelines: {fixture: {stt: local_stt, llm: fixture_llm, tts: local_tts}}',{'OPENAI_API_KEY':True})
+ source=inputs('providers: {fixture_llm: {type: openai, base_url: "https://api.openai.com/v1"}, local: {type: local}}\npipelines: {fixture: {stt: local_stt, llm: fixture_llm, tts: local_tts}}',{'OPENAI_API_KEY':True},route=roster(None,'fixture'))
  source['main']['providers'][0]['fields']['base_url']={'endpoint_configured':True}
  assert report.assess_configuration(source,roster(None,'fixture'),checked_at=STAMP)['reason']=='config_credentials_unavailable'
 
@@ -166,16 +166,223 @@ def test_earlier_host_match_precedes_later_explicit_type(monkeypatch):
  block={'type':'minimax','chat_base_url':'https://api.openai.com/v1'}
  runtime={'providers':{'fixture':dict(block)}}
  inject_provider_api_keys(runtime)
- source=inputs('providers: {fixture_llm: {type: minimax, chat_base_url: "https://api.openai.com/v1"}, local: {type: local}}\npipelines: {fixture: {stt: local_stt, llm: fixture_llm, tts: local_tts}}',{'OPENAI_API_KEY':True})
+ source=inputs('providers: {fixture_llm: {type: minimax, chat_base_url: "https://api.openai.com/v1"}, local: {type: local}}\npipelines: {fixture: {stt: local_stt, llm: fixture_llm, tts: local_tts}}',{'OPENAI_API_KEY':True},route=roster(None,'fixture'))
  assert runtime['providers']['fixture']['api_key']=='synthetic-openai'
  assert report.assess_configuration(source,roster(None,'fixture'),checked_at=STAMP)['reason']=='config_agents_compatible'
 
 
 def test_dynamic_endpoint_witness_is_unknown_even_with_safe_default():
- source=inputs('providers: {fixture_llm: {type: openai, base_url: "${DYNAMIC_ENDPOINT:-https://api.openai.com/v1}"}, local: {type: local}}\npipelines: {fixture: {stt: local_stt, llm: fixture_llm, tts: local_tts}}',{'OPENAI_API_KEY':True})
+ source=inputs('providers: {fixture_llm: {type: openai, base_url: "${DYNAMIC_ENDPOINT:-https://api.openai.com/v1}"}, local: {type: local}}\npipelines: {fixture: {stt: local_stt, llm: fixture_llm, tts: local_tts}}',{'OPENAI_API_KEY':True},route=roster(None,'fixture'))
  assert report.assess_configuration(source,roster(None,'fixture'),checked_at=STAMP)['reason']=='config_credentials_unavailable'
 
 
 def test_family_injection_discards_missing_inline_reference_before_resolution():
  source=inputs('providers: {fixture: {type: deepgram, api_key: "${MISSING_INLINE}"}}',{'DEEPGRAM_API_KEY':True})
  assert report.assess_configuration(source,roster(),checked_at=STAMP)['reason']=='config_agents_compatible'
+
+
+@pytest.mark.parametrize('active,provider,pipeline,expected', [
+ ('fallback','selected',None,'config_agents_compatible'),
+ ('selected','fallback',None,'config_credentials_missing'),
+ ('fallback','fallback','selected','config_credentials_missing'),
+ ('selected','selected','fallback','config_agents_compatible'),
+ (None,'fallback',None,'config_metadata_ambiguous'),
+])
+def test_implicit_pipeline_selection_uses_active_pipeline_for_cli_and_admin(tmp_path,active,provider,pipeline,expected):
+ import shutil
+ from src.pipelines.orchestrator import selected_pipeline_name
+ text='''providers:
+  local: {type: local}
+  fixture_llm: {type: openai, chat_base_url: "https://synthetic.invalid/v1"}
+pipelines:
+  selected: {stt: local_stt, llm: fixture_llm, tts: local_tts}
+  fallback: {stt: local_stt, llm: local_llm, tts: local_tts}
+'''
+ if active:
+  text+='active_pipeline: '+active+'\n'
+ else:
+  text+='active_pipeline: null\n'
+ route=roster(provider,pipeline)
+ source=inputs(text,route=route)
+ if active is None:
+  source['main'].pop('pipeline_order',None)
+ if active or pipeline:
+  selected=selected_pipeline_name(pipeline,active,{'selected':None,'fallback':None})
+  assert selected==('selected' if expected=='config_credentials_missing' else 'fallback')
+ backend=tmp_path/'backend';services=backend/'services';services.mkdir(parents=True)
+ shutil.copyfile(ROOT/'cli/internal/prepare8/report.py',backend/'upgrade_prep_report.py')
+ service_path=services/'upgrade_prep.py';shutil.copyfile(ROOT/'admin_ui/backend/services/upgrade_prep.py',service_path)
+ packaged_spec=importlib.util.spec_from_file_location('packaged_pipeline_gate',service_path)
+ packaged=importlib.util.module_from_spec(packaged_spec);packaged_spec.loader.exec_module(packaged)
+ admin_report=packaged._canonical()
+ cli=report.assess_configuration(source,route,checked_at=STAMP)
+ admin=admin_report.assess_configuration(source,route,checked_at=STAMP)
+ assert cli==admin
+ assert cli['reason']==expected
+
+
+@pytest.mark.parametrize('unknown_first',[False,True])
+def test_ordered_fallback_matches_runtime_and_never_skips_unknown_first(tmp_path,monkeypatch,unknown_first):
+ from src.config import load_config
+ from src.pipelines.orchestrator import PipelineOrchestrator, selected_pipeline_name
+ monkeypatch.setenv('ASTERISK_ARI_USERNAME','synthetic')
+ monkeypatch.setenv('ASTERISK_ARI_PASSWORD','synthetic')
+ text='''default_provider: first
+active_pipeline: null
+providers: {local: {type: local}}
+pipelines:
+ first: {stt: local_stt, llm: missing_llm, tts: local_tts}
+ second: {stt: local_stt, llm: local_llm, tts: local_tts}
+'''
+ if unknown_first:
+  text=text.replace('missing_llm','local_llm')
+ path=tmp_path/'ai-agent.yaml';path.write_text(text)
+ config=load_config(str(path))
+ runtime=PipelineOrchestrator(config,registry={name:lambda:None for name in ('local_stt','local_llm','local_tts')})
+ invalid=[]
+ for name,entry in config.pipelines.items():
+  try:runtime._validate_pipeline_entry(name,entry)
+  except Exception:invalid.append(name)
+ selected=selected_pipeline_name(None,None,config.pipelines,invalid)
+ assert selected==('first' if unknown_first else 'second')
+ source=inputs(text,route=roster('first'))
+ assert source['main']['pipeline_order']==['first','second']
+ if unknown_first:
+  next(row['fields'] for row in source['main']['providers'] if row['name']['value']=='local')['enabled']={'typing':'ambiguous'}
+ result=report.assess_configuration(source,roster('first'),checked_at=STAMP)
+ assert result['reason']==('config_metadata_ambiguous' if unknown_first else 'config_agents_compatible')
+
+
+def test_pipeline_order_merge_matches_runtime_loader(tmp_path):
+ from src.config.loaders import load_yaml_with_local_override
+ main='pipelines: {a: {llm: old_llm}, b: {llm: local_llm}, c: {llm: local_llm}}'
+ local='pipelines: {b: {llm: local_llm}, a: null, d: {llm: local_llm}}'
+ path=tmp_path/'ai-agent.yaml';path.write_text(main);(tmp_path/'ai-agent.local.yaml').write_text(local)
+ actual=load_yaml_with_local_override(str(path))
+ combined=report.combine_config_metadata(parse_metadata(main),parse_metadata(local))
+ assert combined['model']['pipeline_order']==list(actual['pipelines'])==['b','c','d']
+
+
+@pytest.mark.parametrize('raw,quoted,expected',[
+ ('null',False,'config_credentials_missing'),('Null',False,'config_credentials_missing'),
+ ('NULL',False,'config_credentials_missing'),('~',False,'config_credentials_missing'),
+ (' null ',False,'config_credentials_missing'),('null',True,'config_agents_compatible'),
+ ('synthetic-key',False,'config_agents_compatible'),('true',False,'config_agents_compatible'),
+])
+def test_yaml_null_fact_only_affects_unquoted_bare_refs(raw,quoted,expected,tmp_path):
+ from services.upgrade_prep_presence import binding_fact
+ import shutil
+ ref='"${CUSTOM_KEY}"' if quoted else '${CUSTOM_KEY}'
+ text='providers:\n local: {type: local}\n custom_llm:\n  type: openai\n  chat_base_url: https://synthetic.invalid\n  api_key: '+ref+'\npipelines: {fixture: {stt: local_stt, llm: custom_llm, tts: local_tts}}'
+ source=inputs(text,route=roster(None,'fixture'))
+ source['environment']['process']['CUSTOM_KEY']=binding_fact(raw,defined=True)
+ backend=tmp_path/'backend';services=backend/'services';services.mkdir(parents=True)
+ shutil.copyfile(ROOT/'cli/internal/prepare8/report.py',backend/'upgrade_prep_report.py')
+ service_path=services/'upgrade_prep.py';shutil.copyfile(ROOT/'admin_ui/backend/services/upgrade_prep.py',service_path)
+ packaged_spec=importlib.util.spec_from_file_location('packaged_null_gate',service_path)
+ packaged=importlib.util.module_from_spec(packaged_spec);packaged_spec.loader.exec_module(packaged)
+ cli=report.assess_configuration(source,roster(None,'fixture'),checked_at=STAMP)
+ admin=packaged._canonical().assess_configuration(source,roster(None,'fixture'),checked_at=STAMP)
+ assert cli==admin
+ assert cli['reason']==expected
+
+
+@pytest.mark.parametrize('active,expected',[
+ ('absent','config_credentials_missing'),('null','config_agents_compatible'),
+ ('first','config_credentials_missing'),('second','config_agents_compatible'),
+])
+def test_absent_active_pins_first_but_explicit_null_skips_missing_key(active,expected,tmp_path,monkeypatch):
+ from src.config import load_config
+ from src.pipelines.orchestrator import PipelineOrchestrator,selected_pipeline_name
+ monkeypatch.setenv('ASTERISK_ARI_USERNAME','synthetic');monkeypatch.setenv('ASTERISK_ARI_PASSWORD','synthetic')
+ monkeypatch.delenv('FIRST_API_KEY',raising=False);monkeypatch.delenv('OPENAI_API_KEY',raising=False)
+ text='''default_provider: first
+providers:
+ local: {type: local}
+ first_llm: {type: openai, chat_base_url: https://synthetic.invalid}
+pipelines:
+ first: {stt: local_stt, llm: first_llm, tts: local_tts}
+ second: {stt: local_stt, llm: local_llm, tts: local_tts}
+'''
+ if active!='absent':text+='active_pipeline: '+active+'\n'
+ path=tmp_path/'ai-agent.yaml';path.write_text(text);config=load_config(str(path))
+ runtime=PipelineOrchestrator(config,registry={name:lambda:None for name in ('local_stt','local_llm','local_tts')})
+ invalid=[]
+ for name,entry in config.pipelines.items():
+  try:runtime._validate_pipeline_entry(name,entry)
+  except Exception:invalid.append(name)
+ selected=selected_pipeline_name(None,config.active_pipeline,config.pipelines,invalid)
+ assert selected==('second' if expected=='config_agents_compatible' else 'first')
+ source=inputs(text,route=roster('first'))
+ result=report.assess_configuration(source,roster('first'),checked_at=STAMP)
+ assert result['reason']==expected
+
+
+def test_all_automatic_candidates_missing_keys_remains_missing():
+ text='active_pipeline: null\nproviders: {local: {type: local}, first_llm: {type: openai, chat_base_url: "https://synthetic.invalid"}}\npipelines: {first: {stt: local_stt, llm: first_llm, tts: local_tts}}'
+ source=inputs(text,route=roster('first'))
+ assert report.assess_configuration(source,roster('first'),checked_at=STAMP)['reason']=='config_credentials_missing'
+
+
+def test_shipped_default_without_any_cloud_key_stays_compatible():
+ text=(ROOT/'config/ai-agent.yaml').read_text()
+ source=inputs(text,route=roster('local_hybrid'))
+ assert report.assess_configuration(source,roster('local_hybrid'),checked_at=STAMP)['reason']=='config_agents_compatible'
+
+
+def test_yaml_null_fact_is_optional_boolean_only():
+ assert report._valid_presence_fact({'state':'nonempty','nonblank':True})
+ assert report._valid_presence_fact({'state':'nonempty','nonblank':True,'yaml_null':False})
+ assert report._valid_presence_fact({'state':'nonempty','nonblank':True,'yaml_null':True})
+ for value in (None,0,1,'true',[]):
+  assert not report._valid_presence_fact({'state':'nonempty','nonblank':True,'yaml_null':value})
+
+
+@pytest.mark.parametrize('raw,quoted,accepted',[('null',False,False),('null',True,True),('synthetic-key',False,True)])
+def test_yaml_null_assessment_matches_actual_runtime_registration(tmp_path,monkeypatch,raw,quoted,accepted):
+ from src.config import load_config
+ from src.pipelines.orchestrator import PipelineOrchestrator,PipelineOrchestratorError
+ from services.upgrade_prep_presence import binding_fact
+ monkeypatch.setenv('ASTERISK_ARI_USERNAME','synthetic');monkeypatch.setenv('ASTERISK_ARI_PASSWORD','synthetic')
+ monkeypatch.setenv('CUSTOM_KEY',raw);monkeypatch.delenv('CUSTOM_API_KEY',raising=False);monkeypatch.delenv('OPENAI_API_KEY',raising=False)
+ ref='"${CUSTOM_KEY}"' if quoted else '${CUSTOM_KEY}'
+ text='default_provider: fixture\nproviders:\n local: {type: local}\n custom_llm:\n  type: openai\n  chat_base_url: https://synthetic.invalid\n  api_key: '+ref+'\npipelines: {fixture: {stt: local_stt, llm: custom_llm, tts: local_tts}}'
+ path=tmp_path/'ai-agent.yaml';path.write_text(text);config=load_config(str(path))
+ runtime=PipelineOrchestrator(config,registry={name:lambda:None for name in ('local_stt','local_tts')})
+ if accepted:runtime._validate_pipeline_entry('fixture',config.pipelines['fixture'])
+ else:
+  with pytest.raises(PipelineOrchestratorError,match="cannot resolve llm component 'custom_llm'"):
+   runtime._validate_pipeline_entry('fixture',config.pipelines['fixture'])
+ source=inputs(text,route=roster(None,'fixture'));source['environment']['process']['CUSTOM_KEY']=binding_fact(raw,defined=True)
+ assert report.assess_configuration(source,roster(None,'fixture'),checked_at=STAMP)['reason']==('config_agents_compatible' if accepted else 'config_credentials_missing')
+
+
+@pytest.mark.parametrize('later_unknown',[False,True,'typing'])
+def test_automatic_first_local_ignores_pipeline_enabled_and_unused_unknown(tmp_path,monkeypatch,later_unknown):
+ from src.config import load_config
+ from src.pipelines.orchestrator import PipelineOrchestrator,selected_pipeline_name
+ monkeypatch.setenv('ASTERISK_ARI_USERNAME','synthetic');monkeypatch.setenv('ASTERISK_ARI_PASSWORD','synthetic')
+ monkeypatch.delenv('CUSTOM_API_KEY',raising=False);monkeypatch.delenv('LATER_KEY',raising=False)
+ text='''default_provider: first
+active_pipeline: null
+providers:
+ local: {type: local}
+ custom_llm: {type: openai, chat_base_url: https://synthetic.invalid/v1, api_key: "${LATER_KEY}"}
+pipelines:
+ first: {enabled: false, stt: local_stt, llm: local_llm, tts: local_tts}
+ later: {stt: local_stt, llm: custom_llm, tts: local_tts}
+'''
+ path=tmp_path/'ai-agent.yaml';path.write_text(text);config=load_config(str(path))
+ runtime=PipelineOrchestrator(config,registry={name:lambda:None for name in ('local_stt','local_llm','local_tts')})
+ invalid=[]
+ for name,entry in config.pipelines.items():
+  try:runtime._validate_pipeline_entry(name,entry)
+  except Exception:invalid.append(name)
+ assert selected_pipeline_name(None,config.active_pipeline,config.pipelines,invalid)=='first'
+ source=inputs(text,route=roster('first'))
+ if later_unknown=='typing':
+  next(row['fields'] for row in source['main']['providers'] if row['name']['value']=='custom_llm')['enabled']={'typing':'ambiguous'}
+  discovery={key:value for key,value in source.items() if key!='environment'};discovery['schema_version']=1
+  assert report.configuration_requirements(discovery,roster('first'))['source_state']=='observed'
+ elif later_unknown:source['environment']['process']['LATER_KEY']={'state':'unavailable'}
+ assert report.assess_configuration(source,roster('first'),checked_at=STAMP)['reason']=='config_agents_compatible'

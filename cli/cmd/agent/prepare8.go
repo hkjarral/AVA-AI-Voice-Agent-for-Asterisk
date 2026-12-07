@@ -233,6 +233,10 @@ func preparationAdapter(raw []byte) (map[string]any, error) {
 				if *value != "" {
 					state = "nonempty"
 					fact["nonblank"] = strings.TrimSpace(*value) != ""
+					switch strings.TrimSpace(*value) {
+					case "null", "Null", "NULL", "~":
+						fact["yaml_null"] = true
+					}
 				}
 			}
 			fact["state"] = state
