@@ -178,3 +178,34 @@ def test_invalid_metadata_schema_never_becomes_a_known_config_failure():
 ])
 def test_all_additional_yaml_documents_are_invalid_including_an_empty_second(text):
     assert inputs.parse_metadata(text)=={'schema_version':1,'source_state':'invalid'}
+
+
+@pytest.mark.parametrize('field', ['base_url','ws_url','chat_base_url','tts_base_url','realtime_base_url'])
+@pytest.mark.parametrize('quoted', [True,False])
+def test_exact_endpoint_default_is_presence_only_and_never_forwards_its_value(field,quoted):
+    endpoint='${FIXTURE_ENDPOINT:-https://synthetic-private.example.test/v1}'
+    scalar=json.dumps(endpoint) if quoted else endpoint
+    source=inputs.parse_metadata('providers:\n  fixture:\n    '+field+': '+scalar+'\n')
+    assert source['source_state']=='observed'
+    assert source['providers'][0]['fields'][field]=={'endpoint_configured':True}
+    encoded=json.dumps(source)
+    assert 'synthetic-private' not in encoded and 'FIXTURE_ENDPOINT' not in encoded
+    canonical()._config_metadata_model(source)
+
+
+@pytest.mark.parametrize('endpoint', [
+    '${FIXTURE_ENDPOINT}', '${FIXTURE_ENDPOINT:=https://example.test}',
+    'prefix-${FIXTURE_ENDPOINT:-https://example.test}', '${FIXTURE_ENDPOINT:-https://example.test}/suffix',
+    '${FIXTURE_ENDPOINT:-${OTHER_ENDPOINT}}', '${FIXTURE_ENDPOINT:-https://example.test/$OTHER_ENDPOINT}',
+    '${FIXTURE_ENDPOINT:-https://example.test/#fragment}', '${FIXTURE_ENDPOINT:-https://example.test/ bad}',
+    '${FIXTURE_ENDPOINT:-https://example.test/"quoted"}', '${FIXTURE_ENDPOINT:-https://example.test/\\path}',
+])
+def test_unproved_or_unsafe_endpoint_expressions_remain_ambiguous(endpoint):
+    source=inputs.parse_metadata('providers: {fixture: {ws_url: '+json.dumps(endpoint)+'}}')
+    assert source['providers'][0]['fields']['ws_url']=={'typing':'ambiguous'}
+
+
+@pytest.mark.parametrize('value', [True,123,[],{}])
+def test_endpoint_default_does_not_relax_scalar_type_validation(value):
+    source=inputs.parse_metadata('providers: {fixture: {ws_url: '+json.dumps(value)+'}}')
+    assert source['providers'][0]['fields']['ws_url']=={'typing':'ambiguous'}

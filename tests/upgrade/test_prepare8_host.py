@@ -607,3 +607,37 @@ def test_root_report_chowns_only_new_prep_leaf_to_data_uid_and_gid(monkeypatch, 
     assert host.main() == 0
     assert json.loads(output.getvalue())['ok']
     assert changed == [(directory,1000,2000,{'follow_symlinks':False})]
+
+
+@pytest.mark.parametrize('engine_env,shell_value,file_value',[
+    (['PRIVATE_TEST_KEY=engine-only-secret'],None,''),
+    ([], 'caller-only-secret',''),
+    ([], None,'PRIVATE_TEST_KEY=file-only-secret\n'),
+])
+def test_collect_credential_presence_uses_engine_environment(monkeypatch,tmp_path,engine_env,shell_value,file_value):
+    database,runtime,tool=real_collect_project(monkeypatch,tmp_path)
+    runtime['services']['ai_engine']['Config']['Env']=engine_env
+    (tmp_path/'.env').write_text(file_value)
+    if shell_value is None:monkeypatch.delenv('PRIVATE_TEST_KEY',raising=False)
+    else:monkeypatch.setenv('PRIVATE_TEST_KEY',shell_value)
+    original=host.adapter
+    captured={}
+    def adapter(kind,**kwargs):
+        if kind=='process_presence':
+            assert kwargs['environment']=={'PRIVATE_TEST_KEY': 'engine-only-secret' if engine_env else None}
+            return {'PRIVATE_TEST_KEY':dict(state='nonempty',nonblank=True) if engine_env else dict(state='unset')}
+        if kind=='env_metadata':
+            import base64
+            assert base64.b64decode(kwargs['source']).decode()==file_value
+        return original(kind,**kwargs)
+    monkeypatch.setattr(host,'adapter',adapter)
+    monkeypatch.setattr(host.report,'configuration_requirements',lambda *a:dict(source_state='observed',environment_names=['PRIVATE_TEST_KEY'],file_fields=[]))
+    def assess(inputs,*args,**kwargs):
+        captured.update(inputs['environment'])
+        return dict(state='pass',reason='config_agents_compatible',checked_at=NOW)
+    monkeypatch.setattr(host.report,'assess_configuration',assess)
+    value=host.collect(tmp_path,target_ref='main',target_commit=TARGET,cli_version='7.7.7',
+        selection=dict(schema_version=1,mode='main',ref='main'),tool_identity=tool)
+    assert captured['process_profile']=='engine_container'
+    assert value['observations']['config_agents']['reason']=='config_agents_compatible'
+    assert 'secret' not in json.dumps(value['report'])

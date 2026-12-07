@@ -534,9 +534,11 @@ def collect(root, *, target_ref, target_commit, cli_version, selection, tool_ide
                 names = required['environment_names']
                 env = sources.read('.env', 256*1024) or b''
                 file_presence = adapter('env_metadata', source=base64.b64encode(env).decode('ascii'), names=names)
-                process = adapter('process_presence', names=names)
+                engine_env = environment(runtime['services']['ai_engine']['Config']['Env'])
+                process = adapter('process_presence', names=names,
+                    environment={name:engine_env.get(name) for name in names})
                 inputs = dict(inputs, schema_version=2, environment=dict(schema_version=2, source_state='observed',
-                    process_profile='caller_process', process=process, file=file_presence))
+                    process_profile='engine_container', process=process, file=file_presence))
                 observations['config_agents'] = report.assess_configuration(inputs, facts, checked_at=checked)
             else:
                 observations['config_agents'] = report._observation(reason, checked, counts)

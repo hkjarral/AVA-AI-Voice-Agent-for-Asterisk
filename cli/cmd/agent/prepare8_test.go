@@ -143,7 +143,7 @@ func TestPreparationDeadlineOwnsBlockedChild(t *testing.T) {
 
 func TestPreparationAdapterDoesNotExposeEnvironmentValues(t *testing.T) {
 	t.Setenv("PRIVATE_TEST_KEY", "do-not-project-secret")
-	output, err := preparationAdapter([]byte(`{"kind":"process_presence","names":["PRIVATE_TEST_KEY"]}`))
+	output, err := preparationAdapter([]byte(`{"kind":"process_presence","names":["PRIVATE_TEST_KEY"],"environment":{"PRIVATE_TEST_KEY":"engine-only-secret"}}`))
 	raw, _ := json.Marshal(output)
 	if err != nil || strings.Contains(string(raw), "do-not-project-secret") || !strings.Contains(string(raw), "nonempty") {
 		t.Fatalf("unsafe presence projection: %s %v", raw, err)
@@ -511,6 +511,37 @@ func TestPrepare8ConfigurationAdvisoryHumanOnly(t *testing.T) {
 		}
 		if strings.Count(output.String(), notice) != expected {
 			t.Fatalf("state %s advisory mismatch: %s", state, output)
+		}
+	}
+}
+
+func TestPreparationAdapterIgnoresCallerEnvironment(t *testing.T) {
+	t.Setenv("PRIVATE_TEST_KEY", "caller-only-secret")
+	output, err := preparationAdapter([]byte(`{"kind":"process_presence","names":["PRIVATE_TEST_KEY"],"environment":{}}`))
+	raw, _ := json.Marshal(output)
+	if err != nil || !strings.Contains(string(raw), `"state":"unset"`) {
+		t.Fatalf("caller shell affected facts: %s %v", raw, err)
+	}
+}
+func TestPreparationAdapterUsesEngineEnvironment(t *testing.T) {
+	t.Setenv("PRIVATE_TEST_KEY", "")
+	if err := os.Unsetenv("PRIVATE_TEST_KEY"); err != nil {
+		t.Fatal(err)
+	}
+	output, err := preparationAdapter([]byte(`{"kind":"process_presence","names":["PRIVATE_TEST_KEY"],"environment":{"PRIVATE_TEST_KEY":"engine-only-secret"}}`))
+	raw, _ := json.Marshal(output)
+	if err != nil || strings.Contains(string(raw), "engine-only-secret") || !strings.Contains(string(raw), `"state":"nonempty"`) {
+		t.Fatalf("wrong engine projection: %s %v", raw, err)
+	}
+}
+
+func TestPreparationAdapterBoundsEnginePresence(t *testing.T) {
+	for _, raw := range []string{
+		`{"kind":"process_presence","names":["BAD-NAME"],"environment":{}}`,
+		`{"kind":"process_presence","names":["KEY","KEY"],"environment":{}}`,
+	} {
+		if _, err := preparationAdapter([]byte(raw)); err == nil {
+			t.Fatalf("accepted invalid presence request: %s", raw)
 		}
 	}
 }

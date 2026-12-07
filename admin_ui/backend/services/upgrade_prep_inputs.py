@@ -141,8 +141,20 @@ def _selected_fields(loader, declaration, fields, file_presence, file_reference=
                 state = 'unknown'
             selected[name] = {'file_state':state if state in ('present','missing','unknown') else 'unknown'}
         elif kind == 'endpoint':
-            selected[name] = ({'endpoint_configured':bool(field_node.value.strip())}
-                if isinstance(field_node,ScalarNode) and field_node.tag == 'tag:yaml.org,2002:str' and '$' not in field_node.value else {'typing':'ambiguous'})
+            token = {'typing':'ambiguous'}
+            if isinstance(field_node,ScalarNode) and field_node.tag == 'tag:yaml.org,2002:str':
+                raw = field_node.value
+                if '$' not in raw:
+                    token = {'endpoint_configured':bool(raw.strip())}
+                else:
+                    reference = re.fullmatch(r'\$\{[A-Za-z_][A-Za-z0-9_]{0,127}:-([^}]*)\}',raw)
+                    if reference:
+                        default = reference[1]
+                        # A complete default endpoint needs only presence, never
+                        # its URL or variable name in the metadata protocol.
+                        if all(33 <= ord(char) <= 126 and char not in ('$', '{', '#', '\\', '"', "'") for char in default):
+                            token = {'endpoint_configured':bool(default)}
+            selected[name] = token
         elif kind == 'options':
             slots = {}
             option_fields = {key:value for key,value in _FIELDS['providers'].items()

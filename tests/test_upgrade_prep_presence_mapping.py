@@ -205,7 +205,7 @@ def test_unclassified_compatible_host_is_unknown_without_exporting_its_url(monke
     fields=parse_metadata('providers: '+json.dumps({'cloud_llm':provider}))['providers'][0]['fields']
     assert fields['chat_base_url']=={'endpoint_configured':True}
     result=report.apply_provider_injection_metadata('cloud_llm',fields,facts(OPENAI_API_KEY=None))
-    assert result['api_key']=={'typing':'ambiguous'}
+    assert 'api_key' not in result
     assert 'https:' not in json.dumps(result) and 'synthetic-private' not in json.dumps(result)
 
 

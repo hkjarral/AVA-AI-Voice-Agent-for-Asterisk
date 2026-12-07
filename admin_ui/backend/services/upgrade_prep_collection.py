@@ -253,6 +253,8 @@ def _collect_observations(root, database, request_facts, *, checked_at, configur
     sources = connection = family = None
     handles = []
     engine = None
+    pending_configuration = None
+    engine_independent = False
     identity = {'schema_version':1,'source_state':'unavailable'}
     calls = {'state':'not_observed','reason':'calls_unavailable','checked_at':checked_at,'reachable':False}
     engine_changed = False
@@ -287,13 +289,27 @@ def _collect_observations(root, database, request_facts, *, checked_at, configur
             if file['source_state']!='observed':
                 raise _Unavailable
             phase("environment")
-            process = request_facts(names)
-            if (not isinstance(process,dict) or set(process)!=set(names)
-                    or any(not valid_fact(value) for value in process.values())):
-                raise _Unavailable
-            result = canonical.assess_configuration({**inputs,'schema_version':2,
-                'environment':{'schema_version':2,'source_state':'observed','process_profile':'caller_process',
-                               'process':process,'file':file}},agents,checked_at=checked_at)
+            if engine_profile is not None:
+                # The selected engine is witnessed below in the same final bracket.
+                # Admin-process credentials never stand in for engine credentials.
+                pending_configuration = (inputs,agents,names,file)
+                # Ask the canonical evaluator whether routed blocks need any
+                # engine facts. Unused credentials cannot create that dependency.
+                baseline = canonical.assess_configuration({**inputs,'schema_version':2,
+                    'environment':{'schema_version':2,'source_state':'observed','process_profile':'engine_container',
+                        'process':{name:{'state':'unavailable'} for name in names},'file':file}},
+                    agents,checked_at=checked_at)
+                engine_independent = baseline['reason']=='config_agents_compatible'
+                if engine_independent:
+                    result = baseline
+            else:
+                process = request_facts(names)
+                if (not isinstance(process,dict) or set(process)!=set(names)
+                        or any(not valid_fact(value) for value in process.values())):
+                    raise _Unavailable
+                result = canonical.assess_configuration({**inputs,'schema_version':2,
+                    'environment':{'schema_version':2,'source_state':'observed','process_profile':'caller_process',
+                                   'process':process,'file':file}},agents,checked_at=checked_at)
     except (_Changed,canonical._ChangedInput):
         result = canonical._unchecked('input_changed')
     except (_TooLarge,canonical._OversizedInput):
@@ -307,6 +323,12 @@ def _collect_observations(root, database, request_facts, *, checked_at, configur
                 phase("engine_selection")
                 engine = engine_module.Observer(sources,engine_profile,phase=phase)
                 identity = engine.identity
+                if pending_configuration is not None and not engine_independent:
+                    inputs,agents,names,file = pending_configuration
+                    process = engine.credential_presence(names)
+                    result = canonical.assess_configuration({**inputs,'schema_version':2,
+                        'environment':{'schema_version':2,'source_state':'observed','process_profile':'engine_container',
+                                       'process':process,'file':file}},agents,checked_at=checked_at)
                 phase("engine_health")
                 calls = engine.calls(request_health(),checked_at)
                 if receipt_context is not None:
@@ -330,14 +352,16 @@ def _collect_observations(root, database, request_facts, *, checked_at, configur
                 except (engine_module.Unavailable,engine_module.TooLarge,OSError,ValueError,TypeError,KeyError):
                     identity = {'schema_version':1,'source_state':'unavailable'}
                     calls = engine_module.unavailable(checked_at)
+                    if pending_configuration is not None and not engine_independent:
+                        result = canonical._observation('config_inputs_unavailable',checked_at)
         try:
             phase("final_bracket")
             if sources is not None:sources.check()
             if family is not None:canonical._check_family(database,family,handles)
             if engine_changed:
-                # Docker identity is authority for calls and receipt binding,
-                # not for the independently bracketed account/configuration
-                # reads above. A real engine change still disables recording.
+                # Selected engine credentials are configuration authority too.
+                if pending_configuration is not None and not engine_independent:
+                    result = canonical._unchecked('input_changed')
                 calls = canonical._unchecked('input_changed')
                 identity = {'schema_version':1,'source_state':'changed'}
                 receipt_result = {'receipt_binding':None,'backup':{'state':'not_verified','reason':'stale_or_changed','receipt':None}}
