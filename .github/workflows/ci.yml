@@ -40,7 +40,7 @@ jobs:
           files=""
           case "$EVENT_NAME" in
             pull_request)
-              files=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" --jq '.[].filename')
+              files=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')
               ;;
             push)
               if [[ "$BEFORE_SHA" =~ ^0+$ ]]; then
@@ -48,7 +48,7 @@ jobs:
                 echo "::notice::New branch push; running the full suite"
                 exit 0
               fi
-              files=$(gh api "repos/${REPO}/compare/${BEFORE_SHA}...${AFTER_SHA}" --jq '.files[].filename')
+              files=$(gh api "repos/${REPO}/compare/${BEFORE_SHA}...${AFTER_SHA}" --jq '.files[] | .filename, (.previous_filename // empty)')
               if [ "$(printf '%s\n' "$files" | grep -c .)" -ge 300 ]; then
                 files="too-many-files-to-classify"
               fi
@@ -65,6 +65,7 @@ jobs:
           while IFS= read -r path; do
             [ -z "$path" ] && continue
             case "$path" in
+              docs/ava-bot.md) code=true ;;  # packaged into the Admin UI image (vite.config.ts, admin_ui/Dockerfile)
               docs/*|*.md|LICENSE|LICENSE.*) ;;
               *) code=true ;;
             esac

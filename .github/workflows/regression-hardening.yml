@@ -3,10 +3,13 @@ name: Regression Hardening
 on:
   push:
     branches: [main, 'release/*']
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
-      - 'LICENSE*'
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!**/*.md'
+      - '!LICENSE'
+      - '!LICENSE.*'
+      - 'docs/ava-bot.md'
   workflow_dispatch:
 
 concurrency:
