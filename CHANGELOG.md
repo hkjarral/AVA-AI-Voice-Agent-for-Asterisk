@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- README and the 8.0 release notes link to the AVA 8.0 overview video.
+
 ### Fixed
 
 - Re-pin the CI recovery-identity baseline to the published 8.0.0 commit after the squash merge and report a readable error when the baseline is not an ancestor of the target; the release-alignment test now allows `[Unreleased]` entries between releases.
