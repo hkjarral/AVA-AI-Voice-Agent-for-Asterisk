@@ -9855,6 +9855,8 @@ class Engine:
         re.IGNORECASE,
     )
     _CALLER_MESSAGE_REFUSAL_RE = re.compile(r"(?:n't|\b(?:no need|not|never|nevermind)\b)", re.IGNORECASE)
+    # A request that introduces its content: "tell Sam ...", "let Sam know ...", "a message for Sam: ...", "... that ...".
+    _CALLER_MESSAGE_BODY_RE = re.compile(r"^(?:tell|let)\b|:|\b(?:that|saying)\b(?! message)", re.IGNORECASE)
     # Reported speech ("Sam asked me to leave a message on his voicemail") is not a request to this agent.
     _CALLER_MESSAGE_REPORTED_RE = re.compile(r"\b(?:asked|told|wants|wanted|reminded) me to\b", re.IGNORECASE)
     # A later caller clause that withdraws the request ("Actually, never mind.", "Forget the message."); a negation
@@ -9879,13 +9881,18 @@ class Engine:
             for sentence in reversed(re.split(r"(?<=[.!?])\s+", text)):
                 # Reported speech excludes only its own clause: "Sam asked me to call, so please take a message".
                 for clause in reversed(re.split(r"[,;]\s*|\s+so\s+", sentence)):
-                    # Only a negation before the phrase refuses it; one after belongs to the message body.
+                    # A negation before the phrase refuses it; one after belongs to the message body only when the
+                    # request introduces content ("Tell Sam that I never ..."), else it governs the request
+                    # ("I wanted to leave a message but not anymore").
                     request = Engine._CALLER_MESSAGE_REQUEST_RE.search(clause)
                     if request and not Engine._CALLER_MESSAGE_REPORTED_RE.search(clause):
                         if Engine._CALLER_MESSAGE_REFUSAL_RE.search(clause[: request.start()]):
                             return body_request  # "I don't want to leave a message"
-                        if not Engine._CALLER_MESSAGE_REFUSAL_RE.search(clause[request.end() :]):
+                        negation = Engine._CALLER_MESSAGE_REFUSAL_RE.search(clause, request.end())
+                        if not negation:
                             return index
+                        if not Engine._CALLER_MESSAGE_BODY_RE.search(clause[request.start() : negation.start()]):
+                            return body_request
                         # "Tell him I can't make it Friday": keep scanning for an earlier request it continues.
                         body_request = index
                         continue
