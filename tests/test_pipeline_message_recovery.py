@@ -299,9 +299,15 @@ async def test_the_assistant_claim_alone_never_saves_a_message(caller, reply):
         (["No, don't take a message."], None),
         (["I don't want to leave a message."], None),
         (["Please tell Sam that I never received his email.", "No, don't take a message."], None),
-        # A negation after a request that introduces no content governs the request itself.
+        # A negation after a contrast that directly follows the request governs the request itself.
         (["I wanted to leave a message but not anymore."], None),
         (["I was going to leave a message but I don't want to anymore."], None),
+        (["I wanted to leave a message but that is not necessary now."], None),
+        (["I wanted to leave a message for Sam but I no longer need to."], None),
+        # Without a contrast, a negation after the request is message body, however the body is introduced.
+        (["Please take a message for Sam explaining I can't make it."], 0),
+        (["Please take a message for Sam to say I'm not coming."], 0),
+        (["Tell Sam I'll be late but don't wait for me."], 0),
         # Reported speech is not a request to this agent.
         (["Sam asked me to leave a message on his office voicemail."], None),
         (["Sam asked me to leave a message.", "Can I leave a message for Sam?"], 1),
