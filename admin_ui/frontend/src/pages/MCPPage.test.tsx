@@ -24,7 +24,7 @@ beforeEach(() => {
 
 async function saveAndReadServer() {
     fireEvent.click(screen.getByRole('button', { name: 'Save Server' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Save & Reload' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/config/yaml', expect.anything()));
     const call = vi.mocked(axios.post).mock.calls.find(([url]) => url === '/api/config/yaml');
     return (yaml.load((call?.[1] as { content: string }).content) as any).mcp.servers.crm;
@@ -40,7 +40,7 @@ describe('MCP server form', () => {
 
     it('does not carry hidden fields into a new server that reuses an ID', async () => {
         render(<MCPPage />);
-        fireEvent.click(await screen.findByRole('button', { name: /Add Server/ }));
+        fireEvent.click(await screen.findByRole('button', { name: /Add server/ }));
         fireEvent.change(screen.getByLabelText('Server ID'), { target: { value: 'crm' } });
         fireEvent.change(screen.getByLabelText('Command Executable'), { target: { value: 'new-crm' } });
         const crm = await saveAndReadServer();
