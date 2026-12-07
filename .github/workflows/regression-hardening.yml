@@ -3,6 +3,10 @@ name: Regression Hardening
 on:
   push:
     branches: [main, 'release/*']
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'LICENSE*'
   workflow_dispatch:
 
 concurrency:
