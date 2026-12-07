@@ -386,3 +386,41 @@ pipelines:
   assert report.configuration_requirements(discovery,roster('first'))['source_state']=='observed'
  elif later_unknown:source['environment']['process']['LATER_KEY']={'state':'unavailable'}
  assert report.assess_configuration(source,roster('first'),checked_at=STAMP)['reason']=='config_agents_compatible'
+
+
+@pytest.mark.parametrize('active,first_llm,expected',[
+ (None,'missing_llm','config_route_unresolved'),
+ ('null','disabled_llm','config_agents_compatible'),
+])
+def test_first_invalid_pin_and_disabled_provider_scan_match_runtime(tmp_path,monkeypatch,active,first_llm,expected):
+ from src.config import load_config
+ from src.pipelines.orchestrator import PipelineOrchestrator,selected_pipeline_name
+ monkeypatch.setenv('ASTERISK_ARI_USERNAME','synthetic');monkeypatch.setenv('ASTERISK_ARI_PASSWORD','synthetic')
+ text='''default_provider: first
+providers:
+ local: {type: local}
+ disabled_llm: {type: openai, enabled: false, chat_base_url: https://synthetic.invalid/v1, api_key: not-needed}
+pipelines:
+ first: {stt: local_stt, llm: FIRST_LLM, tts: local_tts}
+ second: {stt: local_stt, llm: local_llm, tts: local_tts}
+'''.replace('FIRST_LLM',first_llm)
+ if active is not None:text+='active_pipeline: '+active+'\n'
+ path=tmp_path/'ai-agent.yaml';path.write_text(text);config=load_config(str(path))
+ runtime=PipelineOrchestrator(config,registry={name:lambda:None for name in ('local_stt','local_llm','local_tts')})
+ invalid=[]
+ for name,entry in config.pipelines.items():
+  try:runtime._validate_pipeline_entry(name,entry)
+  except Exception:invalid.append(name)
+ assert 'first' in invalid
+ assert selected_pipeline_name(None,config.active_pipeline,config.pipelines,invalid)==('first' if active is None else 'second')
+ source=inputs(text,route=roster('first'))
+ assert report.assess_configuration(source,roster('first'),checked_at=STAMP)['reason']==expected
+
+
+def test_shipped_default_with_synthetic_cloud_keys_is_compatible():
+ text=(ROOT/'config/ai-agent.yaml').read_text()
+ names=set(re.findall(r'\$\{([A-Za-z_][A-Za-z0-9_]*)',text))
+ assert 'OPENAI_API_KEY' in names
+ source=inputs(text,{name:True for name in names},route=roster('local_hybrid'))
+ assert source['environment']['process']['OPENAI_API_KEY']=={'state':'nonempty','nonblank':True}
+ assert report.assess_configuration(source,roster('local_hybrid'),checked_at=STAMP)['reason']=='config_agents_compatible'

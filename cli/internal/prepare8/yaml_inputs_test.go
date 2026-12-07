@@ -249,6 +249,9 @@ func TestPipelineOrderIncludesMergedDeclarations(t *testing.T) {
 func TestNativePipelineOrderMergeMatchesAdmin(t *testing.T) {
 	python := os.Getenv("AAVA_PREP_TEST_PYTHON")
 	if python == "" {
+		if os.Getenv("CI") == "true" {
+			t.Fatal("AAVA_PREP_TEST_PYTHON is required in CI")
+		}
 		t.Skip("set paired parser interpreter")
 	}
 	root, err := filepath.Abs("../../..")
@@ -282,4 +285,34 @@ print('native/Admin merged declaration order and deletion parity passed')`
 		t.Fatalf("native ordered merge parity failed: %s %v", output, err)
 	}
 	t.Log(string(output))
+}
+
+func TestNativePipelineOrderMergeInterpreterIsRequiredInCI(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ci := range []bool{false, true} {
+		name := "local-unqualified"
+		if ci {
+			name = "ci-unqualified"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			command := exec.CommandContext(ctx, executable, "-test.run=^TestNativePipelineOrderMergeMatchesAdmin$", "-test.v")
+			command.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
+			if ci {
+				command.Env = append(command.Env, "CI=true")
+			}
+			output, err := command.CombinedOutput()
+			if ci {
+				if err == nil || strings.Contains(string(output), "SKIP") || !strings.Contains(string(output), "AAVA_PREP_TEST_PYTHON is required in CI") {
+					t.Fatalf("CI paired lane silently skipped: %s", output)
+				}
+			} else if err != nil || !strings.Contains(string(output), "SKIP") {
+				t.Fatalf("ordinary local unqualified lane cannot skip: %s", output)
+			}
+		})
+	}
 }
