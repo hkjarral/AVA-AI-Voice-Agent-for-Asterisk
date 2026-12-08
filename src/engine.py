@@ -9872,6 +9872,10 @@ class Engine:
         r"\s+(?:do|does|did|ca|wo)\s*$",
         re.IGNORECASE,
     )
+    # A bare negation that repeats the request refuses it too: "... but actually do not take a message".
+    _CALLER_MESSAGE_REPEAT_RE = re.compile(
+        r"^\s*(?:(?:want|need) to\s+)?(?:leave|take)\s+(?:(?:a|the|my|this|that|any)\s+)?message\b", re.IGNORECASE
+    )
     # Reported speech ("Sam asked me to leave a message on his voicemail") is not a request to this agent.
     _CALLER_MESSAGE_REPORTED_RE = re.compile(r"\b(?:asked|told|wants|wanted|reminded) me to\b", re.IGNORECASE)
     # A later caller clause that withdraws the request ("Actually, never mind.", "Forget the message."); a negation
@@ -9913,9 +9917,10 @@ class Engine:
                         if not negation:
                             return index
                         gap = clause[request.end() : negation.start()]
+                        tail = clause[negation.end() :].strip(" .!?")
                         if Engine._CALLER_MESSAGE_GOVERNED_RE.match(gap) or (
                             Engine._CALLER_MESSAGE_GOVERNED_BARE_RE.match(gap)
-                            and not clause[negation.end() :].strip(" .!?")
+                            and (not tail or Engine._CALLER_MESSAGE_REPEAT_RE.match(tail))
                         ):
                             return body_request
                         # "Tell him I can't make it Friday": keep scanning for an earlier request it continues.

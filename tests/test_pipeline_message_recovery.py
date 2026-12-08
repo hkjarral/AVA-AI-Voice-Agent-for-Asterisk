@@ -316,6 +316,10 @@ CALLER_REQUEST_CASES = [
     (["I wanted to leave a message, but not anymore."], None),
     (["I wanted to leave a message, and now I don't need to."], None),
     (["Please take a message, but actually don't."], None),
+    # A bare negation that repeats the request refuses it.
+    (["Please take a message but actually do not take a message."], None),
+    (["Please take a message but don't leave a message."], None),
+    (["Please take a message, but actually don't want to leave a message."], None),
     # Otherwise a negation after the request is message body, however the body is introduced.
     (["Please take a message for Sam explaining I can't make it."], 0),
     (["Please take a message for Sam to say I'm not coming."], 0),
