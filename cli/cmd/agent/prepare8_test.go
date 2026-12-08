@@ -143,7 +143,7 @@ func TestPreparationDeadlineOwnsBlockedChild(t *testing.T) {
 
 func TestPreparationAdapterDoesNotExposeEnvironmentValues(t *testing.T) {
 	t.Setenv("PRIVATE_TEST_KEY", "do-not-project-secret")
-	output, err := preparationAdapter([]byte(`{"kind":"process_presence","names":["PRIVATE_TEST_KEY"]}`))
+	output, err := preparationAdapter([]byte(`{"kind":"process_presence","names":["PRIVATE_TEST_KEY"],"environment":{"PRIVATE_TEST_KEY":"engine-only-secret"}}`))
 	raw, _ := json.Marshal(output)
 	if err != nil || strings.Contains(string(raw), "do-not-project-secret") || !strings.Contains(string(raw), "nonempty") {
 		t.Fatalf("unsafe presence projection: %s %v", raw, err)
@@ -511,6 +511,91 @@ func TestPrepare8ConfigurationAdvisoryHumanOnly(t *testing.T) {
 		}
 		if strings.Count(output.String(), notice) != expected {
 			t.Fatalf("state %s advisory mismatch: %s", state, output)
+		}
+	}
+}
+
+func TestPreparationAdapterIgnoresCallerEnvironment(t *testing.T) {
+	t.Setenv("PRIVATE_TEST_KEY", "caller-only-secret")
+	output, err := preparationAdapter([]byte(`{"kind":"process_presence","names":["PRIVATE_TEST_KEY"],"environment":{}}`))
+	raw, _ := json.Marshal(output)
+	if err != nil || !strings.Contains(string(raw), `"state":"unset"`) {
+		t.Fatalf("caller shell affected facts: %s %v", raw, err)
+	}
+}
+func TestPreparationAdapterUsesEngineEnvironment(t *testing.T) {
+	t.Setenv("PRIVATE_TEST_KEY", "")
+	if err := os.Unsetenv("PRIVATE_TEST_KEY"); err != nil {
+		t.Fatal(err)
+	}
+	output, err := preparationAdapter([]byte(`{"kind":"process_presence","names":["PRIVATE_TEST_KEY"],"environment":{"PRIVATE_TEST_KEY":"engine-only-secret"}}`))
+	raw, _ := json.Marshal(output)
+	if err != nil || strings.Contains(string(raw), "engine-only-secret") || !strings.Contains(string(raw), `"state":"nonempty"`) {
+		t.Fatalf("wrong engine projection: %s %v", raw, err)
+	}
+}
+
+func TestPreparationAdapterBoundsEnginePresence(t *testing.T) {
+	for _, raw := range []string{
+		`{"kind":"process_presence","names":["BAD-NAME"],"environment":{}}`,
+		`{"kind":"process_presence","names":["KEY","KEY"],"environment":{}}`,
+	} {
+		if _, err := preparationAdapter([]byte(raw)); err == nil {
+			t.Fatalf("accepted invalid presence request: %s", raw)
+		}
+	}
+}
+
+func TestPreparationAdapterExactYAMLNullFacts(t *testing.T) {
+	for _, value := range []string{"null", "Null", "NULL", "~", " \tNull\n", "nUlL", "null-value", "true", "0", "synthetic-private-key", " ", ""} {
+		expected := value == "null" || value == "Null" || value == "NULL" || value == "~" || value == " "
+		request, _ := json.Marshal(map[string]any{"kind": "process_presence", "names": []string{"CUSTOM_KEY"}, "environment": map[string]string{"CUSTOM_KEY": value}})
+		output, err := preparationAdapter(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fact := output["CUSTOM_KEY"].(map[string]any)
+		flag, _ := fact["yaml_null"].(bool)
+		if flag != expected {
+			t.Fatalf("yaml null flag mismatch: %v", fact)
+		}
+		raw, _ := json.Marshal(output)
+		if strings.Contains(string(raw), "synthetic-private-key") {
+			t.Fatal("source value escaped projection")
+		}
+	}
+}
+
+func TestPreparationAdapterScalarClasses(t *testing.T) {
+	for raw, want := range map[string]string{"null": "null", " ": "null", "\u00a0null\u00a0": "truthy", "false": "falsy", "0": "falsy", "[]": "falsy", "{}": "falsy", "' '": "blank", "''": "falsy", "'false'": "truthy", "123abc": "truthy", "0abcd": "truthy", "123e4567-e89b-12d3-a456-426614174000": "truthy", "1e3": "unknown", "yes": "unknown", "!!str null": "unknown", "&a null": "unknown", "null\nx: y": "unknown"} {
+		request, _ := json.Marshal(map[string]any{"kind": "process_presence", "names": []string{"KEY"}, "environment": map[string]string{"KEY": raw}})
+		output, err := preparationAdapter(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fact := output["KEY"].(map[string]any)
+		if fact["yaml_value"] != want {
+			t.Fatalf("scalar class mismatch: got %v want %s", fact["yaml_value"], want)
+		}
+		if flag, _ := fact["yaml_null"].(bool); flag != (want == "null") {
+			t.Fatal("null marker mismatch")
+		}
+	}
+}
+
+func TestPreparationAdapterQuotedScalarWitness(t *testing.T) {
+	for raw, safe := range map[string]bool{"ordinary-key": true, "false": true, "0": true, "\u00a0null\u00a0": true, "a\tb": true, "$EMPTY": false, "${SET}": false, "synthetic-private-\"broken": false, "synthetic-private-'broken": false, "a\\b": false, "\u2028": false, "\u2029": false} {
+		request, _ := json.Marshal(map[string]any{"kind": "process_presence", "names": []string{"KEY"}, "environment": map[string]string{"KEY": raw}})
+		output, err := preparationAdapter(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fact := output["KEY"].(map[string]any)
+		if fact["yaml_quoted_safe"] != safe {
+			t.Fatal("quoted scalar witness mismatch")
+		}
+		if strings.Contains(raw, "$") && fact["yaml_value"] != "unknown" {
+			t.Fatal("second expansion classified")
 		}
 	}
 }

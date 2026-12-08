@@ -13,6 +13,11 @@ import re
 ITEM_IDS = ('server', 'ownership', 'accounts', 'config_agents',
             'active_calls', 'backup', 'target')
 MAX_COUNT = 10000
+# Outcomes established without any selected engine credential fact.
+ENGINE_INDEPENDENT_REASONS = frozenset((
+    'agents_missing', 'legacy_import_pending', 'config_invalid',
+    'config_route_unresolved', 'config_agents_compatible',
+))
 # Fixed states/actions keep exceptions, credentials and arbitrary input text out
 # of both the Web and CLI projections. No source value becomes operator prose.
 REASONS = {
@@ -543,14 +548,29 @@ def _injection_candidates(name,selected):
     if not isinstance(name,str) or not isinstance(kind,str):
         raise _AmbiguousMetadata
     lower,kind = name.lower(),kind.lower()
+    # Runtime iterates families, checking type/name/host inside each family.
+    # An unknown earlier host can select a different secret than a later type.
     candidates = []
+    uncertain = False
     for spec in _INJECTION_FAMILIES:
-        direct = (kind in spec['types'] and kind not in spec['gated_types']
-                  or any(lower.startswith(prefix) for prefix in spec['prefixes'])
-                  or lower in spec['exact'] or any(lower.endswith(suffix) for suffix in spec['suffixes']))
-        if direct:
-            return (None,(*candidates,spec)) if candidates else (spec,(spec,))
-        if spec['has_hosts'] and any(selected.get(field) is not None and selected[field] != {'endpoint_configured':False} for field in spec['url_fields']):
+        direct = (kind in spec['types'] and kind not in spec['gated_types'])
+        named = (any(lower.startswith(prefix) for prefix in spec['prefixes'])
+                 or lower in spec['exact'] or any(lower.endswith(suffix) for suffix in spec['suffixes']))
+        hosts, unknown = False, False
+        for field in spec['url_fields']:
+            token = selected.get(field)
+            if token is None:
+                continue
+            witness = token.get('host_membership') if isinstance(token,dict) else None
+            if witness is None:
+                unknown = True
+            elif witness[spec['name']]:
+                hosts = True
+        if direct or named or hosts:
+            candidates.append(spec)
+            return (None if uncertain else spec),tuple(candidates)
+        if unknown:
+            uncertain = True
             candidates.append(spec)
     return None,tuple(candidates)
 
@@ -558,27 +578,26 @@ def _injection_candidates(name,selected):
 def apply_provider_injection_metadata(name, selected, environment):
     """Canonical env-only injection on metadata, before factory admission.
 
-    No compatible host is guessed from endpoint presence. An earlier possible
-    host match keeps injection unknown, even if a later family matches by type.
-    File/env selectors survive exactly as they do in the actual loader.
+    Ordered type/name/host matching mirrors runtime env-only injection.
+    Inline expansion never overrides a family stripping an unset secret.
+    File/env selectors retain their terminal resolution precedence.
     """
     if (not isinstance(name,str) or not isinstance(selected,dict) or not isinstance(environment,dict)
             or any(key not in _CONFIG_METADATA_FIELDS['providers'] or not _valid_metadata_token(value,_CONFIG_METADATA_FIELDS['providers'][key]) for key,value in selected.items())):
         raise _UnavailableInput
     result = dict(selected)
-    for token in selected.values():
+    for field,token in selected.items():
         if token == {'typing':'ambiguous'}:
             raise _AmbiguousMetadata
+        if _CONFIG_METADATA_FIELDS['providers'][field] != 'credential':
+            continue
         if isinstance(token,dict) and 'environment' in token:
-            # YAML expansion precedes injection. A later overwritten secret
-            # cannot make an unproved earlier parse safe.
-            if 'reference_kind' not in token:
+            resolution = _reference_resolution(token,environment)
+            if resolution == 'unknown':
                 raise _AmbiguousMetadata
-            fact = environment.get(token['environment'])
-            if (not _valid_presence_fact(fact) or fact['state'] in ('unavailable','nonempty')
-                    or token['reference_kind'] == 'default' and not (
-                        token['default_safe'] and (token['quoted'] or not token['default_present']))):
-                raise _AmbiguousMetadata
+            result[field] = ({'literal_present':True} if resolution == 'present' else
+                             {'literal_present':False,'raw_nonempty':True} if resolution == 'blank' else
+                             {'literal_present':False})
     def unknown():
         return {**result,'api_key':{'typing':'ambiguous'},'agent_id':{'typing':'ambiguous'}}
     try:
@@ -599,8 +618,9 @@ def apply_provider_injection_metadata(name, selected, environment):
                 result[field] = {'literal_present':True}
             else:
                 result[field] = {'literal_present':False,'raw_nonempty':True}
-        return result
-    return unknown() if candidates else result
+    elif candidates:
+        return unknown()
+    return result
 
 
 def _valid_presence_fact(value):
@@ -608,8 +628,11 @@ def _valid_presence_fact(value):
         return False
     if value.get('state') in ('unset','empty','unavailable'):
         return set(value) == {'state'}
-    return (value.get('state') == 'nonempty' and set(value) == {'state','nonblank'}
-            and type(value['nonblank']) is bool)
+    return (value.get('state') == 'nonempty' and {'state','nonblank'} <= set(value) <= {'state','nonblank','yaml_null','yaml_value','yaml_quoted_safe'}
+            and type(value['nonblank']) is bool and type(value.get('yaml_null',False)) is bool
+            and ('yaml_quoted_safe' not in value or type(value['yaml_quoted_safe']) is bool)
+            and ('yaml_value' not in value or isinstance(value['yaml_value'],str)
+                 and value['yaml_value'] in ('null','falsy','blank','truthy','unknown')))
 
 
 def _environment_presence(value):
@@ -623,10 +646,10 @@ def _environment_presence(value):
 
 
 def qualified_environment_facts(observation):
-    """Use only decisions invariant across the two observed source profiles.
+    """Combine engine-container bindings with the collected dotenv facts.
 
-    Agreement proves presence/truthiness, not secret identity, authentication,
-    or a running engine's environment. Disagreement never invents precedence.
+    Legacy caller-process observations still require agreement. Engine bindings
+    take precedence; only an unset engine binding falls back to the dotenv file.
     A failed whole source is not rescued by a known process fact.
     """
     if not isinstance(observation,dict) or type(observation.get('schema_version')) is not int or observation['schema_version'] != 2:
@@ -638,7 +661,7 @@ def qualified_environment_facts(observation):
             raise _OversizedInput
         raise _UnavailableInput
     if (set(observation) != {'schema_version','source_state','process_profile','process','file'}
-            or observation['source_state'] != 'observed' or observation['process_profile'] != 'caller_process'):
+            or observation['source_state'] != 'observed' or observation['process_profile'] not in ('caller_process','engine_container')):
         raise _UnavailableInput
     file,process = observation['file'],observation['process']
     if (not isinstance(file,dict) or set(file) != {'schema_version','source_state','parser_profile','values'}
@@ -648,27 +671,46 @@ def qualified_environment_facts(observation):
             or not isinstance(process,dict) or not isinstance(file['values'],dict)
             or len(process) > 256 or set(process) != set(file['values'])):
         raise _UnavailableInput
-    result = {}
+    result = _EngineEnvironment() if observation['process_profile'] == 'engine_container' else _QualifiedEnvironment()
     for name,fact in process.items():
         other = file['values'][name]
         if (not isinstance(name,str) or re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,127}',name) is None
                 or not _valid_presence_fact(fact) or not _valid_presence_fact(other)):
             raise _UnavailableInput
-        result[name] = fact if fact == other else {'state':'unavailable'}
+        if observation['process_profile'] == 'engine_container':
+            # Engine values are authoritative; absent bindings can be supplied
+            # by the collected dotenv file. Unknown sources stay unknown.
+            result[name] = other if fact['state'] == 'unset' else fact
+        else:
+            result[name] = fact if fact == other else {'state':'unavailable'}
     return result
 
 
 def _reference_resolution(token, environment):
-    """Resolve only proved zero-length/default cases, never raw expansion."""
+    """Resolve redacted references using qualified presence and engine parse proof."""
     if not _valid_metadata_token(token,'credential') or 'reference_kind' not in token:
         return 'unknown'
     fact = environment.get(token['environment'])
-    if not _valid_presence_fact(fact) or fact['state'] in ('unavailable','nonempty'):
-        # Presence alone cannot prove that a nonempty value is safe to splice
-        # into this YAML scalar. Unresolved bare placeholders stay unknown too.
+    if not _valid_presence_fact(fact) or fact['state'] == 'unavailable':
         return 'unknown'
+    if fact['state'] == 'nonempty':
+        if not isinstance(environment,_EngineEnvironment):
+            return 'unknown'
+        if token['quoted']:
+            # Raw presence proves quoted expansion only when both quote
+            # contexts and the loader's second dollar expansion are safe.
+            if fact.get('yaml_quoted_safe') is not True:
+                return 'unknown'
+            return 'present' if fact['nonblank'] else 'blank'
+        # The witness describes the parsed expansion, whose truthiness can
+        # differ from its raw environment string. Unknown typing never proves
+        # presence; old null-only facts retain their original safe evidence.
+        if 'yaml_value' in fact:
+            return {'null':'empty','falsy':'empty','blank':'blank',
+                    'truthy':'present','unknown':'unknown'}[fact['yaml_value']]
+        return 'empty' if fact.get('yaml_null',False) else 'unknown'
     if token['reference_kind'] == 'bare':
-        return 'empty' if fact['state'] == 'empty' else 'unknown'
+        return 'empty' if isinstance(environment,_EngineEnvironment) or fact['state'] == 'empty' else 'unknown'
     if not token['default_safe']:
         return 'unknown'
     if not token['default_raw_nonempty']:
@@ -819,7 +861,11 @@ def _valid_metadata_token(value, kind):
     if kind == 'file':
         return set(value) == {'file_state'} and value['file_state'] in ('present','missing','unknown')
     if kind == 'endpoint':
-        return set(value) == {'endpoint_configured'} and type(value['endpoint_configured']) is bool
+        return (set(value) in ({'endpoint_configured'},{'endpoint_configured','host_membership'})
+                and type(value['endpoint_configured']) is bool
+                and ('host_membership' not in value or isinstance(value['host_membership'],dict)
+                     and set(value['host_membership']) == {'openai','groq','minimax','telnyx'}
+                     and all(type(flag) is bool for flag in value['host_membership'].values())))
     if set(value) != {'value'}:
         return False
     if kind == 'boolean':
@@ -831,7 +877,7 @@ def _valid_metadata_token(value, kind):
 def _config_metadata_model(source):
     if not isinstance(source,dict) or type(source.get('schema_version')) is not int or source['schema_version'] != 1:
         raise _UnavailableInput
-    allowed = {'schema_version','source_state','document_null','default_provider','active_pipeline', *_CONFIG_METADATA_FIELDS}
+    allowed = {'schema_version','source_state','document_null','default_provider','active_pipeline','pipeline_order', *_CONFIG_METADATA_FIELDS}
     if set(source) - allowed or source.get('source_state') != 'observed':
         raise _UnavailableInput
     if 'document_null' in source:
@@ -866,6 +912,15 @@ def _config_metadata_model(source):
                 raise _UnavailableInput
             selected[name] = values
         model[section] = selected
+    if 'pipeline_order' in source:
+        order = source['pipeline_order']
+        pipelines = model.get('pipelines')
+        if (not isinstance(order,list) or len(order)>1000
+                or any(not isinstance(name,str) for name in order)
+                or len(set(order)) != len(order) or not isinstance(pipelines,dict)
+                or pipelines == {'typing':'ambiguous'} or set(order) != set(pipelines)):
+            raise _UnavailableInput
+        model['pipeline_order'] = order
     return model
 
 
@@ -875,7 +930,8 @@ def _merge_config_metadata(base, override):
     wrapped = (isinstance(base,dict) and
                (base == {'typing':'ambiguous'} or
                 set(base) == {'value'} and type(base['value']) in (str,bool) or
-                set(base) in ({'literal_present'},{'literal_present','raw_nonempty'},{'endpoint_configured'}) and type(next(iter(base.values()))) is bool or
+                set(base) in ({'literal_present'},{'literal_present','raw_nonempty'}) and type(next(iter(base.values()))) is bool or
+                _valid_metadata_token(base,'endpoint') or
                 set(base) == {'file_state'} and isinstance(base['file_state'],str) or
                 'environment' in base and _valid_metadata_token(base,'credential')))
     if not isinstance(base,dict) or not isinstance(override,dict) or wrapped:
@@ -907,6 +963,15 @@ def combine_config_metadata(main, local):
             return {'source_state':'observed','model':base}
         override = _config_metadata_model(local)
         merged = _merge_config_metadata(base,override)
+        if 'pipelines' in override:
+            merged.pop('pipeline_order',None)
+            pipelines = merged.get('pipelines')
+            if isinstance(pipelines,dict) and pipelines != {'typing':'ambiguous'}:
+                base_order = base.get('pipeline_order',[] if 'pipelines' not in base else None)
+                override_order = override.get('pipeline_order')
+                if base_order is not None and override_order is not None:
+                    merged['pipeline_order'] = [name for name in base_order if name in pipelines]
+                    merged['pipeline_order'] += [name for name in override_order if name in pipelines and name not in merged['pipeline_order']]
         for section in _CONFIG_METADATA_FIELDS:
             if base.get(section) == {'typing':'ambiguous'} and section in override and override[section] is not None:
                 merged[section] = {'typing':'ambiguous'}
@@ -925,6 +990,16 @@ _MODULAR_ROLE_KINDS = {
     'llm':frozenset(('local','ollama','openai','google','telnyx','telenyx','minimax')),
     'tts':frozenset(('local','openai','google','deepgram','groq','azure','elevenlabs','cambai','fishaudio')),
 }
+
+
+class _QualifiedEnvironment(dict):
+    """Qualified schema2 facts; caller facts still require source agreement."""
+    pass
+
+
+class _EngineEnvironment(_QualifiedEnvironment):
+    """Qualified presence backed by the running engine container."""
+    pass
 
 
 class _AmbiguousMetadata(Exception):
@@ -1005,11 +1080,21 @@ def _configuration_agents(agents):
     return rows
 
 
-def _provider_selection(model, name, *, role=None):
+def _provider_source_name(model,name,role):
+    providers = model.get('providers')
+    if isinstance(providers,dict) and name not in providers and role is not None:
+        for family in ('local','openai'):
+            if name == family+'_'+role and family in providers:
+                return family
+    return name
+
+
+def _provider_selection(model, name, *, role=None, environment=None):
     providers = model.get('providers')
     if not isinstance(providers,dict) or providers == {'typing':'ambiguous'}:
         return None,None,'config_metadata_ambiguous'
-    provider = providers.get(name)
+    source_name = _provider_source_name(model,name,role)
+    provider = providers.get(source_name)
     if not isinstance(provider,dict):
         return None,None,'config_route_unresolved'
     enabled = _scalar(provider.get('enabled'),default=True)
@@ -1017,6 +1102,8 @@ def _provider_selection(model, name, *, role=None):
         return None,None,'config_metadata_ambiguous'
     if not enabled:
         return None,None,'config_route_unresolved'
+    if isinstance(environment,_QualifiedEnvironment):
+        provider = apply_provider_injection_metadata(source_name,provider,environment)
     kind = _scalar(provider.get('type'))
     if role is None:
         if any(name.endswith('_'+slot) for slot in ('stt','llm','tts')):
@@ -1047,18 +1134,22 @@ def _provider_selection(model, name, *, role=None):
     if role is not None and kind == 'openai' and name in ('openai_stt','openai_llm','openai_tts'):
         base = providers.get('openai')
         if isinstance(base,dict) and _scalar(base.get('enabled'),default=True) is True:
+            if isinstance(environment,_QualifiedEnvironment):
+                base = apply_provider_injection_metadata('openai',base,environment)
             selected = _merge_config_metadata(base,selected)
     return kind,selected,None
 
 
 def _required_provider(model, name, environment, *, role=None, options=None):
-    kind,selected,failure = _provider_selection(model,name,role=role)
+    kind,selected,failure = _provider_selection(model,name,role=role,environment=environment)
     if failure:
         return failure
     # Registration consumes provider/base settings only. Pipeline options do
     # not rescue a factory the runtime has already refused to register.
     presence = _provider_credential_presence(kind,selected,environment,role=role,name=name)
-    if role is None and presence == 'missing' and any(selected.get(field) == {'endpoint_configured':True} for field in ('base_url','ws_url')):
+    if (not isinstance(environment,_EngineEnvironment) and role is None and presence == 'missing'
+            and any(isinstance(selected.get(field),dict) and selected[field].get('endpoint_configured') is True
+                    for field in ('base_url','ws_url'))):
         presence = 'unknown'
     failure = _credential_failure(presence)
     if failure:
@@ -1117,7 +1208,7 @@ def _option_key_presence(token,environment):
     return 'unknown'
 
 
-def _route_components(model,row):
+def _route_components(model,row,environment=None,discover=False):
     pipeline = row['pipeline']
     target = row['provider'] or _scalar(model.get('default_provider'))
     pipelines = model.get('pipelines')
@@ -1140,9 +1231,14 @@ def _route_components(model,row):
         if active:
             pipeline = active
         elif pipelines:
-            # Runtime chooses the first valid declaration. Metadata is sorted
-            # and has no qualified order/validity proof, so never guess it.
-            return [],'config_metadata_ambiguous'
+            order = model.get('pipeline_order')
+            if not isinstance(order,list):
+                return [],'config_metadata_ambiguous'
+            if 'active_pipeline' not in model:
+                # normalize_pipelines pins an absent key before validation.
+                pipeline = order[0] if order else None
+            else:
+                return _ordered_pipeline_components(model,order,environment,discover)
         elif target in _MODULAR_ROLE_KINDS['llm'] | _MODULAR_ROLE_KINDS['stt'] | _MODULAR_ROLE_KINDS['tts']:
             # Runtime may generate a default modular pipeline. This protocol
             # does not observe that normalization/admission result yet.
@@ -1157,8 +1253,6 @@ def _route_components(model,row):
     if entry is not None and not isinstance(entry,dict) or pipeline not in pipelines:
         return [],'config_route_unresolved'
     entry = entry or {}
-    if _scalar(entry.get('enabled'),default=True) is not True:
-        return [],'config_metadata_ambiguous'
     hint = _scalar(entry.get('provider_shorthand')) or _scalar(entry.get('provider')) or _scalar(model.get('default_provider'))
     options = entry.get('options') or {}
     if not isinstance(options,dict):
@@ -1175,8 +1269,55 @@ def _route_components(model,row):
     return components,None
 
 
+def _ordered_pipeline_components(model,order,environment,discover):
+    candidates = []
+    missing_credentials = False
+    for pipeline in order:
+        try:
+            components,failure = _route_components(model,{'provider':None,'pipeline':pipeline})
+            invalid = failure == 'config_route_unresolved'
+            if failure and not invalid:
+                if discover:
+                    continue
+                return [],'config_metadata_ambiguous'
+            selections = []
+            for name,role,options in components:
+                kind,selected,failure = _provider_selection(model,name,role=role,environment=None if discover else environment)
+                if failure == 'config_route_unresolved':
+                    invalid = True
+                elif failure:
+                    if discover:
+                        invalid = True
+                    else:
+                        return [],'config_metadata_ambiguous'
+                selections.append((name,role,options,kind,selected))
+            if invalid:
+                continue
+            if discover:
+                candidates.extend(components)
+                continue
+            for name,role,options,kind,selected in selections:
+                presence = _provider_credential_presence(kind,selected,environment,role=role,name=name)
+                if presence == 'unknown' or kind == 'fishaudio':
+                    return [],'config_metadata_ambiguous'
+                if presence == 'missing':
+                    # The supported keyed factories are refused before static
+                    # pipeline validation when their resolved secret is absent.
+                    invalid = True
+                    missing_credentials = True
+            if not invalid:
+                return components,None
+        except _AmbiguousMetadata:
+            if discover:
+                continue
+            return [],'config_metadata_ambiguous'
+    if discover:
+        return candidates,None
+    return [],'config_credentials_missing' if missing_credentials else 'config_route_unresolved'
+
+
 def _required_route(model,row,environment):
-    components,failure = _route_components(model,row)
+    components,failure = _route_components(model,row,environment)
     for name,role,options in components:
         provider_failure = _required_provider(model,name,environment,role=role,options=options)
         if provider_failure:
@@ -1207,10 +1348,19 @@ def configuration_requirements(inputs,agents):
             names.add(name)
             if len(names) > 256:
                 raise _OversizedInput
+        blocks = model.get('providers')
+        if isinstance(blocks,dict):
+            for block in blocks.values():
+                if not isinstance(block,dict):
+                    continue
+                for field,token in block.items():
+                    if (_CONFIG_METADATA_FIELDS['providers'].get(field) == 'credential'
+                            and isinstance(token,dict) and 'environment' in token):
+                        add(token['environment'])
         for row in _configuration_agents(agents):
             if not row['active']:
                 continue
-            components,failure = _route_components(model,row)
+            components,failure = _route_components(model,row,discover=True)
             if failure:
                 raise _UnavailableInput
             for name,role,options in components:
@@ -1220,7 +1370,8 @@ def configuration_requirements(inputs,agents):
                 if kind in ('local','ollama'):
                     continue
                 providers.add((name,role or 'full'))
-                originals = [(name,model['providers'][name])]
+                source_name = _provider_source_name(model,name,role)
+                originals = [(source_name,model['providers'][source_name])]
                 if role is not None and kind == 'openai' and name in ('openai_stt','openai_llm','openai_tts'):
                     base = model['providers'].get('openai')
                     if isinstance(base,dict) and _scalar(base.get('enabled'),default=True) is True:
@@ -1258,7 +1409,7 @@ def configuration_requirements(inputs,agents):
                 for field in file_fields:
                     if selected.get(field) is not None:
                         owner = name
-                        if field not in model['providers'][name] and len(originals)>1:
+                        if field not in model['providers'][source_name] and len(originals)>1:
                             owner = 'openai'
                         files.add((owner,field))
         result = {'schema_version':1,'source_state':'observed','environment_names':sorted(names),
@@ -1294,12 +1445,6 @@ def assess_configuration(inputs, agents, *, checked_at):
         if state != 'observed':
             raise _UnavailableInput
         model = combined['model']
-        if precise and isinstance(model.get('providers'),dict):
-            # Injection runs on each original provider block before the runtime
-            # hydrates shared OpenAI component settings or registers factories.
-            model['providers'] = {name:apply_provider_injection_metadata(name,fields,environment)
-                                  if isinstance(fields,dict) else fields
-                                  for name,fields in model['providers'].items()}
         contexts = model.get('contexts') or {}
         if not isinstance(contexts,dict) or contexts == {'typing':'ambiguous'}:
             raise _UnavailableInput

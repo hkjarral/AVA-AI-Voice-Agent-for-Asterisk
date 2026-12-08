@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Declare and enable the Deepgram STT and OpenAI LLM adapters in the CAMB AI golden configuration so its routed pipeline resolves with the required provider keys.
+- Declare and enable the OpenAI LLM adapter in the local-hybrid golden configuration so its routed pipeline resolves with `OPENAI_API_KEY`.
+- Use a deterministic proposal ID in the chat actions model test fixture.
+- Assess upgrade preparation credentials from the running engine and dotenv facts, keep unused provider ambiguity local, and resolve supported provider families and default endpoints consistently in CLI and Admin reports.
+
 - Re-pin the CI recovery-identity baseline to the published 8.0.0 commit after the squash merge and report a readable error when the baseline is not an ancestor of the target; the release-alignment test now allows `[Unreleased]` entries between releases.
 - Outbound dialer post-answer safety-net channel variable writes now use tri-state ARI status verification (`ARIClient.set_channel_var_result`) with bounded read-back reconciliation and single-retry recovery instead of fire-and-forget `try/except` writes (#614). Required variables (`AAVA_OUTBOUND`, `AAVA_ATTEMPT_ID`, Agent routing `AI_AGENT`/`AI_CONTEXT`, `AAVA_VM_ENABLED`, and `AAVA_CONSENT_ENABLED`/`AAVA_CONSENT_TIMEOUT`/`AAVA_CONSENT_PLAYBACK` when consent is enabled — with explicit read-back confirmation on `AAVA_CONSENT_ENABLED="1"`) fail closed without entering AMD or starting an AI session when rejected or unconfirmed; channel disappearance (`404`) aborts fail-closed across all tiers; recoverable metadata (`AAVA_CAMPAIGN_ID`, `AAVA_LEAD_ID`, `AAVA_OUTBOUND_PHONE`) hydrates from SQLite on HUMAN attach. On `outbound_amd` return, the engine now recovers attempt and campaign `agent_routing_method` metadata across restarts, enforces enabled consent fail-closed against `skipped`/empty results, verifies HUMAN routing refresh before attach, and routes `continueInDialplan` rejections and `consent_denied`/`consent_timeout` through idempotent terminal cleanup with hangup retries. The safety-net and recovery log messages added here record variable names and ARI status codes, not variable values, phone numbers, or lead names; the existing `Outbound originate` INFO log still includes the dialed endpoint.
 

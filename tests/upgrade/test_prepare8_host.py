@@ -607,3 +607,212 @@ def test_root_report_chowns_only_new_prep_leaf_to_data_uid_and_gid(monkeypatch, 
     assert host.main() == 0
     assert json.loads(output.getvalue())['ok']
     assert changed == [(directory,1000,2000,{'follow_symlinks':False})]
+
+
+@pytest.mark.parametrize('engine_env,shell_value,file_value',[
+    (['PRIVATE_TEST_KEY=engine-only-secret'],None,''),
+    ([], 'caller-only-secret',''),
+    ([], None,'PRIVATE_TEST_KEY=file-only-secret\n'),
+])
+def test_collect_credential_presence_uses_engine_environment(monkeypatch,tmp_path,engine_env,shell_value,file_value):
+    database,runtime,tool=real_collect_project(monkeypatch,tmp_path)
+    runtime['services']['ai_engine']['Config']['Env']=engine_env
+    (tmp_path/'.env').write_text(file_value)
+    if shell_value is None:monkeypatch.delenv('PRIVATE_TEST_KEY',raising=False)
+    else:monkeypatch.setenv('PRIVATE_TEST_KEY',shell_value)
+    original=host.adapter
+    captured={}
+    def adapter(kind,**kwargs):
+        if kind=='process_presence':
+            assert kwargs['environment']=={'PRIVATE_TEST_KEY': 'engine-only-secret' if engine_env else None}
+            return {'PRIVATE_TEST_KEY':dict(state='nonempty',nonblank=True) if engine_env else dict(state='unset')}
+        if kind=='env_metadata':
+            import base64
+            assert base64.b64decode(kwargs['source']).decode()==file_value
+        return original(kind,**kwargs)
+    monkeypatch.setattr(host,'adapter',adapter)
+    monkeypatch.setattr(host.report,'configuration_requirements',lambda *a:dict(source_state='observed',environment_names=['PRIVATE_TEST_KEY'],file_fields=[]))
+    def assess(inputs,*args,**kwargs):
+        captured.update(inputs['environment'])
+        return dict(state='pass',reason='config_agents_compatible',checked_at=NOW)
+    monkeypatch.setattr(host.report,'assess_configuration',assess)
+    value=host.collect(tmp_path,target_ref='main',target_commit=TARGET,cli_version='7.7.7',
+        selection=dict(schema_version=1,mode='main',ref='main'),tool_identity=tool)
+    assert captured['process_profile']=='engine_container'
+    assert value['observations']['config_agents']['reason']=='config_agents_compatible'
+    assert 'secret' not in json.dumps(value['report'])
+
+
+@pytest.mark.parametrize('independent',['config_agents_compatible','agents_missing','legacy_import_pending','config_invalid','config_route_unresolved',None])
+@pytest.mark.parametrize('fault',['restart','environment','unavailable'])
+def test_configuration_engine_lifetime_matches_admin_policy(monkeypatch,tmp_path,independent,fault):
+    import base64
+    import sqlite3
+    from services.upgrade_prep_inputs import parse_metadata
+    database,runtime,tool=real_collect_project(monkeypatch,tmp_path)
+    text='providers: {fixture: {type: local}}\n'
+    connection=sqlite3.connect(database)
+    if independent in ('agents_missing','legacy_import_pending'):connection.execute('DELETE FROM agents')
+    if independent=='legacy_import_pending':
+        connection.execute('DELETE FROM schema_migrations')
+        text+='contexts: {legacy: {provider: fixture}}\n'
+    elif independent=='config_invalid':connection.execute('UPDATE agents SET is_default=0')
+    elif independent=='config_route_unresolved':connection.execute("UPDATE agents SET provider='missing'")
+    elif independent is None:text='providers: {fixture: {type: openai_realtime, api_key_env: PRIVATE_TEST_KEY}}\n'
+    connection.commit();connection.close()
+    (tmp_path/'config/ai-agent.yaml').write_text(text)
+    runtime['services']['ai_engine']['Config']['Env']=['PRIVATE_TEST_KEY=synthetic-key']
+    original_adapter=host.adapter
+    def metadata(kind,**values):
+        if kind=='yaml_metadata':return parse_metadata(base64.b64decode(values['source']).decode())
+        if kind=='process_presence':return {name:({'state':'nonempty','nonblank':True} if values['environment'].get(name) else {'state':'unset'}) for name in values['names']}
+        if kind=='env_metadata':return dict(schema_version=1,source_state='observed',parser_profile='go_cli_first_binding',values={name:{'state':'unset'} for name in values['names']})
+        return original_adapter(kind,**values)
+    monkeypatch.setattr(host,'adapter',metadata)
+    inspections=[]
+    def inspect(*args,**kwargs):
+        inspections.append(True)
+        if len(inspections)>1:
+            if fault=='unavailable':raise OSError('synthetic unavailable engine')
+            changed=copy.deepcopy(runtime)
+            if fault=='restart':changed['services']['ai_engine']['RestartCount']=1
+            else:changed['services']['ai_engine']['Config']['Env'].append('UNRELATED=changed')
+            return changed
+        return copy.deepcopy(runtime)
+    monkeypatch.setattr(host,'snapshot',inspect)
+    value=host.collect(tmp_path,target_ref='main',target_commit=TARGET,cli_version='7.7.7',selection={},tool_identity=tool)
+    expected=independent or ('config_inputs_unavailable' if fault=='unavailable' else 'input_changed')
+    assert value['observations']['config_agents']['reason']==expected
+    assert value['observations']['active_calls']['reason']=='calls_unavailable'
+    assert value['binding'] is None
+    assert 'synthetic-key' not in json.dumps(value['report'])
+
+
+@pytest.mark.parametrize('changed',['source','database'])
+def test_early_static_configuration_requires_source_and_database_bracket(monkeypatch,tmp_path,changed):
+    import base64
+    import sqlite3
+    from services.upgrade_prep_inputs import parse_metadata
+    database,runtime,tool=real_collect_project(monkeypatch,tmp_path)
+    connection=sqlite3.connect(database);connection.execute("UPDATE agents SET provider='missing'");connection.commit();connection.close()
+    adapter=host.adapter
+    monkeypatch.setattr(host,'adapter',lambda kind,**values:parse_metadata(base64.b64decode(values['source']).decode()) if kind=='yaml_metadata' else adapter(kind,**values))
+    requirements=host.report.configuration_requirements
+    def discover(*args,**kwargs):
+        result=requirements(*args,**kwargs)
+        assert result['source_state']=='unavailable'
+        path=tmp_path/'config/ai-agent.yaml' if changed=='source' else database
+        path.write_bytes(path.read_bytes()+ (b'\n' if changed=='source' else b''))
+        return result
+    monkeypatch.setattr(host.report,'configuration_requirements',discover)
+    value=host.collect(tmp_path,target_ref='main',target_commit=TARGET,cli_version='7.7.7',selection={},tool_identity=tool)
+    assert value['observations']['config_agents']['reason']=='input_changed'
+    assert value['binding'] is None
+
+
+@pytest.mark.parametrize('empty',[False,True])
+@pytest.mark.parametrize('changed',['source','database'])
+def test_static_configuration_rejects_final_source_or_database_change(monkeypatch,tmp_path,empty,changed):
+    import sqlite3
+    database,runtime,tool=real_collect_project(monkeypatch,tmp_path)
+    if empty:
+        connection=sqlite3.connect(database);connection.execute('DELETE FROM agents');connection.commit();connection.close()
+    class Stats:
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def read(self,limit):
+            path=tmp_path/'config/ai-agent.yaml' if changed=='source' else database
+            path.write_bytes(path.read_bytes()+ (b'\n' if changed=='source' else b''))
+            return b'{"active_calls":0,"active_playbacks":0,"provider_sessions":0,"sessions":[]}'
+    class Opener:
+        def open(self,*args,**kwargs):return Stats()
+    monkeypatch.setattr(host.urllib.request,'build_opener',lambda *args:Opener())
+    value=host.collect(tmp_path,target_ref='main',target_commit=TARGET,cli_version='7.7.7',selection={},tool_identity=tool)
+    assert value['observations']['config_agents']['reason']=='input_changed'
+    assert value['binding'] is None
+
+
+from tests.test_upgrade_prep_engine import installed, installed_read
+
+
+def _configuration_adapter(monkeypatch):
+    import base64
+    import yaml
+    from services.upgrade_prep_inputs import parse_metadata
+    from services.upgrade_prep_presence import binding_fact, parse_env_presence_metadata
+    original=host.adapter
+    def project(kind,**values):
+        if kind=='yaml_metadata':return parse_metadata(base64.b64decode(values['source']).decode())
+        if kind=='credential_paths':
+            document=yaml.safe_load(base64.b64decode(values['source'])) or {}
+            return {name:{field:value for field,value in fields.items() if field in ('api_key_file','agent_id_file','credentials_path')} for name,fields in document.get('providers',{}).items() if isinstance(fields,dict)}
+        if kind=='process_presence':return {name:binding_fact(values['environment'].get(name),defined=values['environment'].get(name) is not None) for name in values['names']}
+        if kind=='env_metadata':return parse_env_presence_metadata(base64.b64decode(values['source']).decode(),values['names'])
+        return original(kind,**values)
+    monkeypatch.setattr(host,'adapter',project)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('dependent',[False,True])
+@pytest.mark.parametrize('failure',['health','receipt'])
+@pytest.mark.parametrize('drift',[None,'source','database','engine'])
+async def test_calls_and_receipt_failures_preserve_only_bracketed_configuration(monkeypatch,installed,dependent,failure,drift):
+    cli_root=installed['root']/'cli';cli_root.mkdir()
+    database,runtime,tool=real_collect_project(monkeypatch,cli_root)
+    _configuration_adapter(monkeypatch)
+    text='providers: {fixture: {type: openai_realtime, api_key_env: PRIVATE_TEST_KEY}}\n' if dependent else 'providers: {fixture: {type: local}}\n'
+    for root in (cli_root,installed['root']):(root/'config/ai-agent.yaml').write_text(text)
+    runtime['services']['ai_engine']['Config']['Env']=['PRIVATE_TEST_KEY=synthetic-key']
+    installed['engine']['Config']['Env'].append('PRIVATE_TEST_KEY=synthetic-key')
+    def change(root,db,engine):
+        if drift=='source':
+            path=root/'config/ai-agent.yaml';path.write_bytes(path.read_bytes()+b'\n')
+        elif drift=='database':db.write_bytes(db.read_bytes())
+        elif drift=='engine':engine['RestartCount']=1
+    installed['mutate']=lambda:change(installed['root'],installed['database'],installed['engine'])
+    if failure=='health':installed['status']=503
+    from services import upgrade_prep
+    admin=await upgrade_prep.read_installed_preparation_observations(installed['root'],installed['database'],installed['source'],engine_profile=installed['profile'],checked_at=NOW,source_commit=SOURCE,tool_identity={})
+    def fail(*args,**kwargs):
+        change(cli_root,database,runtime['services']['ai_engine'])
+        raise OSError('synthetic observation unavailable')
+    if failure=='health':
+        class Opener:
+            open=staticmethod(fail)
+        monkeypatch.setattr(host.urllib.request,'build_opener',lambda *args:Opener())
+    else:
+        runtime['maps']={'uid_map':'0 0 1\n','gid_map':'0 0 1\n'}
+        monkeypatch.setattr(host.receipt,'read_receipts',fail)
+    cli=host.collect(cli_root,target_ref='main',target_commit=TARGET,cli_version='7.7.7',selection={},tool_identity=tool)
+    expected='input_changed' if drift in ('source','database') or drift=='engine' and dependent else 'config_agents_compatible'
+    assert admin['observations']['config_agents']['reason']==expected
+    assert cli['observations']['config_agents']['reason']==expected
+    assert cli['binding'] is None and cli['backup']['state']!='verified'
+    assert not cli['report']['can_record']
+    assert 'synthetic-key' not in json.dumps(cli['report'])
+
+
+@pytest.mark.asyncio
+async def test_unused_candidate_file_failure_preserves_independent_baseline(monkeypatch,installed):
+    cli_root=installed['root']/'cli';cli_root.mkdir()
+    database,runtime,tool=real_collect_project(monkeypatch,cli_root)
+    _configuration_adapter(monkeypatch)
+    text='active_pipeline: null\nproviders: {local: {type: local}, cloud_llm: {type: openai, chat_base_url: http://127.0.0.1:8080/v1, api_key_file: relative-synthetic-key}}\npipelines: {first: {stt: local_stt, llm: local_llm, tts: local_tts}, unused: {stt: local_stt, llm: cloud_llm, tts: local_tts}}\n'
+    for root in (cli_root,installed['root']):(root/'config/ai-agent.yaml').write_text(text)
+    admin=await installed_read(installed)
+    cli=host.collect(cli_root,target_ref='main',target_commit=TARGET,cli_version='7.7.7',selection={},tool_identity=tool)
+    assert admin['observations']['config_agents']['reason']=='config_agents_compatible'
+    assert cli['observations']['config_agents']['reason']=='config_agents_compatible'
+
+
+@pytest.mark.parametrize('state,expected',[('too_large','input_too_large'),('changed','input_changed')])
+def test_requirement_source_failure_matches_admin_unchecked_result(monkeypatch,tmp_path,state,expected):
+    from services import upgrade_prep_collection as collection
+    database,runtime,tool=real_collect_project(monkeypatch,tmp_path)
+    _configuration_adapter(monkeypatch)
+    monkeypatch.setattr(host.report,'configuration_requirements',lambda *args:dict(schema_version=1,source_state=state))
+    monkeypatch.setattr(collection,'_canonical',lambda:host.report)
+    admin=collection._collect_observations(tmp_path,database,lambda names:{},checked_at=NOW,configured_source=tmp_path/'config/users.json',engine_profile={})
+    cli=host.collect(tmp_path,target_ref='main',target_commit=TARGET,cli_version='7.7.7',selection={},tool_identity=tool)
+    assert admin['observations']['config_agents']['reason']==expected
+    assert cli['observations']['config_agents']['reason']==expected

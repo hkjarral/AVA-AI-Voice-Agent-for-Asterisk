@@ -457,6 +457,8 @@ pipelines:
   z_fixture: {stt: local_stt, llm: local_llm, tts: local_tts}
   a_fixture: {stt: local_stt, llm: local_llm, tts: local_tts}
 ''')
+    # This case deliberately lacks the new declaration-order witness.
+    inputs['main'].pop('pipeline_order',None)
     roster=agents({'slug':'fixture','active':True,'default':True,'provider':'','pipeline':None})
     assert evaluate(inputs,roster)['reason']=='config_metadata_ambiguous'
 

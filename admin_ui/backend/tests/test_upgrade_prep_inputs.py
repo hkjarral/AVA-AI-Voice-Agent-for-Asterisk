@@ -73,7 +73,7 @@ def test_normal_pipeline_options_and_scalar_refs_are_selected_without_text_or_ur
     fields=result['pipelines'][0]['fields']
     assert fields['provider']=={'value':'openai'}
     assert fields['llm']=={'value':'openai_llm'}
-    assert fields['options']=={'llm':{'base_url':{'endpoint_configured':True},'api_key':{'literal_present':True}}}
+    assert fields['options']=={'llm':{'base_url':{'endpoint_configured':True,'host_membership':dict.fromkeys(('openai','groq','minimax','telnyx'),False)},'api_key':{'literal_present':True}}}
     assert 'synthetic' not in json.dumps(result)
 
 
@@ -178,3 +178,156 @@ def test_invalid_metadata_schema_never_becomes_a_known_config_failure():
 ])
 def test_all_additional_yaml_documents_are_invalid_including_an_empty_second(text):
     assert inputs.parse_metadata(text)=={'schema_version':1,'source_state':'invalid'}
+
+
+@pytest.mark.parametrize('field', ['base_url','ws_url','chat_base_url','tts_base_url','realtime_base_url'])
+@pytest.mark.parametrize('quoted', [True,False])
+def test_exact_endpoint_default_is_presence_only_and_never_forwards_its_value(field,quoted):
+    endpoint='${FIXTURE_ENDPOINT:-https://synthetic-private.example.test/v1}'
+    scalar=json.dumps(endpoint) if quoted else endpoint
+    source=inputs.parse_metadata('providers:\n  fixture:\n    '+field+': '+scalar+'\n')
+    assert source['source_state']=='observed'
+    assert source['providers'][0]['fields'][field]=={'endpoint_configured':True}
+    encoded=json.dumps(source)
+    assert 'synthetic-private' not in encoded and 'FIXTURE_ENDPOINT' not in encoded
+    canonical()._config_metadata_model(source)
+
+
+@pytest.mark.parametrize('endpoint', [
+    '${FIXTURE_ENDPOINT}', '${FIXTURE_ENDPOINT:=https://example.test}',
+    'prefix-${FIXTURE_ENDPOINT:-https://example.test}', '${FIXTURE_ENDPOINT:-https://example.test}/suffix',
+    '${FIXTURE_ENDPOINT:-${OTHER_ENDPOINT}}', '${FIXTURE_ENDPOINT:-https://example.test/$OTHER_ENDPOINT}',
+    '${FIXTURE_ENDPOINT:-https://example.test/#fragment}', '${FIXTURE_ENDPOINT:-https://example.test/ bad}',
+    '${FIXTURE_ENDPOINT:-https://example.test/"quoted"}', '${FIXTURE_ENDPOINT:-https://example.test/\\path}',
+])
+def test_unproved_or_unsafe_endpoint_expressions_remain_ambiguous(endpoint):
+    source=inputs.parse_metadata('providers: {fixture: {ws_url: '+json.dumps(endpoint)+'}}')
+    assert source['providers'][0]['fields']['ws_url']=={'typing':'ambiguous'}
+
+
+@pytest.mark.parametrize('value', [True,123,[],{}])
+def test_endpoint_default_does_not_relax_scalar_type_validation(value):
+    source=inputs.parse_metadata('providers: {fixture: {ws_url: '+json.dumps(value)+'}}')
+    assert source['providers'][0]['fields']['ws_url']=={'typing':'ambiguous'}
+
+
+@pytest.mark.parametrize('host,family', [('api.openai.com','openai'),('api.groq.com','groq'),('api.minimax.io','minimax'),('api.minimaxi.com','minimax'),('api.telnyx.com','telnyx'),('synthetic-private.example.test',None)])
+def test_endpoint_host_witness_is_boolean_only(host,family):
+    source=inputs.parse_metadata('providers: {fixture: {chat_base_url: "https://'+host+'/secret-path"}}')
+    token=source['providers'][0]['fields']['chat_base_url']
+    assert token=={'endpoint_configured':True,'host_membership':{name:name==family for name in ('openai','groq','minimax','telnyx')}}
+    assert host not in json.dumps(source) and 'secret-path' not in json.dumps(source)
+    canonical()._config_metadata_model(source)
+
+
+@pytest.mark.parametrize('text,order',[
+    ('pipelines: {zeta: {}, alpha: {}}',['zeta','alpha']),
+    ('base: &base {zeta: {}, alpha: {}}\npipelines: {<<: *base, zeta: null, last: {}}',['zeta','alpha','last']),
+    ('pipelines: {}',[]),
+    ('pipelines: null',None),
+    ('providers: {}',None),
+    ('pipelines: {"https://synthetic.invalid": {}}',None),
+])
+def test_pipeline_order_projects_native_declaration_order_without_values(text,order):
+    result=inputs.parse_metadata(text)
+    assert result['source_state']=='observed'
+    if order is None:assert 'pipeline_order' not in result
+    else:assert result['pipeline_order']==order
+    assert 'https:' not in json.dumps(result)
+
+
+def test_pipeline_order_overlay_matches_runtime_dictionary_merge():
+    import importlib.util
+    from pathlib import Path
+    import yaml
+    from src.config.loaders import deep_merge_dicts
+    spec=importlib.util.spec_from_file_location('admin_order_report',Path(__file__).resolve().parents[3]/'cli/internal/prepare8/report.py')
+    report=importlib.util.module_from_spec(spec);spec.loader.exec_module(report)
+    main='pipelines: {a: {}, b: {}, c: {}}\n'
+    local='pipelines: {b: {llm: local_llm}, a: null, d: {}}\n'
+    native=deep_merge_dicts(yaml.safe_load(main),yaml.safe_load(local))
+    combined=report.combine_config_metadata(inputs.parse_metadata(main),inputs.parse_metadata(local))
+    assert combined['source_state']=='observed'
+    assert combined['model']['pipeline_order']==list(native['pipelines'])==['b','c','d']
+
+
+def test_deleting_first_pipeline_moves_absent_active_pin_to_next_declaration():
+    import importlib.util
+    from pathlib import Path
+    spec=importlib.util.spec_from_file_location('admin_pin_report',Path(__file__).resolve().parents[3]/'cli/internal/prepare8/report.py')
+    report=importlib.util.module_from_spec(spec);spec.loader.exec_module(report)
+    main=inputs.parse_metadata('providers: {local: {type: local}}\npipelines: {a: {stt: missing_stt, llm: missing_llm, tts: missing_tts}, b: {stt: local_stt, llm: local_llm, tts: local_tts}}\n')
+    local=inputs.parse_metadata('pipelines: {a: null}\n')
+    combined=report.combine_config_metadata(main,local)
+    assert combined['model']['pipeline_order']==['b']
+    assert 'active_pipeline' not in combined['model']
+    source=dict(schema_version=2,main=main,local=local,external=dict(schema_version=1,source_state='observed',contexts=[]),environment=dict(schema_version=2,source_state='observed',process_profile='engine_container',process={},file=dict(schema_version=1,source_state='observed',parser_profile='python_dotenv_last_binding',values={})))
+    agents=dict(source_state='observed',migration_complete=True,rows=[dict(slug='fixture',active=True,default=True,provider=None,pipeline=None)])
+    assert report.assess_configuration(source,agents,checked_at='2026-12-01T00:00:00Z')['reason']=='config_agents_compatible'
+
+
+@pytest.mark.parametrize('field', ['base_url','ws_url','chat_base_url','tts_base_url','realtime_base_url'])
+@pytest.mark.parametrize('quoted', [False, True])
+def test_empty_endpoint_default_has_no_absence_proof(tmp_path,monkeypatch,field,quoted):
+    from src.config.loaders import load_yaml_with_env_expansion
+    endpoint='${FIXTURE_ENDPOINT:-}'
+    scalar=json.dumps(endpoint) if quoted else endpoint
+    text='providers:\n  fixture:\n    '+field+': '+scalar+'\n'
+    path=tmp_path/'ai-agent.yaml';path.write_text(text)
+    metadata=[]
+    for value in (None,'https://synthetic-private.example.test/v1'):
+        if value is None:monkeypatch.delenv('FIXTURE_ENDPOINT',raising=False)
+        else:monkeypatch.setenv('FIXTURE_ENDPOINT',value)
+        actual=load_yaml_with_env_expansion(str(path))
+        assert bool(actual['providers']['fixture'][field]) == (value is not None)
+        metadata.append(inputs.parse_metadata(text))
+    assert metadata[0]==metadata[1]
+    assert metadata[0]['providers'][0]['fields'][field]=={'typing':'ambiguous'}
+    assert 'FIXTURE_ENDPOINT' not in json.dumps(metadata) and 'synthetic-private' not in json.dumps(metadata)
+    canonical()._config_metadata_model(metadata[0])
+
+
+@pytest.mark.parametrize('style',['|','>','|-','>-'])
+@pytest.mark.parametrize('reference',['${CUSTOM_KEY}','${CUSTOM_KEY:-fallback}'])
+@pytest.mark.parametrize('raw',['false','null','0'])
+def test_block_reference_cannot_use_plain_yaml_facts(tmp_path,monkeypatch,style,reference,raw):
+    from src.config import load_config
+    from src.pipelines.orchestrator import PipelineOrchestrator
+    from services.upgrade_prep_presence import binding_fact
+    monkeypatch.setenv('ASTERISK_ARI_USERNAME','synthetic');monkeypatch.setenv('ASTERISK_ARI_PASSWORD','synthetic')
+    monkeypatch.setenv('CUSTOM_KEY',raw)
+    for name in ('CUSTOM_API_KEY','OPENAI_API_KEY'):monkeypatch.delenv(name,raising=False)
+    text='default_provider: fixture\nproviders:\n local: {type: local}\n custom_llm:\n  type: openai\n  chat_base_url: https://synthetic.invalid\n  api_key: '+style+'\n    '+reference+'\npipelines: {fixture: {stt: local_stt, llm: custom_llm, tts: local_tts}}'
+    path=tmp_path/'agent.yaml';path.write_text(text)
+    config=load_config(str(path))
+    assert config.providers['custom_llm']['api_key'].strip()==raw
+    runtime=PipelineOrchestrator(config,registry={name:lambda:None for name in ('local_stt','local_tts')})
+    runtime._validate_pipeline_entry('fixture',config.pipelines['fixture'])
+    metadata=inputs.parse_metadata(text)
+    fields=next(p['fields'] for p in metadata['providers'] if p['name']=={'value':'custom_llm'})
+    report=canonical()
+    env=report._EngineEnvironment(CUSTOM_KEY=binding_fact(raw,defined=True),CUSTOM_API_KEY={'state':'unset'},OPENAI_API_KEY={'state':'unset'})
+    assert report.credential_presence('openai',fields,env,api_key_legacy_names=('CUSTOM_API_KEY',))=='unknown'
+    assert fields['api_key']=={'typing':'ambiguous'}
+
+
+@pytest.mark.parametrize('style',['|','>','|-','>-'])
+def test_literal_block_credentials_stay_present(style):
+    fields=inputs.parse_metadata('providers:\n fixture:\n  api_key: '+style+'\n    synthetic-literal\n')['providers'][0]['fields']
+    assert fields['api_key']=={'literal_present':True}
+
+
+@pytest.mark.parametrize('quoted',[False,True])
+def test_plain_falsy_and_quoted_string_credential_controls(monkeypatch,tmp_path,quoted):
+    from src.config.loaders import load_yaml_with_env_expansion
+    from services.upgrade_prep_presence import binding_fact
+    monkeypatch.setenv('CUSTOM_KEY','false')
+    ref='"${CUSTOM_KEY}"' if quoted else '${CUSTOM_KEY}'
+    text='providers:\n fixture:\n  api_key: '+ref+'\n'
+    path=tmp_path/'control.yaml';path.write_text(text)
+    actual=load_yaml_with_env_expansion(str(path))['providers']['fixture']['api_key']
+    assert actual==('false' if quoted else False)
+    fields=inputs.parse_metadata(text)['providers'][0]['fields']
+    report=canonical()
+    env=report._EngineEnvironment(CUSTOM_KEY=binding_fact('false',defined=True),OPENAI_API_KEY={'state':'unset'})
+    assert report.credential_presence('openai',fields,env)==('present' if quoted else 'missing')
