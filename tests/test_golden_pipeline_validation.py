@@ -20,8 +20,6 @@ from src.pipelines.orchestrator import (
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
 GOLDENS = sorted(CONFIG_DIR.glob("ai-agent.golden-*.yaml"))
 CONFIGS = [*GOLDENS, CONFIG_DIR / "ai-agent.yaml"]
-# Missing providers.deepgram / providers.openai_llm; tracked as F-GOLD2.
-EXPECTED_NEGATIVE_GOLDENS = {"ai-agent.golden-cambai.yaml"}
 TOKEN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(?::-|:=|-)([^}]*))?\}")
 
 
@@ -64,13 +62,13 @@ def isolated_config(monkeypatch, tmp_path):
     monkeypatch.setattr(PipelineOrchestrator, "_build_component", _no_external_calls)
     monkeypatch.setattr(PipelineOrchestrator, "start", _no_external_calls)
 
-    def load(path, *, missing_openai=False):
+    def load(path, *, missing_key=None):
         text = path.read_text()
         copied = tmp_path / path.name
         copied.write_text(text)
         env = _synthetic_environment(text)
-        if missing_openai:
-            env.pop("OPENAI_API_KEY")
+        if missing_key:
+            env.pop(missing_key)
         with patch.dict(os.environ, env, clear=True):
             config = load_config(str(copied))
             orchestrator = PipelineOrchestrator(config)
@@ -109,12 +107,6 @@ def test_golden_inventory():
 def test_shipped_routed_pipeline_components_resolve(path, isolated_config):
     config, orchestrator, raw = isolated_config(path)
     routes = set(_routed_pipelines(config, raw))
-    if path.name in EXPECTED_NEGATIVE_GOLDENS:
-        assert routes, "Expected-negative fixture must actually route a pipeline"
-        for name in routes:
-            with pytest.raises(PipelineOrchestratorError, match="placeholder adapter"):
-                orchestrator._validate_pipeline_entry(name, config.pipelines[name])
-        return
     for name in routes:
         # The real registry rejects placeholders; local_stt/local_tts may
         # legitimately hydrate from providers.local rather than duplicate blocks.
@@ -129,7 +121,7 @@ def test_shipped_routed_pipeline_components_resolve(path, isolated_config):
 
 def test_local_hybrid_requires_openai_key(isolated_config):
     config, orchestrator, _ = isolated_config(
-        CONFIG_DIR / "ai-agent.golden-local-hybrid.yaml", missing_openai=True
+        CONFIG_DIR / "ai-agent.golden-local-hybrid.yaml", missing_key="OPENAI_API_KEY"
     )
     with pytest.raises(PipelineOrchestratorError, match="openai_llm.*placeholder"):
         orchestrator._validate_pipeline_entry("local_hybrid", config.pipelines["local_hybrid"])
@@ -147,3 +139,34 @@ def test_local_hybrid_openai_block_matches_enabled_default():
     assert _openai_llm_block(CONFIG_DIR / "ai-agent.golden-local-hybrid.yaml") == (
         expected.replace(b"    enabled: false\n", b"    enabled: true\n")
     )
+
+
+@pytest.mark.parametrize("missing_key,component", [
+    ("DEEPGRAM_API_KEY", "deepgram_stt"),
+    ("OPENAI_API_KEY", "openai_llm"),
+    ("CAMB_API_KEY", "cambai_tts"),
+])
+def test_cambai_requires_each_routed_key(isolated_config, missing_key, component):
+    config, orchestrator, raw = isolated_config(
+        CONFIG_DIR / "ai-agent.golden-cambai.yaml", missing_key=missing_key
+    )
+    assert set(_routed_pipelines(config, raw)) == {"cambai_pipeline"}
+    entry = config.pipelines["cambai_pipeline"]
+    for key in (entry.stt, entry.llm, entry.tts):
+        if key != component:
+            assert getattr(orchestrator._resolve_factory(key), "_ava_placeholder_role", None) is None
+    with pytest.raises(PipelineOrchestratorError, match=f"{component}.*placeholder"):
+        orchestrator._validate_pipeline_entry("cambai_pipeline", entry)
+
+
+def test_cambai_component_blocks_match_enabled_default():
+    golden = CONFIG_DIR / "ai-agent.golden-cambai.yaml"
+    expected = _openai_llm_block(CONFIG_DIR / "ai-agent.yaml")
+    assert expected.count(b"    enabled: false\n") == 1
+    assert _openai_llm_block(golden) == expected.replace(b"    enabled: false\n", b"    enabled: true\n")
+    pattern = rb"^  deepgram_stt:\n.*?(?=^  \S|^\S)"
+    default = re.search(pattern, (CONFIG_DIR / "ai-agent.yaml").read_bytes(), re.M | re.S)
+    actual = re.search(pattern, golden.read_bytes(), re.M | re.S)
+    assert default is not None and actual is not None
+    assert default.group().count(b"    enabled: false\n") == 1
+    assert actual.group() == default.group().replace(b"    enabled: false\n", b"    enabled: true\n")

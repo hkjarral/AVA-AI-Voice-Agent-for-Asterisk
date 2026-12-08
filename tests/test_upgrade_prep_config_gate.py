@@ -542,3 +542,23 @@ def test_legacy_quoted_facts_without_literal_safety_proof_are_unknown(proof):
  token=dict(environment='SOURCE',reference_kind='bare',quoted=True,default_present=False,default_raw_nonempty=False,default_safe=True)
  environment=report._EngineEnvironment(SOURCE=dict(state='nonempty',nonblank=True,**proof))
  assert report._reference_resolution(token,environment)=='unknown'
+
+
+@pytest.mark.parametrize('missing_key,expected', [
+    (None, 'config_route_unresolved'),
+    ('DEEPGRAM_API_KEY', 'config_credentials_missing'),
+    ('OPENAI_API_KEY', 'config_credentials_missing'),
+    ('CAMB_API_KEY', 'config_route_unresolved'),
+])
+def test_golden_cambai_prepare_retains_existing_shared_tts_limitation(missing_key,expected):
+    # Existing Prepare limitation: shared-provider fallback supports local/openai,
+    # while runtime also accepts providers.cambai as backing cambai_tts.
+    # The golden runtime repair does not change that separate metadata resolver.
+    text=(ROOT/'config/ai-agent.golden-cambai.yaml').read_text()
+    keys={'DEEPGRAM_API_KEY', 'OPENAI_API_KEY', 'CAMB_API_KEY'}
+    route=roster(None,'cambai_pipeline')
+    source=inputs(text,{name:name!=missing_key for name in keys},route=route)
+    assert report.assess_configuration(source,route,checked_at=STAMP)['reason']==expected
+    discovery={key:value for key,value in source.items() if key!='environment'}
+    discovery['schema_version']=1
+    assert report.configuration_requirements(discovery,route)['source_state']=='unavailable'
