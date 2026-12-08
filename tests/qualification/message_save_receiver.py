@@ -25,6 +25,7 @@ import argparse
 import hashlib
 import json
 import threading
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MAX_BODY = 64 * 1024
@@ -95,7 +96,10 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path != "/messages":
             return self._reply(404, {"status": "not_found"})
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self._reply(400, {"status": "rejected", "reason": "body_size"})
         if length <= 0 or length > MAX_BODY:
             return self._reply(413 if length > MAX_BODY else 400, {"status": "rejected", "reason": "body_size"})
         try:
@@ -117,7 +121,7 @@ class _Handler(BaseHTTPRequestHandler):
             with state.lock:
                 return self._reply(200, {"records": list(state.records)})
         if self.path.startswith("/messages/"):
-            return self._reply(*state.lookup(self.path[len("/messages/"):]))
+            return self._reply(*state.lookup(urllib.parse.unquote(self.path[len("/messages/"):])))
         self._reply(404, {"status": "not_found"})
 
 

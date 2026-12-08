@@ -17,7 +17,7 @@ from src.engine import Engine
 ROOT = Path(__file__).resolve().parents[1]
 MATRIX_DOC = ROOT / "docs/contributing/references/ISSUE_996_ACCEPTANCE_MATRIX.md"
 
-PENDING, EXISTING, LIVE, HERE = "pending", "covered-by-existing", "live-only", "covered-here"
+PENDING, COVERED, LIVE = "pending", "covered", "live-only"
 
 # (row id, status, interface for pending rows / evidence file or live gate otherwise)
 MATRIX = [
@@ -42,8 +42,12 @@ MATRIX = [
     ("O-12", PENDING, "MessageSaveCapability retry_mode=dedup_lookup"),
     ("O-13", PENDING, "admit limits"),
     ("O-14", PENDING, "claim_ready lease/fence"),
-    ("RX-01", HERE, "tests/test_message_save_receiver.py"),
-    ("RX-02", HERE, "tests/test_message_save_receiver.py"),
+    ("O-15", PENDING, "record_attempt fences"),
+    ("O-16", PENDING, "status templates"),
+    ("O-17", PENDING, "dispatch_detached limits"),
+    ("O-18", PENDING, "admit limits"),
+    ("RX-01", COVERED, "tests/test_message_save_receiver.py"),
+    ("RX-02", COVERED, "tests/test_message_save_receiver.py"),
     # Section 5: failure boundaries.
     ("F-01", PENDING, "admit"),
     ("F-02", PENDING, "claim_ready"),
@@ -61,6 +65,8 @@ MATRIX = [
     ("F-14", PENDING, "tools.message_recovery.mode"),
     ("F-15", PENDING, "startup reconciliation scan"),
     ("F-16", PENDING, "operation schema compatibility gate"),
+    ("F-17", PENDING, "PreparedMessage credential references"),
+    ("F-18", PENDING, "receiver fingerprint"),
     # Section 6: decision gate and truthful speech.
     ("G-01", PENDING, "decide_turn"),
     ("G-02", PENDING, "decide_turn"),
@@ -68,7 +74,7 @@ MATRIX = [
     ("G-04", PENDING, "decide_turn"),
     ("G-05", PENDING, "decide_turn"),
     ("G-06", PENDING, "decide_turn"),
-    ("G-07", HERE, "tests/test_probe_message_save_capability.py"),
+    ("G-07", COVERED, "tests/test_probe_message_save_capability.py"),
     ("G-08", PENDING, "decide_turn"),
     ("G-09", PENDING, "decide_turn"),
     ("G-10", PENDING, "status templates"),
@@ -77,12 +83,14 @@ MATRIX = [
     ("G-13", PENDING, "localized status templates"),
     ("G-14", LIVE, "probe + live TTFA qualification"),
     ("G-15", PENDING, "MessageDecision references"),
+    ("G-16", LIVE, "probe run per endpoint/model"),
+    ("G-17", LIVE, "real-model regression qualification"),
     # Section 8: exit requirements.
-    ("X-01", EXISTING, "tests/test_pipeline_message_recovery.py"),
-    ("X-02", EXISTING, "tests/test_pipeline_transfer_recovery.py"),
-    ("X-03", EXISTING, "tests/test_conversation_completion.py"),
-    ("X-04", EXISTING, "tests/test_record_callback_request.py"),
-    ("X-05", EXISTING, "tests/test_runtime_state_cleanup.py"),
+    ("X-01", COVERED, "tests/test_pipeline_message_recovery.py"),
+    ("X-02", COVERED, "tests/test_pipeline_transfer_recovery.py"),
+    ("X-03", COVERED, "tests/test_conversation_completion.py"),
+    ("X-04", COVERED, "tests/test_record_callback_request.py"),
+    ("X-05", COVERED, "tests/test_runtime_state_cleanup.py"),
     ("X-06", PENDING, "tools.message_recovery.mode"),
     ("X-07", PENDING, "message_operations migration"),
     ("X-08", PENDING, "project_status + call export"),
@@ -97,6 +105,9 @@ MATRIX = [
     ("X-17", PENDING, "retention in shared store"),
     ("X-18", PENDING, "dispatch_detached pre-I/O revalidation"),
     ("X-19", PENDING, "restore marker"),
+    ("P-01", PENDING, "payload purge in shared store"),
+    ("P-02", PENDING, "log/export redaction"),
+    ("P-03", PENDING, "SQLite snapshot/restore paths"),
     ("LQ-01", LIVE, "cloud and local model qualification"),
     ("LQ-02", LIVE, "qualified dedup and nonidempotent receivers"),
     ("LQ-03", LIVE, "real PBX call: normal save"),
@@ -122,7 +133,7 @@ def _case(row_id, status, ref):
 @pytest.mark.parametrize("status, ref", [_case(*row) for row in MATRIX])
 def test_matrix_row(status, ref):
     # Covered rows: the evidence file must exist. Pending/live rows never reach here (skipped).
-    assert status in (EXISTING, HERE)
+    assert status == COVERED
     assert (ROOT / ref).is_file(), ref
 
 
@@ -148,5 +159,5 @@ def test_x01_reuses_the_existing_caller_request_rows():
 
 
 def test_matrix_document_lists_the_same_rows_and_statuses():
-    rows = dict(re.findall(r"^\| `([A-Z]+-\d+)` \|.*\| (pending|covered-by-existing|live-only|covered-here) \|", MATRIX_DOC.read_text(), re.M))
+    rows = dict(re.findall(r"^\| `([A-Z]+-\d+)` \|.*\| (pending|covered|live-only) \|", MATRIX_DOC.read_text(), re.M))
     assert rows == {row_id: status for row_id, status, _ref in MATRIX}

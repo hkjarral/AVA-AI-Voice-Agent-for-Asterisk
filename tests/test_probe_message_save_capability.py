@@ -1,11 +1,14 @@
 """Offline tests for the #996 capability probe's parsing and classification (recorded fake responses)."""
 
+import http.client
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from scripts.probe_message_save_capability import (
     SUPPORTED,
+    classify_parallel,
     assemble_stream,
     classify_calls,
     classify_stream,
@@ -15,6 +18,7 @@ from scripts.probe_message_save_capability import (
     render_markdown,
     scrub_url,
     validate,
+    verdict,
 )
 
 GOOD = json.dumps({"action": "propose_save", "text": "Message for Sam"})
@@ -100,39 +104,84 @@ def test_percentile_and_scrub():
     assert scrub_url("https://user:pw@192.0.2.10:8443/v1?key=abc") == "https://192.0.2.10:8443/v1"
 
 
+def _r(*results, variant=None):
+    return [{"result": r, **({"variant": variant} if variant else {})} for r in results]
+
+
+@pytest.mark.parametrize(
+    "name, results, expected",
+    [
+        ("named_tool_choice", _r("exactly_one", "exactly_one", "exactly_one"), "yes"),
+        ("named_tool_choice", _r("exactly_one", "truncated", "exactly_one"), "inconsistent"),
+        ("named_tool_choice", _r("rejected", "rejected"), "no"),
+        # The gate rejects a control call with accompanying prose, so it never counts as support.
+        ("tool_choice_required", _r("content_with_call"), "no"),
+        ("strict_schema_enforced", _r("exactly_one", "exactly_one"), "not refuted"),
+        ("strict_schema_enforced", _r("exactly_one", "invalid_enum"), "no"),
+        ("strict_schema_enforced", _r("truncated"), "inconclusive"),
+        # Without a control run that produces two calls the flag cannot be judged.
+        ("parallel_tool_calls_false", _r("single_call", variant="control") + _r("single_call", variant="flag"), "inconclusive"),
+        ("parallel_tool_calls_false", _r("multiple_calls", variant="control") + _r("single_call", variant="flag"), "yes"),
+        ("parallel_tool_calls_false", _r("multiple_calls", variant="control") + _r("multiple_calls", variant="flag"), "no"),
+        ("parallel_tool_calls_false", _r("multiple_calls", variant="control") + _r("invalid_call", variant="flag"), "inconclusive"),
+        ("streamed_truncation", _r("truncated"), "n/a (behaviour record)"),
+    ],
+)
+def test_verdict_never_over_claims(name, results, expected):
+    assert verdict(name, results) == expected
+
+
+def test_parallel_calls_are_validated():
+    good = {"name": "decide_turn", "arguments": GOOD}
+    assert classify_parallel([good]) == "single_call"
+    assert classify_parallel([good, good]) == "multiple_calls"
+    assert classify_parallel([good, {"name": "decide_turn", "arguments": '{"action": "shout", "text": ""}'}]) == "invalid_call"
+    assert classify_parallel([]) == "no_call"
+
+
 def test_markdown_marks_unsupported_checks():
     report = {
-        "endpoint": "local llama.cpp endpoint", "model": "m", "recorded_at": "t", "requests": 3, "stopped": None,
+        "endpoint": "local llama.cpp endpoint", "model": "m", "recorded_at": "t", "requests": 3, "repeats": 1, "stopped": None,
         "note": "n",
         "checks": {
-            "named_tool_choice": [{"result": "exactly_one"}],
-            "response_format_json_schema": [{"result": "rejected"}],
-            "streamed_truncation": [{"result": "truncated"}],
+            "named_tool_choice": _r("exactly_one"),
+            "response_format_json_schema": _r("rejected"),
+            "parallel_tool_calls_false": _r("multiple_calls", variant="control") + _r("single_call", variant="flag"),
+            "streamed_truncation": _r("truncated"),
             "ttfa_feature_off": [{"p50_ms": 300, "p95_ms": 500, "n": 2}],
         },
     }
     md = render_markdown(report)
     assert "| `named_tool_choice` | exactly_one | yes |" in md
     assert "| `response_format_json_schema` | rejected | no |" in md
+    assert "| `parallel_tool_calls_false` | control:multiple_calls, flag:single_call | yes |" in md
     assert "behaviour record" in md and "p50 300 ms, p95 500 ms" in md
-    assert "streamed_truncation" not in SUPPORTED
+    assert "content_with_call" not in SUPPORTED["tool_choice_required"]
 
 
-def test_budget_stops_before_any_request_and_no_key_in_output(tmp_path, monkeypatch):
+def test_budget_stops_before_any_request_and_no_key_or_model_in_output(tmp_path, monkeypatch):
     monkeypatch.setenv("PROBE_TEST_KEY", "sk-test-not-real")
     out = tmp_path / "r"
-    code = main(["--base-url", "http://192.0.2.1:9/v1", "--model", "m", "--api-key-env", "PROBE_TEST_KEY",
+    code = main(["--base-url", "http://192.0.2.1:9/v1", "--model", "/models/raw-path.gguf", "--api-key-env", "PROBE_TEST_KEY",
                  "--out", str(out), "--max-requests", "0"])
     report = json.loads((tmp_path / "r.json").read_text())
     assert code == 0 and report["requests"] == 0 and report["stopped"] == "request_budget_reached"
+    assert report["model"] == "unlabelled"
     for suffix in (".json", ".md"):
-        assert "sk-test-not-real" not in (tmp_path / f"r{suffix}").read_text()
+        text = (tmp_path / f"r{suffix}").read_text()
+        assert "sk-test-not-real" not in text and "raw-path" not in text
 
 
 def test_failing_guard_stops_the_probe(tmp_path):
     code = main(["--base-url", "http://192.0.2.1:9/v1", "--model", "m", "--out", str(tmp_path / "r"), "--guard-cmd", "exit 1"])
     assert code == 3
     assert json.loads((tmp_path / "r.json").read_text())["stopped"] == "guard_command_failed"
+
+
+def test_a_bad_base_url_is_a_usage_error_not_a_probe_result(tmp_path):
+    with pytest.raises(SystemExit) as exc:
+        main(["--base-url", "127.0.0.1:9/v1", "--model", "m", "--out", str(tmp_path / "r")])
+    assert exc.value.code == 2 and not (tmp_path / "r.json").exists()
 
 
 class _Resp:
@@ -154,6 +203,12 @@ class _Resp:
         return iter(self._body)
 
 
+def _two_calls_unless_flagged(body):
+    call = {"function": {"name": "decide_turn", "arguments": GOOD}}
+    calls = [call] if body.get("parallel_tool_calls") is False else [call, call]
+    return {"choices": [{"message": {"content": None, "tool_calls": calls}, "finish_reason": "tool_calls"}]}
+
+
 def test_full_run_against_recorded_replies(tmp_path, monkeypatch):
     sent = []
 
@@ -167,21 +222,32 @@ def test_full_run_against_recorded_replies(tmp_path, monkeypatch):
             return _Resp(_sse(_tool_delta(name="decide_turn", args=GOOD), _finish(finish)))
         if "response_format" in body:
             return _Resp({"choices": [{"message": {"content": GOOD}, "finish_reason": "stop"}]})
+        if "twice" in body["messages"][-1]["content"]:
+            return _Resp(_two_calls_unless_flagged(body))
         call = {"function": {"name": "decide_turn", "arguments": GOOD}}
         return _Resp({"choices": [{"message": {"content": None, "tool_calls": [call]}, "finish_reason": "tool_calls"}]})
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
-    assert main(["--base-url", "http://192.0.2.1/v1", "--model", "m", "--out", str(tmp_path / "r"), "--ttfa-runs", "2"]) == 0
+    assert main(["--base-url", "http://192.0.2.1/v1", "--model", "m", "--model-label", "test model",
+                 "--out", str(tmp_path / "r"), "--ttfa-runs", "2", "--repeats", "2"]) == 0
     report = json.loads((tmp_path / "r.json").read_text())
     checks = report["checks"]
-    assert report["requests"] == len(sent) == 12 and report["stopped"] is None
-    assert checks["named_tool_choice"][0]["result"] == "exactly_one"
-    assert checks["parallel_tool_calls_false"][0]["result"] == "single_call"
-    assert checks["response_format_json_schema"][0]["result"] == "valid"
-    assert checks["streamed_named_call"][0]["result"] == "exactly_one"
+    assert report["requests"] == len(sent) == 2 * 8 + 2 + 3 and report["stopped"] is None
+    assert report["model"] == "test model"
+    for name in ("named_tool_choice", "tool_choice_required", "strict_schema", "response_format_json_schema", "streamed_named_call", "parallel_tool_calls_false"):
+        assert verdict(name, checks[name]) == "yes", name
+    assert verdict("strict_schema_enforced", checks["strict_schema_enforced"]) == "not refuted"
     assert checks["streamed_truncation"][0]["result"] == "truncated"
     assert checks["ttfa_feature_off"][0]["n"] == 2
     assert all(b["model"] == "m" for b in sent)
+    required = [b for b in sent if b.get("tool_choice") == "required" and "twice" not in b["messages"][-1]["content"]]
+    assert required and all("message" not in b["messages"][-1]["content"] for b in required)  # plain chat turn
+
+
+def _run_one(tmp_path, monkeypatch, urlopen, *extra):
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    main(["--base-url", "http://192.0.2.1/v1", "--model", "m", "--out", str(tmp_path / "r"), "--max-requests", "1", *extra])
+    return json.loads((tmp_path / "r.json").read_text())["checks"]
 
 
 def test_a_non_json_reply_is_recorded_not_raised(tmp_path, monkeypatch):
@@ -189,7 +255,30 @@ def test_a_non_json_reply_is_recorded_not_raised(tmp_path, monkeypatch):
         def read(self):
             return b"<html>proxy error</html>"
 
-    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout: _Html(None))
-    main(["--base-url", "http://192.0.2.1/v1", "--model", "m", "--out", str(tmp_path / "r"), "--max-requests", "1"])
-    report = json.loads((tmp_path / "r.json").read_text())
-    assert report["checks"]["named_tool_choice"][0]["result"] == "invalid_response"
+    checks = _run_one(tmp_path, monkeypatch, lambda req, timeout: _Html(None))
+    assert checks["named_tool_choice"][0]["result"] == "invalid_response"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [http.client.IncompleteRead(b"partial"), ConnectionResetError(), http.client.RemoteDisconnected(), OSError("net down")],
+)
+def test_mid_stream_errors_are_recorded_and_the_report_is_written(tmp_path, monkeypatch, error):
+    class _Breaks(_Resp):
+        def read(self):
+            raise error
+
+    checks = _run_one(tmp_path, monkeypatch, lambda req, timeout: _Breaks(None))
+    assert checks["named_tool_choice"][0]["result"] == "connection_error"
+
+
+def test_streaming_has_a_total_deadline_not_just_a_per_read_timeout(monkeypatch):
+    from scripts import probe_message_save_capability as probe_mod
+
+    clock = iter(range(100))
+    monkeypatch.setattr(probe_mod.time, "monotonic", lambda: next(clock))
+    slow = _sse(*[{"choices": [{"delta": {"content": "x"}}]} for _ in range(20)])
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout: _Resp(slow))
+    args = SimpleNamespace(model="m", extra_body={}, base_url="http://192.0.2.1/v1", timeout=5, max_requests=1, guard_cmd=None)
+    status, lines, _first, _total = probe_mod.Probe(args, "").post({"messages": []}, stream=True)
+    assert status == "timeout" and lines is None

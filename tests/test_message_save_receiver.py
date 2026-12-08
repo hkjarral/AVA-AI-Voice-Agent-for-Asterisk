@@ -107,3 +107,23 @@ def test_oversized_body_is_refused(receiver):
     status, reply = _request(server, "POST", "/messages", {"message": {"body": "x" * (64 * 1024)}})
     assert (status, reply["reason"]) == (413, "body_size")
     assert _records(server) == []
+
+
+def test_lookup_keys_are_url_decoded(receiver):
+    server = receiver("dedup")
+    _request(server, "POST", "/messages", {"receiver_key": "op 1/r1", "message": MSG})
+    assert _request(server, "GET", "/messages/op%201%2Fr1")[1]["receiver_key"] == "op 1/r1"
+
+
+def test_malformed_content_length_is_a_bad_request(receiver):
+    server = receiver("dedup")
+    conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+    try:
+        conn.putrequest("POST", "/messages")
+        conn.putheader("Content-Length", "abc")
+        conn.endheaders()
+        resp = conn.getresponse()
+        assert (resp.status, json.loads(resp.read())["reason"]) == (400, "body_size")
+    finally:
+        conn.close()
+    assert _records(server) == []

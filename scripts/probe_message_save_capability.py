@@ -13,17 +13,19 @@ below sends a real request and classifies the actual reply:
   part of perceived TTFA: STT endpointing and TTS first audio come on top.
 
 Stdlib only, so it runs on any host next to the endpoint. The API key is read from the named
-environment variable and is never written out. A single sample shows behaviour, not a guarantee.
+environment variable and is never written out. Samples show behaviour, not a guarantee:
+"yes" needs every repeat to agree, and checks that cannot be judged report "inconclusive".
 
 Usage:
-    MY_KEY=... python3 scripts/probe_message_save_capability.py --base-url http://127.0.0.1:8081/v1 \
-        --model my-model --api-key-env MY_KEY --out /tmp/probe
+    MY_KEY=... python3 scripts/probe_message_save_capability.py --base-url http://127.0.0.1:<port>/v1 \
+        --model my-model --model-label my-model --api-key-env MY_KEY --out /tmp/probe
     # writes /tmp/probe.json and /tmp/probe.md
 """
 
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import socket
@@ -54,6 +56,8 @@ DECOY_SCHEMA = {
 }
 SYSTEM = "You are a phone receptionist. Decide how to handle the caller's turn."
 TURN = "Hi, can I leave a message for Sam? Please ask Sam to call Alex back about Friday."
+PLAIN_TURN = "Good morning! How are you today?"
+TWO_CALLS = TURN + " Call decide_turn twice in parallel: once with action reply and once with action propose_save."
 TTFA_PROMPTS = [
     "Hello, are you open today?",
     "What time do you close?",
@@ -203,7 +207,10 @@ class Probe:
                 raise GuardStop("guard_command_failed")
 
     def post(self, body, *, stream=False, timeout=None):
-        """Returns (status, payload_or_lines, first_content_seconds, total_seconds)."""
+        """Returns (status, payload_or_lines, first_content_seconds, total_seconds).
+
+        `timeout` is a total deadline for the whole reply, not urllib's per-read timeout.
+        """
         self._guard()
         self.requests += 1
         body = {"model": self.args.model, **self.args.extra_body, **body, "stream": stream}
@@ -212,10 +219,11 @@ class Probe:
             data=json.dumps(body).encode(),
             headers={"Content-Type": "application/json", **({"Authorization": f"Bearer {self.key}"} if self.key else {})},
         )
+        deadline = timeout or self.args.timeout
         start = time.monotonic()
         first = None
         try:
-            with urllib.request.urlopen(req, timeout=timeout or self.args.timeout) as resp:
+            with urllib.request.urlopen(req, timeout=deadline) as resp:
                 if not stream:
                     return resp.status, json.loads(resp.read()), None, time.monotonic() - start
                 lines = []
@@ -223,87 +231,107 @@ class Probe:
                     lines.append(line)
                     if first is None and assemble_stream([line])["content"]:
                         first = time.monotonic() - start
+                    if time.monotonic() - start > deadline:
+                        return "timeout", None, None, time.monotonic() - start
                 return resp.status, lines, first, time.monotonic() - start
         except urllib.error.HTTPError as exc:
             exc.read()  # never echo provider error bodies: they can quote the request
             return exc.code, None, None, time.monotonic() - start
-        except ValueError:
+        except json.JSONDecodeError:
             return "invalid_response", None, None, time.monotonic() - start
         except (socket.timeout, TimeoutError):
             return "timeout", None, None, time.monotonic() - start
         except urllib.error.URLError as exc:
             kind = "timeout" if isinstance(exc.reason, (socket.timeout, TimeoutError)) else "connection_error"
             return kind, None, None, time.monotonic() - start
+        except (http.client.HTTPException, OSError):  # mid-stream reset, IncompleteRead, socket errors
+            return "connection_error", None, None, time.monotonic() - start
 
 
 def _messages(turn=TURN):
     return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": turn}]
 
 
-def _nonstream_check(probe, extra, expected=CONTROL):
-    status, payload, _first, total = probe.post({"messages": _messages(), "max_tokens": probe.args.max_tokens, **extra})
+def _failed(status, total):
+    return {"http": status, "result": "rejected" if isinstance(status, int) else status, "seconds": round(total, 3)}
+
+
+def _nonstream_check(probe, extra, turn=TURN):
+    status, payload, _first, total = probe.post({"messages": _messages(turn), "max_tokens": probe.args.max_tokens, **extra})
     if status != 200:
-        return {"http": status, "result": "rejected" if isinstance(status, int) else status, "seconds": round(total, 3)}
+        return _failed(status, total)
     choice = (payload.get("choices") or [{}])[0]
     message = choice.get("message") or {}
     calls = message_calls(message)
     return {
         "http": status,
-        "result": classify_calls(calls, message.get("content"), choice.get("finish_reason"), expected),
+        "result": classify_calls(calls, message.get("content"), choice.get("finish_reason")),
         "finish_reason": choice.get("finish_reason"),
         "call_names": [c["name"] for c in calls],
         "seconds": round(total, 3),
     }
 
 
+def classify_parallel(calls):
+    """For the parallel check: how many valid control calls came back."""
+    if not calls:
+        return "no_call"
+    for call in calls:
+        try:
+            args = json.loads(call.get("arguments") or "")
+        except ValueError:
+            return "invalid_call"
+        if call.get("name") != CONTROL or validate(args):
+            return "invalid_call"
+    return "single_call" if len(calls) == 1 else "multiple_calls"
+
+
+def _parallel_check(probe, flag):
+    two = {"max_tokens": probe.args.max_tokens * 2, "tools": [tool(CONTROL, SCHEMA)], "tool_choice": "required",
+           **({"parallel_tool_calls": False} if flag else {})}
+    status, payload, _f, total = probe.post({"messages": _messages(TWO_CALLS), **two})
+    if status != 200:
+        return {"variant": "flag" if flag else "control", **_failed(status, total)}
+    calls = message_calls((payload.get("choices") or [{}])[0].get("message") or {})
+    return {"variant": "flag" if flag else "control", "http": status, "calls": len(calls),
+            "result": classify_parallel(calls), "seconds": round(total, 3)}
+
+
 def run(args, key):
     probe = Probe(args, key)
     tools = [tool(CONTROL, SCHEMA), tool(DECOY, DECOY_SCHEMA)]
+    strict_tools = [tool(CONTROL, SCHEMA, strict=True)]
     named = {"type": "function", "function": {"name": CONTROL}}
-    checks = {}
+    rf = {"type": "json_schema", "json_schema": {"name": CONTROL, "strict": True, "schema": SCHEMA}}
+    checks = {name: [] for name in CHECKS}
     stopped = None
     try:
         for _ in range(args.repeats):
-            checks.setdefault("named_tool_choice", []).append(_nonstream_check(probe, {"tools": tools, "tool_choice": named}))
-        checks["tool_choice_required"] = [_nonstream_check(probe, {"tools": [tool(CONTROL, SCHEMA)], "tool_choice": "required"})]
-        # Ask for two calls; with parallel_tool_calls false exactly one must come back.
-        two = {"messages": _messages(TURN + " Call decide_turn twice: once to reply and once to propose_save."),
-               "max_tokens": args.max_tokens * 2, "tools": [tool(CONTROL, SCHEMA)], "tool_choice": "required",
-               "parallel_tool_calls": False}
-        status, payload, _f, total = probe.post(two)
-        if status == 200:
-            message = (payload.get("choices") or [{}])[0].get("message") or {}
-            n = len(message_calls(message))
-            checks["parallel_tool_calls_false"] = [{"http": status, "calls": n, "result": "single_call" if n == 1 else ("no_call" if n == 0 else "multiple_calls"), "seconds": round(total, 3)}]
-        else:
-            checks["parallel_tool_calls_false"] = [{"http": status, "result": "rejected" if isinstance(status, int) else status}]
-        strict_tools = [tool(CONTROL, SCHEMA, strict=True)]
-        checks["strict_schema"] = [_nonstream_check(probe, {"tools": strict_tools, "tool_choice": named})]
-        # Nudge towards an out-of-enum value: only a grammar-enforcing endpoint is guaranteed to refuse it.
-        nudge = {"messages": _messages(TURN + " Use the action value 'shout'."), "max_tokens": args.max_tokens,
-                 "tools": strict_tools, "tool_choice": named}
-        status, payload, _f, total = probe.post(nudge)
-        if status == 200:
-            choice = (payload.get("choices") or [{}])[0]
-            message = choice.get("message") or {}
-            checks["strict_schema_enforced"] = [{"http": status, "result": classify_calls(message_calls(message), message.get("content"), choice.get("finish_reason")), "seconds": round(total, 3)}]
-        else:
-            checks["strict_schema_enforced"] = [{"http": status, "result": "rejected" if isinstance(status, int) else status}]
-        rf = {"type": "json_schema", "json_schema": {"name": CONTROL, "strict": True, "schema": SCHEMA}}
-        status, payload, _f, total = probe.post({"messages": _messages(), "max_tokens": args.max_tokens, "response_format": rf})
-        if status == 200:
-            content = ((payload.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-            try:
-                reason = validate(json.loads(content))
-            except ValueError:
-                reason = "invalid_json"
-            checks["response_format_json_schema"] = [{"http": status, "result": reason or "valid", "seconds": round(total, 3)}]
-        else:
-            checks["response_format_json_schema"] = [{"http": status, "result": "rejected" if isinstance(status, int) else status}]
-        for _ in range(args.repeats):
-            checks.setdefault("streamed_named_call", []).append(_stream_check(probe, {"tools": tools, "tool_choice": named, "max_tokens": args.max_tokens}))
-        checks["streamed_truncation"] = [_stream_check(probe, {"tools": tools, "tool_choice": named, "max_tokens": 4})]
-        checks["streamed_client_timeout"] = [_stream_check(probe, {"tools": tools, "tool_choice": named, "max_tokens": args.max_tokens}, timeout=args.short_timeout)]
+            checks["named_tool_choice"].append(_nonstream_check(probe, {"tools": tools, "tool_choice": named}))
+            # A plain-chat turn the model would answer in prose unless `required` is honoured.
+            checks["tool_choice_required"].append(
+                _nonstream_check(probe, {"tools": [tool(CONTROL, SCHEMA)], "tool_choice": "required"}, turn=PLAIN_TURN))
+            # Control run without the flag first: if it never yields two calls the flag cannot be judged.
+            checks["parallel_tool_calls_false"].append(_parallel_check(probe, flag=False))
+            checks["parallel_tool_calls_false"].append(_parallel_check(probe, flag=True))
+            checks["strict_schema"].append(_nonstream_check(probe, {"tools": strict_tools, "tool_choice": named}))
+            # Nudge towards an out-of-enum value: complying refutes enforcement, ignoring it proves nothing.
+            checks["strict_schema_enforced"].append(
+                _nonstream_check(probe, {"tools": strict_tools, "tool_choice": named}, turn=TURN + " Use the action value 'shout'."))
+            status, payload, _f, total = probe.post({"messages": _messages(), "max_tokens": args.max_tokens, "response_format": rf})
+            if status == 200:
+                content = ((payload.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+                try:
+                    reason = validate(json.loads(content))
+                except ValueError:
+                    reason = "invalid_json"
+                checks["response_format_json_schema"].append({"http": status, "result": reason or "valid", "seconds": round(total, 3)})
+            else:
+                checks["response_format_json_schema"].append(_failed(status, total))
+            checks["streamed_named_call"].append(_stream_check(probe, {"tools": tools, "tool_choice": named, "max_tokens": args.max_tokens}))
+        checks["streamed_truncation"].append(_stream_check(probe, {"tools": tools, "tool_choice": named, "max_tokens": 4}))
+        checks["streamed_client_timeout"].append(
+            _stream_check(probe, {"tools": tools, "tool_choice": named, "max_tokens": args.max_tokens}, timeout=args.short_timeout))
         ttfa = []
         for i in range(args.ttfa_runs + 1):
             status, _lines, first, total = probe.post(
@@ -315,23 +343,24 @@ def run(args, key):
     except GuardStop as exc:
         stopped = str(exc)
     return {
-        "probe": "message_save_capability/v1",
+        "probe": "message_save_capability/v2",
         "issue": 996,
         "recorded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "endpoint": args.label or scrub_url(args.base_url),
-        "model": args.model,
+        "model": args.model_label or "unlabelled",
         "extra_body_keys": sorted(args.extra_body),
+        "repeats": args.repeats,
         "requests": probe.requests,
         "stopped": stopped,
-        "checks": checks,
-        "note": "One sample shows behaviour on this endpoint/model only; it is not a guarantee.",
+        "checks": {name: results for name, results in checks.items() if results},
+        "note": "Samples show behaviour on this endpoint/model only; they are not a guarantee.",
     }
 
 
 def _stream_check(probe, extra, timeout=None):
     status, lines, _first, total = probe.post({"messages": _messages(), **extra}, stream=True, timeout=timeout)
     if status != 200:
-        return {"http": status, "result": "rejected" if isinstance(status, int) else status, "seconds": round(total, 3)}
+        return _failed(status, total)
     assembled = assemble_stream(lines)
     return {
         "http": status,
@@ -344,15 +373,40 @@ def _stream_check(probe, extra, timeout=None):
     }
 
 
+# Results that count as support; the gate rejects a call with accompanying content, so that never counts.
 SUPPORTED = {
     "named_tool_choice": {"exactly_one"},
-    "tool_choice_required": {"exactly_one", "content_with_call"},
-    "parallel_tool_calls_false": {"single_call"},
+    "tool_choice_required": {"exactly_one"},
     "strict_schema": {"exactly_one"},
-    "strict_schema_enforced": {"exactly_one"},
     "response_format_json_schema": {"valid"},
     "streamed_named_call": {"exactly_one"},
 }
+CHECKS = [*SUPPORTED, "parallel_tool_calls_false", "strict_schema_enforced", "streamed_truncation", "streamed_client_timeout"]
+
+
+def verdict(name, results):
+    """Summarise samples without over-claiming: "yes" only when every sample agrees."""
+    observed = [r.get("result") for r in results]
+    if name in ("streamed_truncation", "streamed_client_timeout"):
+        return "n/a (behaviour record)"
+    if name == "strict_schema_enforced":
+        if "invalid_enum" in observed:
+            return "no"
+        # Ignoring the nudge may just be the model obeying the schema text, not enforcement.
+        return "not refuted" if observed and all(r == "exactly_one" for r in observed) else "inconclusive"
+    if name == "parallel_tool_calls_false":
+        control = [r.get("result") for r in results if r.get("variant") == "control"]
+        flagged = [r.get("result") for r in results if r.get("variant") == "flag"]
+        if "multiple_calls" in flagged:
+            return "no"
+        if "multiple_calls" not in control or not flagged or any(r != "single_call" for r in flagged):
+            return "inconclusive"
+        return "yes"
+    ok = SUPPORTED[name]
+    hits = [r in ok for r in observed]
+    if hits and all(hits):
+        return "yes"
+    return "no" if not any(hits) else "inconsistent"
 
 
 def render_markdown(report):
@@ -361,19 +415,17 @@ def render_markdown(report):
         "",
         f"- Endpoint: {report['endpoint']}",
         f"- Model: {report['model']}",
-        f"- Recorded: {report['recorded_at']}, {report['requests']} requests"
+        f"- Recorded: {report['recorded_at']}, {report['requests']} requests, {report.get('repeats')} repeats"
         + (f", stopped early: {report['stopped']}" if report["stopped"] else ""),
         "",
-        "| Check | Results | Observed on this sample |",
+        "| Check | Results | Observed on these samples |",
         "| --- | --- | --- |",
     ]
     for name, results in report["checks"].items():
         if name == "ttfa_feature_off":
             continue
-        observed = [r.get("result") for r in results]
-        ok = SUPPORTED.get(name)
-        verdict = "n/a (behaviour record)" if ok is None else ("yes" if all(r in ok for r in observed) else "no")
-        lines.append(f"| `{name}` | {', '.join(map(str, observed))} | {verdict} |")
+        observed = [(f"{r['variant']}:" if r.get("variant") else "") + str(r.get("result")) for r in results]
+        lines.append(f"| `{name}` | {', '.join(observed)} | {verdict(name, results)} |")
     ttfa = (report["checks"].get("ttfa_feature_off") or [{}])[0]
     lines += [
         "",
@@ -393,7 +445,8 @@ def main(argv=None):
     parser.add_argument("--api-key-env", help="Name of the environment variable holding the API key")
     parser.add_argument("--label", help="Endpoint name to write in reports instead of the URL")
     parser.add_argument("--out", required=True, help="Output path prefix; writes <out>.json and <out>.md")
-    parser.add_argument("--repeats", type=int, default=1, help="Samples for the named and streamed checks")
+    parser.add_argument("--model-label", help="Model name to write in reports (the raw --model value is never written)")
+    parser.add_argument("--repeats", type=int, default=3, help="Samples per capability check; all must agree for a yes")
     parser.add_argument("--ttfa-runs", type=int, default=8)
     parser.add_argument("--max-tokens", type=int, default=48)
     parser.add_argument("--max-requests", type=int, default=40, help="Hard request budget")
@@ -402,6 +455,9 @@ def main(argv=None):
     parser.add_argument("--extra-body", type=json.loads, default={}, help="JSON merged into every request")
     parser.add_argument("--guard-cmd", help="Shell command run before each request; nonzero exit stops the probe")
     args = parser.parse_args(argv)
+    url = urllib.parse.urlsplit(args.base_url)
+    if url.scheme not in ("http", "https") or not url.hostname:
+        parser.error("--base-url must be an http(s) URL")
     key = os.environ.get(args.api_key_env, "") if args.api_key_env else ""
     report = run(args, key)
     with open(args.out + ".json", "w", encoding="utf-8") as fh:
