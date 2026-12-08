@@ -121,8 +121,42 @@ def classify_calls(calls, content, finish_reason, expected=CONTROL):
     return "exactly_one"
 
 
+_STR = (str, type(None))
+
+
+def fields_ok(message):
+    """True when a message or delta has the container and field types the parser relies on."""
+    if not isinstance(message, dict):
+        return False
+    if not isinstance(message.get("content"), _STR) or not isinstance(message.get("reasoning_content"), _STR):
+        return False
+    calls = message.get("tool_calls")
+    if calls is None:
+        return True
+    if not isinstance(calls, list):
+        return False
+    for call in calls:
+        if not isinstance(call, dict) or not isinstance(call.get("index", 0), int):
+            return False
+        fn = call.get("function", {})
+        if not isinstance(fn, dict) or not isinstance(fn.get("name"), _STR) or not isinstance(fn.get("arguments"), _STR):
+            return False
+    return True
+
+
+def first_choice(payload):
+    """(message, finish_reason) of a non-streamed reply, or None when its shape is malformed."""
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return None
+    message, finish = choices[0].get("message"), choices[0].get("finish_reason")
+    if not fields_ok(message) or not isinstance(finish, _STR):
+        return None
+    return message, finish
+
+
 def message_calls(message):
-    """Tool calls from a non-streamed chat completion message."""
+    """Tool calls from a non-streamed chat completion message (shape checked by fields_ok)."""
     calls = []
     for item in (message or {}).get("tool_calls") or []:
         fn = item.get("function") or {}
@@ -151,7 +185,13 @@ def assemble_stream(lines):
             continue
         if chunk.get("error"):
             out["error"] = "stream_error"
-        for choice in chunk.get("choices") or []:
+        choices = chunk.get("choices") or []
+        if not isinstance(choices, list) or not all(
+            isinstance(c, dict) and fields_ok(c.get("delta") or {}) and isinstance(c.get("finish_reason"), _STR) for c in choices
+        ):
+            out["error"] = "bad_chunk"
+            continue
+        for choice in choices:
             delta = choice.get("delta") or {}
             out["content"] += delta.get("content") or ""
             out["reasoning"] += delta.get("reasoning_content") or ""
@@ -225,24 +265,33 @@ class Probe:
         start = time.monotonic()
         first = None
         try:
+            # shortcut: header acquisition is bounded only by the per-read socket timeout (= deadline);
+            # body reads below are bounded by the absolute deadline. Use a watchdog thread if headers can trickle.
             with urllib.request.urlopen(req, timeout=deadline) as resp:
-                if not stream:
-                    payload = json.loads(resp.read())
-                    if not isinstance(payload, dict):
-                        return "invalid_response", None, None, time.monotonic() - start
-                    return resp.status, payload, None, time.monotonic() - start
-                lines = []
-                for line in resp:
-                    lines.append(line)
-                    if first is None and assemble_stream([line])["content"]:
-                        first = time.monotonic() - start
+                body, lines = b"", []
+                while True:
                     if time.monotonic() - start > deadline:
+                        resp.close()
                         return "timeout", None, None, time.monotonic() - start
-                return resp.status, lines, first, time.monotonic() - start
+                    chunk = resp.read1(4096)
+                    if not chunk:
+                        break
+                    body += chunk
+                    while stream and b"\n" in body:
+                        line, body = body.split(b"\n", 1)
+                        lines.append(line + b"\n")
+                        if first is None and assemble_stream([line])["content"]:
+                            first = time.monotonic() - start
+                if stream:
+                    return resp.status, lines + ([body] if body else []), first, time.monotonic() - start
+                payload = json.loads(body.decode("utf-8"))
+                if not isinstance(payload, dict):
+                    return "invalid_response", None, None, time.monotonic() - start
+                return resp.status, payload, None, time.monotonic() - start
         except urllib.error.HTTPError as exc:
-            exc.read()  # never echo provider error bodies: they can quote the request
+            exc.close()  # never read or echo provider error bodies: they can quote the request
             return exc.code, None, None, time.monotonic() - start
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, UnicodeDecodeError):
             return "invalid_response", None, None, time.monotonic() - start
         except (socket.timeout, TimeoutError):
             return "timeout", None, None, time.monotonic() - start
@@ -265,13 +314,15 @@ def _nonstream_check(probe, extra, turn=TURN):
     status, payload, _first, total = probe.post({"messages": _messages(turn), "max_tokens": probe.args.max_tokens, **extra})
     if status != 200:
         return _failed(status, total)
-    choice = (payload.get("choices") or [{}])[0]
-    message = choice.get("message") or {}
+    shaped = first_choice(payload)
+    if shaped is None:
+        return {"http": status, "result": "invalid_response", "seconds": round(total, 3)}
+    message, finish = shaped
     calls = message_calls(message)
     return {
         "http": status,
-        "result": classify_calls(calls, message.get("content"), choice.get("finish_reason")),
-        "finish_reason": choice.get("finish_reason"),
+        "result": classify_calls(calls, message.get("content"), finish),
+        "finish_reason": finish,
         "call_names": [c["name"] for c in calls],
         "seconds": round(total, 3),
     }
@@ -297,14 +348,33 @@ def _parallel_check(probe, flag):
     status, payload, _f, total = probe.post({"messages": _messages(TWO_CALLS), **two})
     if status != 200:
         return {"variant": "flag" if flag else "control", **_failed(status, total)}
-    calls = message_calls((payload.get("choices") or [{}])[0].get("message") or {})
-    return {"variant": "flag" if flag else "control", "http": status, "calls": len(calls),
-            "result": classify_parallel(calls), "seconds": round(total, 3)}
+    variant = "flag" if flag else "control"
+    shaped = first_choice(payload)
+    if shaped is None:
+        return {"variant": variant, "http": status, "result": "invalid_response", "seconds": round(total, 3)}
+    message, finish = shaped
+    calls = message_calls(message)
+    # A truncated sample never counts as a single (or multiple) complete call.
+    result = "truncated" if finish == "length" else classify_parallel(calls)
+    return {"variant": variant, "http": status, "calls": len(calls), "result": result, "seconds": round(total, 3)}
 
 
 def planned_requests(args):
     """Requests a full run sends: 8 per repeat, truncation, timeout, TTFA warm-up and samples."""
     return 8 * args.repeats + 2 + args.ttfa_runs + 1
+
+
+def _response_format_result(payload):
+    shaped = first_choice(payload)
+    if shaped is None:
+        return "invalid_response"
+    message, finish = shaped
+    if finish == "length":
+        return "truncated"  # valid-looking JSON cut by max_tokens is not support
+    try:
+        return validate(json.loads(message.get("content") or "")) or "valid"
+    except ValueError:
+        return "invalid_json"
 
 
 def run(args, key):
@@ -331,12 +401,7 @@ def run(args, key):
                 _nonstream_check(probe, {"tools": strict_tools, "tool_choice": named}, turn=TURN + " Use the action value 'shout'."))
             status, payload, _f, total = probe.post({"messages": _messages(), "max_tokens": args.max_tokens, "response_format": rf})
             if status == 200:
-                content = ((payload.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-                try:
-                    reason = validate(json.loads(content))
-                except ValueError:
-                    reason = "invalid_json"
-                checks["response_format_json_schema"].append({"http": status, "result": reason or "valid", "seconds": round(total, 3)})
+                checks["response_format_json_schema"].append({"http": status, "result": _response_format_result(payload), "seconds": round(total, 3)})
             else:
                 checks["response_format_json_schema"].append(_failed(status, total))
             checks["streamed_named_call"].append(_stream_check(probe, {"tools": tools, "tool_choice": named, "max_tokens": args.max_tokens}))

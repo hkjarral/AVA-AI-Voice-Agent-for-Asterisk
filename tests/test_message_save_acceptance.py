@@ -88,7 +88,7 @@ MATRIX = [
     # Section 8: exit requirements.
     ("X-01", COVERED, "tests/test_pipeline_message_recovery.py"),
     ("X-02", COVERED, "tests/test_pipeline_transfer_recovery.py"),
-    ("X-03", COVERED, "tests/test_conversation_completion.py"),
+    ("X-03", COVERED, "tests/test_conversation_completion.py, tests/test_vicidial_integration.py"),
     ("X-04", COVERED, "tests/test_record_callback_request.py"),
     ("X-05", COVERED, "tests/test_runtime_state_cleanup.py"),
     ("X-06", PENDING, "tools.message_recovery.mode"),
@@ -132,9 +132,10 @@ def _case(row_id, status, ref):
 
 @pytest.mark.parametrize("status, ref", [_case(*row) for row in MATRIX])
 def test_matrix_row(status, ref):
-    # Covered rows: the evidence file must exist. Pending/live rows never reach here (skipped).
+    # Covered rows: every evidence file must exist. Pending/live rows never reach here (skipped).
     assert status == COVERED
-    assert (ROOT / ref).is_file(), ref
+    for path in ref.split(", "):
+        assert (ROOT / path).is_file(), path
 
 
 def caller_request_cases():

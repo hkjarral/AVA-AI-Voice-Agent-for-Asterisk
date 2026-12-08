@@ -8,7 +8,7 @@ Statuses:
 
 - `pending`: needs an interface that does not exist yet; the case is skipped with
   `#996 pending: <interface>`.
-- `covered`: a named test file holds the evidence (an existing suite, or tests added with this
+- `covered`: named test files hold the evidence (an existing suite, or tests added with this
   matrix); the case checks it is present.
 - `live-only`: qualified on a real endpoint, receiver or PBX call, never by synthetic receipts.
 
@@ -103,7 +103,7 @@ injection required by section 8 (`X-11`).
 | --- | --- | --- | --- |
 | `X-01` | Every #976 case passes. See the dependency note below. | tests/test_pipeline_message_recovery.py | covered |
 | `X-02` | Transfer regressions. | tests/test_pipeline_transfer_recovery.py | covered |
-| `X-03` | Completion and DNC regressions. | tests/test_conversation_completion.py | covered |
+| `X-03` | Completion and DNC regressions: completion in the first file; DNC writes, idempotent retries, durable queueing and callback/DNC precedence in the second. | tests/test_conversation_completion.py, tests/test_vicidial_integration.py | covered |
 | `X-04` | Callback regressions. | tests/test_record_callback_request.py | covered |
 | `X-05` | Cleanup regressions. | tests/test_runtime_state_cleanup.py | covered |
 | `X-06` | Feature-off provider regressions under the new mode setting. | tools.message_recovery.mode | pending |

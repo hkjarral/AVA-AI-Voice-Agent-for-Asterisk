@@ -2,6 +2,7 @@
 
 import http.client
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -185,10 +186,13 @@ def test_a_bad_base_url_is_a_usage_error_not_a_probe_result(tmp_path):
 
 
 class _Resp:
-    """Recorded reply standing in for urlopen: JSON body, or SSE lines when the request streamed."""
+    """Recorded reply standing in for urlopen: a JSON body, SSE lines, or raw bytes, served in small pieces."""
 
-    def __init__(self, body):
-        self.status, self._body = 200, body
+    def __init__(self, body=None, raw=None):
+        if raw is None:
+            raw = b"".join(body) if isinstance(body, list) else json.dumps(body).encode()
+        self.status, self.closed = 200, False
+        self._pieces = [raw[i:i + 7] for i in range(0, len(raw), 7)]  # splits lines across reads
 
     def __enter__(self):
         return self
@@ -196,11 +200,19 @@ class _Resp:
     def __exit__(self, *exc):
         return False
 
-    def read(self):
-        return json.dumps(self._body).encode()
+    def read1(self, n):
+        return self._pieces.pop(0) if self._pieces else b""
 
-    def __iter__(self):
-        return iter(self._body)
+    def close(self):
+        self.closed = True
+
+
+class _Trickle(_Resp):
+    """Sends a byte every few milliseconds and never finishes, so no socket timeout ever fires."""
+
+    def read1(self, n):
+        time.sleep(0.005)
+        return b"x"
 
 
 def _two_calls_unless_flagged(body):
@@ -251,11 +263,12 @@ def _run_one(tmp_path, monkeypatch, urlopen, *extra):
 
 
 def test_a_non_json_reply_is_recorded_not_raised(tmp_path, monkeypatch):
-    class _Html(_Resp):
-        def read(self):
-            return b"<html>proxy error</html>"
+    checks = _run_one(tmp_path, monkeypatch, lambda req, timeout: _Resp(raw=b"<html>proxy error</html>"))
+    assert checks["named_tool_choice"][0]["result"] == "invalid_response"
 
-    checks = _run_one(tmp_path, monkeypatch, lambda req, timeout: _Html(None))
+
+def test_invalid_utf8_is_recorded_and_the_report_is_written(tmp_path, monkeypatch):
+    checks = _run_one(tmp_path, monkeypatch, lambda req, timeout: _Resp(raw=b"\xff"))
     assert checks["named_tool_choice"][0]["result"] == "invalid_response"
 
 
@@ -265,7 +278,7 @@ def test_a_non_json_reply_is_recorded_not_raised(tmp_path, monkeypatch):
 )
 def test_mid_stream_errors_are_recorded_and_the_report_is_written(tmp_path, monkeypatch, error):
     class _Breaks(_Resp):
-        def read(self):
+        def read1(self, n):
             raise error
 
     checks = _run_one(tmp_path, monkeypatch, lambda req, timeout: _Breaks(None))
@@ -285,11 +298,7 @@ def test_streaming_has_a_total_deadline_not_just_a_per_read_timeout(monkeypatch)
 
 
 def test_a_non_object_json_reply_is_invalid_response(tmp_path, monkeypatch):
-    class _List(_Resp):
-        def read(self):
-            return b"[1, 2]"
-
-    checks = _run_one(tmp_path, monkeypatch, lambda req, timeout: _List(None))
+    checks = _run_one(tmp_path, monkeypatch, lambda req, timeout: _Resp(raw=b"[1, 2]"))
     assert checks["named_tool_choice"][0]["result"] == "invalid_response"
     assert assemble_stream([b"data: [1, 2]\n"])["error"] == "bad_chunk"
 
@@ -302,3 +311,76 @@ def test_a_budget_too_small_for_the_repeats_is_reported_and_fails(tmp_path, monk
     assert report["planned_requests"] == 8 * 5 + 2 + 8 + 1 and report["requests"] == 40
     assert "ttfa_feature_off" not in report["checks"]
     assert "Incomplete: planned 51 requests" in (tmp_path / "r.md").read_text()
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_a_trickling_reply_hits_the_absolute_deadline(stream, monkeypatch):
+    from scripts import probe_message_save_capability as probe_mod
+
+    resp = _Trickle(raw=b"")
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout: resp)
+    args = SimpleNamespace(model="m", extra_body={}, base_url="http://192.0.2.1/v1", timeout=0.2, max_requests=1, guard_cmd=None)
+    started = time.monotonic()
+    status, payload, _first, _total = probe_mod.Probe(args, "").post({"messages": []}, stream=stream)
+    assert status == "timeout" and payload is None and resp.closed
+    assert time.monotonic() - started < 2
+
+
+def _reply(message, finish="stop"):
+    return {"choices": [{"message": message, "finish_reason": finish}]}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"choices": [None]},
+        {"choices": "x"},
+        {"choices": []},
+        _reply(None),
+        _reply({"content": 3}),
+        _reply({"content": None, "tool_calls": {"function": {}}}),
+        _reply({"content": None, "tool_calls": [None]}),
+        _reply({"content": None, "tool_calls": [{"function": "decide_turn"}]}),
+        _reply({"content": None, "tool_calls": [{"function": {"name": "decide_turn", "arguments": {"action": "reply"}}}]}),
+        _reply({"content": None}, finish=7),
+    ],
+)
+def test_malformed_nested_replies_are_invalid_response(tmp_path, monkeypatch, payload):
+    checks = _run_one(tmp_path, monkeypatch, lambda req, timeout: _Resp(payload))
+    assert checks["named_tool_choice"][0]["result"] == "invalid_response"
+
+
+@pytest.mark.parametrize(
+    "chunk",
+    [
+        {"choices": [None]},
+        {"choices": [{"delta": "x"}]},
+        {"choices": [{"delta": {"tool_calls": [None]}}]},
+        {"choices": [{"delta": {"tool_calls": [{"index": "0", "function": {}}]}}]},
+        {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": {"action": "reply"}}}]}}]},
+    ],
+)
+def test_malformed_stream_chunks_are_bad_chunk(chunk):
+    assert classify_stream(assemble_stream(_sse(chunk, _finish("tool_calls")))) == "bad_chunk"
+
+
+def test_truncated_samples_never_count_as_support(tmp_path, monkeypatch):
+    def fake_urlopen(req, timeout):
+        body = json.loads(req.data)
+        if "response_format" in body:
+            return _Resp(_reply({"content": GOOD}, finish="length"))
+        if "twice" in body["messages"][-1]["content"]:
+            reply = _two_calls_unless_flagged(body)
+            if body.get("parallel_tool_calls") is False:
+                reply["choices"][0]["finish_reason"] = "length"
+            return _Resp(reply)
+        return _Resp(_reply({"content": "Hi"}))
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    main(["--base-url", "http://192.0.2.1/v1", "--model", "m", "--out", str(tmp_path / "r"), "--repeats", "1", "--max-requests", "8"])
+    checks = json.loads((tmp_path / "r.json").read_text())["checks"]
+    assert checks["response_format_json_schema"][0]["result"] == "truncated"
+    assert verdict("response_format_json_schema", checks["response_format_json_schema"]) == "no"
+    flagged = [r for r in checks["parallel_tool_calls_false"] if r["variant"] == "flag"]
+    assert flagged[0]["result"] == "truncated"
+    assert verdict("parallel_tool_calls_false", checks["parallel_tool_calls_false"]) == "inconclusive"
