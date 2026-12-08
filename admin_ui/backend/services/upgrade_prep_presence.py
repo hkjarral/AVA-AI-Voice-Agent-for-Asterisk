@@ -11,6 +11,90 @@ MAX_ENV_NAMES = 256
 _NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,127}\Z')
 _PROFILE = 'python_dotenv_last_binding'
 
+_DECIMAL = re.compile(r'[+-]?(?:0|[1-9][0-9]*)\Z')
+_NUMBER = re.compile(r'[+-]?(?:[0-9][0-9_]*(?:\.[0-9_]*)?(?:e[+-]?[0-9]+)?|\.[0-9_]+(?:e[+-]?[0-9]+)?|0[xob][0-9a-f_]+|\.(?:inf|nan))\Z', re.I | re.ASCII)
+_SEXAGESIMAL = re.compile(r'[+-]?[0-9][0-9_]*(?::[0-9][0-9_]*)+(?:\.[0-9_]*)?\Z')
+_TIMESTAMP = re.compile(r'[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}(?:[Tt ].*)?\Z')
+_YAML_VALUES = {'null', 'falsy', 'blank', 'truthy', 'unknown'}
+
+
+def yaml_value_class(raw):
+    """Bounded common YAML proof, with no values or diagnostics in output.
+
+    Native parsers establish value boundaries. Noncanonical scalars and
+    nonempty collections stay unknown rather than inventing a YAML resolver.
+    PyYAML is optional for native-host facts; its absence leaves unknown.
+    """
+    try:
+        if len(raw.encode('utf-8')) > 4096 or any(c in raw for c in '$\r\n\t\x00'):
+            return 'unknown'
+        import yaml
+        from yaml.tokens import TagToken, AnchorToken, AliasToken
+        source = 'v: ' + raw + '\n'
+        if any(isinstance(t, (TagToken, AnchorToken, AliasToken)) for t in yaml.scan(source)):
+            return 'unknown'
+        root = yaml.compose(source, Loader=yaml.SafeLoader)
+        if (not isinstance(root, yaml.MappingNode) or len(root.value) != 1
+                or root.value[0][0].value != 'v'):
+            return 'unknown'
+        count = 0
+        def safe(node, depth=0):
+            nonlocal count
+            count += 1
+            if count > 64 or depth > 8:
+                return False
+            children = ([child for pair in node.value for child in pair]
+                        if isinstance(node, yaml.MappingNode) else
+                        node.value if isinstance(node, yaml.SequenceNode) else [])
+            return all(safe(child, depth + 1) for child in children)
+        if not safe(root):
+            return 'unknown'
+        node = root.value[0][1]
+        if isinstance(node, (yaml.SequenceNode, yaml.MappingNode)):
+            return 'falsy' if not node.value else 'unknown'
+        if not isinstance(node, yaml.ScalarNode):
+            return 'unknown'
+        value = node.value
+        if node.style is None:
+            if (value.lower() in ('yes', 'no', 'on', 'off', 'y', 'n')
+                    or _TIMESTAMP.fullmatch(value) or _SEXAGESIMAL.fullmatch(value)
+                    or _NUMBER.fullmatch(value) and not _DECIMAL.fullmatch(value)):
+                return 'unknown'
+        tag = node.tag.removeprefix('tag:yaml.org,2002:')
+        if tag == 'null':
+            return 'null'
+        if tag == 'bool':
+            return {'true': 'truthy', 'false': 'falsy'}.get(value, 'unknown')
+        if tag == 'int':
+            if not _DECIMAL.fullmatch(value):
+                return 'unknown'
+            return 'falsy' if not value.lstrip('+-0') else 'truthy'
+        if tag == 'str':
+            return 'falsy' if not value else 'blank' if not value.strip() else 'truthy'
+        return 'unknown'
+    except (ImportError, UnicodeError, ValueError, RecursionError):
+        return 'unknown'
+    except yaml.YAMLError:
+        return 'unknown'
+
+
+def yaml_quoted_safe(raw):
+    """Prove exact raw literals in both quote styles, without expansion."""
+    try:
+        if len(raw.encode('utf-8')) > 4096:
+            return False
+    except UnicodeError:
+        return False
+    for char in raw:
+        code = ord(char)
+        if char in "$'\"\\" or code in (0x2028, 0x2029):
+            return False
+        if not (code == 0x09 or 0x20 <= code <= 0x7e
+                or 0xa0 <= code <= 0xd7ff or 0xe000 <= code <= 0xfffd
+                or 0x10000 <= code <= 0x10ffff):
+            return False
+    return True
+
 
 def binding_fact(value, *, defined):
     """Keep Python truthiness-before-strip distinct from stripped presence."""
@@ -22,7 +106,12 @@ def binding_fact(value, *, defined):
         return {'state': 'unavailable'}
     if value == '':
         return {'state': 'empty'}
-    return {'state': 'nonempty', 'nonblank': bool(value.strip())}
+    fact = {'state': 'nonempty', 'nonblank': bool(value.strip())}
+    fact['yaml_value'] = yaml_value_class(value)
+    fact['yaml_quoted_safe'] = yaml_quoted_safe(value)
+    if fact['yaml_value'] == 'null':
+        fact['yaml_null'] = True
+    return fact
 
 
 def valid_fact(fact):
@@ -31,8 +120,13 @@ def valid_fact(fact):
     if fact.get('state') in ('unset', 'empty', 'unavailable'):
         return set(fact) == {'state'}
     return (fact.get('state') == 'nonempty'
-            and set(fact) == {'state', 'nonblank'}
-            and type(fact['nonblank']) is bool)
+            and {'state', 'nonblank'} <= set(fact)
+            and set(fact) <= {'state', 'nonblank', 'yaml_null', 'yaml_value', 'yaml_quoted_safe'}
+            and type(fact['nonblank']) is bool
+            and ('yaml_null' not in fact or type(fact['yaml_null']) is bool)
+            and ('yaml_quoted_safe' not in fact or type(fact['yaml_quoted_safe']) is bool)
+            and ('yaml_value' not in fact or isinstance(fact['yaml_value'], str)
+                 and fact['yaml_value'] in _YAML_VALUES))
 
 
 def parse_env_presence_metadata(text, names):

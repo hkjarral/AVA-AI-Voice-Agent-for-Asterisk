@@ -81,10 +81,10 @@ def test_signed_operator_request_routes_only_core_preview_then_native_approval(o
     {"name": "proposal.apply", "inputs": {"id": "a"*32, "force": True}},
     {"name": "proposal.apply", "inputs": {"id": "a"*32}, "confirm": True},
 ])
-def test_model_cannot_request_unknown_action_or_add_inputs(draft, signed, monkeypatch, bad):
+def test_model_cannot_request_unknown_action_or_add_inputs(ordinary_proposal_draft, signed, monkeypatch, bad):
     from assistant import proposals
 
-    _, person, proof = draft
+    _, person, proof = ordinary_proposal_draft
     if "id" in bad["inputs"]:
         bad = {**bad, "inputs": {**bad["inputs"], "id": proof["id"]}}
     wires = model(monkeypatch, bad)

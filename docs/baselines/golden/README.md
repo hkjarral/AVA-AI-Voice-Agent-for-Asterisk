@@ -11,6 +11,7 @@ This directory provides **quick reference links** for golden baselines, used in 
 - **v7.0.1 Validation Matrix**: see `v7.0.1-validation-matrix.md` (historical baseline — 6 live provider calls, 2026-06-19)
 - **v6.1.1 Validation Matrix**: see `v6.1.1-validation-matrix.md`
 - **ElevenLabs Agent**: see [`docs/contributing/references/Provider-ElevenLabs-Implementation.md`](../../contributing/references/Provider-ElevenLabs-Implementation.md)
+- **Local Hybrid**: `config/ai-agent.golden-local-hybrid.yaml` declares its enabled OpenAI LLM adapter; root configuration tests validate routed component resolution without provider connections.
 - **Full Local GPU** (Kroko + Qwen 2.5 + Kokoro): see `local-gpu.md`
 
 ## Purpose

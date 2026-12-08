@@ -7,7 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- README and the 8.0 release notes link to the AVA 8.0 overview video.
+- CI classifies the changed paths first: docs-only changes (`docs/`, Markdown files, LICENSE) skip the test, build, CLI cross-compile and image-size jobs, and the regression-hardening workflow no longer runs for them; the release-documentation check runs in its own job on every change, and the PR gate accepts the skipped jobs only when the classification found no code change.
+
 ### Fixed
+
+- Declare and enable the OpenAI LLM adapter in the local-hybrid golden configuration so its routed pipeline resolves with `OPENAI_API_KEY`.
+- Use a deterministic proposal ID in the chat actions model test fixture.
+- Assess upgrade preparation credentials from the running engine and dotenv facts, keep unused provider ambiguity local, and resolve supported provider families and default endpoints consistently in CLI and Admin reports.
 
 - Re-pin the CI recovery-identity baseline to the published 8.0.0 commit after the squash merge and report a readable error when the baseline is not an ancestor of the target; the release-alignment test now allows `[Unreleased]` entries between releases.
 - MCP `speak_field`: a JSON text block that sits beside a plain-text block is now read on its own, and a deeply nested text block no longer makes a successful tool call raise.

@@ -34,6 +34,18 @@ func envCases(t *testing.T) []struct {
 			t.Fatal("invalid fixture case")
 		}
 	}
+	// Preserve the existing raw-presence fixture, adding explicit new facts.
+	for i := range result {
+		fact := result[i].Fact
+		if fact["state"] == "nonempty" {
+			fact["yaml_quoted_safe"] = true
+			fact["yaml_value"] = "truthy"
+			if fact["nonblank"] == false {
+				fact["yaml_value"] = "null"
+				fact["yaml_null"] = true
+			}
+		}
+	}
 	return result
 }
 
@@ -102,6 +114,18 @@ func TestEnvPresenceUnprovedBoundariesAndBounds(t *testing.T) {
 	for _, names := range [][]string{{"KEY", "KEY"}, {"bad key"}, make([]string, 257)} {
 		if ParseEnvPresenceMetadata([]byte("KEY=fixture"), names)["source_state"] != "unavailable" {
 			t.Fatal("invalid selection accepted")
+		}
+	}
+}
+
+func TestNativeYAMLNullFactIsExactAndValueFree(t *testing.T) {
+	for _, value := range []string{"null", "Null", "NULL", "~", " null ", "ordinary", "true", "0", "nUlL"} {
+		encoded, _ := json.Marshal(value)
+		observed := ParseEnvPresenceMetadata([]byte("KEY="+string(encoded)+"\n"), []string{"KEY"})
+		fact := observed["values"].(map[string]any)["KEY"].(map[string]any)
+		want := value == "null" || value == "Null" || value == "NULL" || value == "~" || value == " null "
+		if got, _ := fact["yaml_null"].(bool); got != want {
+			t.Errorf("value %q null fact mismatch", value)
 		}
 	}
 }
