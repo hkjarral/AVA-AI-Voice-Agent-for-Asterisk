@@ -185,19 +185,20 @@ def assemble_stream(lines):
             continue
         if chunk.get("error"):
             out["error"] = "stream_error"
-        choices = chunk.get("choices") or []
+        # Absent fields take defaults; a field that is present with the wrong type (even falsey) is malformed.
+        choices = chunk.get("choices", [])
         if not isinstance(choices, list) or not all(
-            isinstance(c, dict) and fields_ok(c.get("delta") or {}) and isinstance(c.get("finish_reason"), _STR) for c in choices
+            isinstance(c, dict) and fields_ok(c.get("delta", {})) and isinstance(c.get("finish_reason"), _STR) for c in choices
         ):
             out["error"] = "bad_chunk"
             continue
         for choice in choices:
-            delta = choice.get("delta") or {}
+            delta = choice.get("delta", {})
             out["content"] += delta.get("content") or ""
             out["reasoning"] += delta.get("reasoning_content") or ""
             for part in delta.get("tool_calls") or []:
                 slot = out["calls"].setdefault(part.get("index", 0), {"name": "", "arguments": ""})
-                fn = part.get("function") or {}
+                fn = part.get("function", {})
                 slot["name"] += fn.get("name") or ""
                 slot["arguments"] += fn.get("arguments") or ""
             if choice.get("finish_reason"):
@@ -275,6 +276,9 @@ class Probe:
                         return "timeout", None, None, time.monotonic() - start
                     chunk = resp.read1(4096)
                     if not chunk:
+                        # read1 can hit EOF before a declared Content-Length without raising IncompleteRead.
+                        if getattr(resp, "length", None):
+                            return "connection_error", None, None, time.monotonic() - start
                         break
                     body += chunk
                     while stream and b"\n" in body:

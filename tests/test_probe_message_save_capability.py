@@ -384,3 +384,51 @@ def test_truncated_samples_never_count_as_support(tmp_path, monkeypatch):
     flagged = [r for r in checks["parallel_tool_calls_false"] if r["variant"] == "flag"]
     assert flagged[0]["result"] == "truncated"
     assert verdict("parallel_tool_calls_false", checks["parallel_tool_calls_false"]) == "inconclusive"
+
+
+@pytest.mark.parametrize("chunk", [{"choices": {}}, {"choices": [{"delta": []}]}, {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": []}]}}]}])
+def test_falsey_wrong_types_are_bad_chunks_even_beside_a_valid_call(chunk):
+    alone = assemble_stream(_sse(chunk, _finish("tool_calls")))
+    mixed = assemble_stream(_sse(chunk, _tool_delta(name="decide_turn", args=GOOD), _finish("tool_calls")))
+    assert classify_stream(alone) == classify_stream(mixed) == "bad_chunk"
+
+
+@pytest.mark.parametrize("message", [{"content": None, "tool_calls": {}}, {"content": None, "tool_calls": [{"function": []}]}, {"content": []}])
+def test_falsey_wrong_types_are_invalid_in_nonstreamed_replies(tmp_path, monkeypatch, message):
+    checks = _run_one(tmp_path, monkeypatch, lambda req, timeout: _Resp(_reply(message, finish="tool_calls")))
+    assert checks["named_tool_choice"][0]["result"] == "invalid_response"
+
+
+@pytest.mark.parametrize("declared_extra", [0, 50])
+def test_premature_eof_before_content_length_is_a_connection_error(tmp_path, declared_extra):
+    import socket
+    import threading
+
+    body = json.dumps(_reply({"content": None, "tool_calls": [{"function": {"name": "decide_turn", "arguments": GOOD}}]}, "tool_calls")).encode()
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+
+    def serve():
+        conn, _ = listener.accept()
+        with conn:
+            data = b""
+            while b"\r\n\r\n" not in data:
+                data += conn.recv(65536)
+            head, _, rest = data.partition(b"\r\n\r\n")
+            length = int([h for h in head.split(b"\r\n") if h.lower().startswith(b"content-length")][0].split(b":")[1])
+            while len(rest) < length:
+                rest += conn.recv(65536)
+            header = f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len(body) + declared_extra}\r\n\r\n"
+            conn.sendall(header.encode() + body)  # then close, short of the declared length when extra > 0
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        port = listener.getsockname()[1]
+        main(["--base-url", f"http://127.0.0.1:{port}/v1", "--model", "m", "--out", str(tmp_path / "r"), "--max-requests", "1"])
+    finally:
+        thread.join(5)
+        listener.close()
+    result = json.loads((tmp_path / "r.json").read_text())["checks"]["named_tool_choice"][0]["result"]
+    assert result == ("connection_error" if declared_extra else "exactly_one")
