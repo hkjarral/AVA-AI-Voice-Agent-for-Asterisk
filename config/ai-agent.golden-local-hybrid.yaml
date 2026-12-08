@@ -149,6 +149,18 @@ pipelines:
 
 # Provider Configuration - Local AI Server
 providers:
+  openai_llm:
+    capabilities:
+      - llm
+    api_key: ${OPENAI_API_KEY}
+    chat_base_url: https://api.openai.com/v1
+    chat_model: gpt-6-luna
+    reasoning_effort: none
+    max_completion_tokens: 200
+    enabled: true
+    response_timeout_sec: 5
+    temperature: 0.7
+    type: openai
   local:
     chunk_ms: ${LOCAL_WS_CHUNK_MS:=320}
     connect_timeout_sec: ${LOCAL_WS_CONNECT_TIMEOUT:=2.0}

@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Declare and enable the OpenAI LLM adapter in the local-hybrid golden configuration so its routed pipeline resolves with `OPENAI_API_KEY`.
 - Use a deterministic proposal ID in the chat actions model test fixture.
 - Assess upgrade preparation credentials from the running engine and dotenv facts, keep unused provider ambiguity local, and resolve supported provider families and default endpoints consistently in CLI and Admin reports.
 
