@@ -257,6 +257,8 @@ async def test_timeout_saves_nothing_and_the_caller_is_told():
         ("Could Jordan call me back about Saturday?", REPLY),  # asks for a callback, not to leave a message
         ("No, I don't want to leave a message.", REPLY),
         ("Can you let me know when Jordan is back?", REPLY),
+        ("I wanted to leave a message and now I don't need to.", REPLY),  # a withdrawn request
+        ("I wanted to leave a message but that is not necessary now.", REPLY),
     ],
 )
 async def test_the_assistant_claim_alone_never_saves_a_message(caller, reply):
@@ -265,6 +267,24 @@ async def test_the_assistant_claim_alone_never_saves_a_message(caller, reply):
     engine = _engine(session)
     assert await _recover(engine, session, llm, caller=caller, reply=reply) is None
     assert llm.requests == [] and engine.tool.calls == [] and engine.notes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "caller",
+    [
+        "Please take a message for Sam but the office no longer needs the delivery.",
+        "Please take a message for Sam explaining I can't make it.",
+        "Please tell Sam that I never received his email.",
+    ],
+)
+async def test_a_negation_inside_the_message_still_recovers(caller):
+    session = _session()
+    llm = _Recovering([_call()])
+    engine = _engine(session)
+    result = await _recover(engine, session, llm, caller=caller)
+    assert result["status"] == "success" and engine.tool.calls == [ARGS]
+    assert llm.requests == [(caller, TOOL)] and engine.notes == []
 
 
 @pytest.mark.parametrize(
@@ -299,15 +319,18 @@ async def test_the_assistant_claim_alone_never_saves_a_message(caller, reply):
         (["No, don't take a message."], None),
         (["I don't want to leave a message."], None),
         (["Please tell Sam that I never received his email.", "No, don't take a message."], None),
-        # A negation after a contrast that directly follows the request governs the request itself.
+        # A negation governs the request when only a joining word, a pronoun and an auxiliary separate them.
         (["I wanted to leave a message but not anymore."], None),
         (["I was going to leave a message but I don't want to anymore."], None),
         (["I wanted to leave a message but that is not necessary now."], None),
         (["I wanted to leave a message for Sam but I no longer need to."], None),
+        (["I wanted to leave a message and now I don't need to."], None),
         # Without a contrast, a negation after the request is message body, however the body is introduced.
         (["Please take a message for Sam explaining I can't make it."], 0),
         (["Please take a message for Sam to say I'm not coming."], 0),
         (["Tell Sam I'll be late but don't wait for me."], 0),
+        (["Please take a message for Sam but the office no longer needs the delivery."], 0),
+        (["Please take a message for Sam that I can't make it."], 0),
         # Reported speech is not a request to this agent.
         (["Sam asked me to leave a message on his office voicemail."], None),
         (["Sam asked me to leave a message.", "Can I leave a message for Sam?"], 1),

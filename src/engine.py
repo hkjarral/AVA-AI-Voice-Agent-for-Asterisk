@@ -9855,10 +9855,15 @@ class Engine:
         re.IGNORECASE,
     )
     _CALLER_MESSAGE_REFUSAL_RE = re.compile(r"(?:n't|\b(?:no need|no longer|not|never|nevermind)\b)", re.IGNORECASE)
-    # Right after the request phrase (and at most a short "for Sam" / "about the parcel"), a contrast turns a later
-    # negation against the request itself: "I wanted to leave a message but not anymore".
-    _CALLER_MESSAGE_CONTRAST_RE = re.compile(
-        r"^(?:\s+(?:for|to|about)(?:\s+\w+){1,3}?)?[\s,]*\b(?:but|though|although|however)\b", re.IGNORECASE
+    # A negation after the request governs the request itself when only a new clause with no subject of its own
+    # separates them: a joining word, maybe "now", then at most a pronoun and an auxiliary ("... a message but not
+    # anymore", "... and now I don't need to", "... but that is not necessary"). Anything else is message body
+    # ("... for Sam explaining I can't", "... for Sam but the office no longer needs the delivery").
+    _CALLER_MESSAGE_GOVERNED_RE = re.compile(
+        r"^(?:\s+(?:for|to)\s+\w+)?[\s,]*\b(?:and|but|yet|though|although|however)\b(?:\s+(?:now|then|actually|really))?"
+        r"(?:\s+(?:i|we|that|it|this)\b(?:'m|'s|'re)?"
+        r"(?:\s+(?:am|is|are|was|were|do|does|did|ca|wo|have|has|had|could|would|should|will))?)?\s*$",
+        re.IGNORECASE,
     )
     # Reported speech ("Sam asked me to leave a message on his voicemail") is not a request to this agent.
     _CALLER_MESSAGE_REPORTED_RE = re.compile(r"\b(?:asked|told|wants|wanted|reminded) me to\b", re.IGNORECASE)
@@ -9884,9 +9889,8 @@ class Engine:
             for sentence in reversed(re.split(r"(?<=[.!?])\s+", text)):
                 # Reported speech excludes only its own clause: "Sam asked me to call, so please take a message".
                 for clause in reversed(re.split(r"[,;]\s*|\s+so\s+", sentence)):
-                    # A negation before the phrase refuses it; one after is message body ("Tell Sam I never ...",
-                    # "a message for Sam explaining I can't make it") unless a contrast directly follows the phrase
-                    # ("I wanted to leave a message but that is not necessary now").
+                    # A negation before the phrase refuses it; one after is message body ("Tell Sam I never ...")
+                    # unless it governs the request ("I wanted to leave a message and now I don't need to").
                     request = Engine._CALLER_MESSAGE_REQUEST_RE.search(clause)
                     if request and not Engine._CALLER_MESSAGE_REPORTED_RE.search(clause):
                         if Engine._CALLER_MESSAGE_REFUSAL_RE.search(clause[: request.start()]):
@@ -9894,7 +9898,7 @@ class Engine:
                         negation = Engine._CALLER_MESSAGE_REFUSAL_RE.search(clause, request.end())
                         if not negation:
                             return index
-                        if Engine._CALLER_MESSAGE_CONTRAST_RE.match(clause[request.end() : negation.start()]):
+                        if Engine._CALLER_MESSAGE_GOVERNED_RE.match(clause[request.end() : negation.start()]):
                             return body_request
                         # "Tell him I can't make it Friday": keep scanning for an earlier request it continues.
                         body_request = index
