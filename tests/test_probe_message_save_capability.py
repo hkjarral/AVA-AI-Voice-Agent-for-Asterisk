@@ -165,7 +165,7 @@ def test_budget_stops_before_any_request_and_no_key_or_model_in_output(tmp_path,
     code = main(["--base-url", "http://192.0.2.1:9/v1", "--model", "/models/raw-path.gguf", "--api-key-env", "PROBE_TEST_KEY",
                  "--out", str(out), "--max-requests", "0"])
     report = json.loads((tmp_path / "r.json").read_text())
-    assert code == 0 and report["requests"] == 0 and report["stopped"] == "request_budget_reached"
+    assert code == 3 and report["requests"] == 0 and report["stopped"] == "request_budget_reached"
     assert report["model"] == "unlabelled"
     for suffix in (".json", ".md"):
         text = (tmp_path / f"r{suffix}").read_text()
@@ -282,3 +282,23 @@ def test_streaming_has_a_total_deadline_not_just_a_per_read_timeout(monkeypatch)
     args = SimpleNamespace(model="m", extra_body={}, base_url="http://192.0.2.1/v1", timeout=5, max_requests=1, guard_cmd=None)
     status, lines, _first, _total = probe_mod.Probe(args, "").post({"messages": []}, stream=True)
     assert status == "timeout" and lines is None
+
+
+def test_a_non_object_json_reply_is_invalid_response(tmp_path, monkeypatch):
+    class _List(_Resp):
+        def read(self):
+            return b"[1, 2]"
+
+    checks = _run_one(tmp_path, monkeypatch, lambda req, timeout: _List(None))
+    assert checks["named_tool_choice"][0]["result"] == "invalid_response"
+    assert assemble_stream([b"data: [1, 2]\n"])["error"] == "bad_chunk"
+
+
+def test_a_budget_too_small_for_the_repeats_is_reported_and_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout: _Resp(_two_calls_unless_flagged({})))
+    code = main(["--base-url", "http://192.0.2.1/v1", "--model", "m", "--out", str(tmp_path / "r"), "--repeats", "5"])
+    report = json.loads((tmp_path / "r.json").read_text())
+    assert code == 3 and report["stopped"] == "request_budget_reached"
+    assert report["planned_requests"] == 8 * 5 + 2 + 8 + 1 and report["requests"] == 40
+    assert "ttfa_feature_off" not in report["checks"]
+    assert "Incomplete: planned 51 requests" in (tmp_path / "r.md").read_text()

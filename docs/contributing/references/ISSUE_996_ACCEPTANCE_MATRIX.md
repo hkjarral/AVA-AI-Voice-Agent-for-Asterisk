@@ -41,11 +41,11 @@ Synthetic receipts prove deterministic behaviour only (contract section 8).
 | `O-11` | A nonidempotent unknown send becomes `uncertain` with no automatic resend. | MessageSaveCapability retry_mode=never | pending |
 | `O-12` | A stable receiver key is used only under a qualified dedup/lookup contract, across every attempt of one operation/revision. | MessageSaveCapability retry_mode=dedup_lookup | pending |
 | `O-13` | Size, count, pending, deadline and timeout limits give an explicit safe rejection or outcome and never affect ordinary calls. | admit limits | pending |
+| `O-14` | Lease and fence: a stale worker cannot update the aggregate; its late proof is appended to its own attempt. | claim_ready lease/fence | pending |
 | `O-15` | An old or late result never overwrites cancellation, erasure or a newer decision. | record_attempt fences | pending |
 | `O-16` | Speech per outcome is exactly the permitted template: saved, accepted ("saving is not confirmed"), delivered, failed, uncertain ("I can't confirm…"), and nothing stronger. | status templates | pending |
-| `O-17` | Receiver network timeout is clamped to 30 seconds; at most three attempts, and only when retry-safe. | dispatch_detached limits | pending |
-| `O-18` | Count, size and pending limits hold under concurrent admission (transactional capacity check, no race past a limit). | admit limits | pending |
-| `O-14` | Lease and fence: a stale worker cannot update the aggregate; its late proof is appended to its own attempt. | claim_ready lease/fence | pending |
+| `O-17` | Receiver network timeout clamp (proposed 30 seconds) and attempt cap (proposed three, only when retry-safe) are enforced; both are proposed limits, to be frozen after qualification. | dispatch_detached limits | pending |
+| `O-18` | Count/size/deadline enforcement occurs before admission and under transactional capacity checks where concurrent admission can race. | admit limits | pending |
 | `RX-01` | Reference receiver, dedup mode: same key gives the same result once, lookup by key, explicit `saved` vs `accepted`, changed content on a used key refused. | tests/test_message_save_receiver.py | covered |
 | `RX-02` | Reference receiver, nonidempotent mode: reply dropped after apply (the uncertain path); a resend duplicates the side effect. | tests/test_message_save_receiver.py | covered |
 
@@ -71,9 +71,9 @@ injection required by section 8 (`X-11`).
 | `F-13` | Unverified or changed credential principal blocks unsent work with `credential_binding_unverified` / `credential_principal_changed`; no retargeting. | credential binding proof | pending |
 | `F-14` | Feature or managed-mode off stops new admission only; active calls keep their captured mode. | tools.message_recovery.mode | pending |
 | `F-15` | On restart, dispatching and expired leases are reconciled before workers resume; restore markers apply before workers start. | startup reconciliation scan | pending |
+| `F-16` | An unsupported operation schema fails readiness explicitly before workers run. | operation schema compatibility gate | pending |
 | `F-17` | Credential values and signed headers are never persisted; only credential references are stored and resolved just in time. | PreparedMessage credential references | pending |
 | `F-18` | New-call target, prompt or unrelated-tool changes neither retarget nor invalidate admitted jobs; only the actual receiver/schema/account fingerprint counts. | receiver fingerprint | pending |
-| `F-16` | An unsupported operation schema fails readiness explicitly before workers run. | operation schema compatibility gate | pending |
 
 ## Section 6: decision gate and truthful speech
 
@@ -86,8 +86,6 @@ injection required by section 8 (`X-11`).
 | `G-05` | Truncated output is rejected. | decide_turn | pending |
 | `G-06` | Timeout is rejected. | decide_turn | pending |
 | `G-07` | The probe's parsing and classification of capability replies (single named call, truncation, timeout, wrong/multiple names, accompanying content) never over-claims support. | tests/test_probe_message_save_capability.py | covered |
-| `G-16` | Endpoint capabilities (named choice, `required`, parallel suppression, strict schemas, `response_format`, streamed single-call parsing) are probed on each exact endpoint/model, never presumed. | probe run per endpoint/model | live-only |
-| `G-17` | Real-model qualification of false "saved" claims and missed message intent in natural conversation, with recorded error rates. | real-model regression qualification | live-only |
 | `G-08` | The control function is never a registered business tool. | decide_turn | pending |
 | `G-09` | Malformed, ambiguous or incomplete proposals give clarification and no write; no tool-free prose fallback. | decide_turn | pending |
 | `G-10` | Status, clarification and cancellation speech uses engine-owned templates from durable receipts; tool `speak` text or LLM prose cannot substitute. | status templates | pending |
@@ -96,6 +94,8 @@ injection required by section 8 (`X-11`).
 | `G-13` | Languages other than English need localized templates and real-model cases; no silent English fallback. | localized status templates | pending |
 | `G-14` | Feature-off and feature-on TTFA p50/p95, decision completion, receiver acknowledgment latency and cost are measured per endpoint; a baseline over the goal is recorded as such. | probe + live TTFA qualification | live-only |
 | `G-15` | Message references are server-issued and conversation-scoped; model-chosen operation IDs are invalid. | MessageDecision references | pending |
+| `G-16` | Endpoint capabilities (named choice, `required`, parallel suppression, strict schemas, `response_format`, streamed single-call parsing) are probed on each exact endpoint/model, never presumed. | probe run per endpoint/model | live-only |
+| `G-17` | Real-model qualification of false "saved" claims and missed message intent in natural conversation, with recorded error rates. | real-model regression qualification | live-only |
 
 ## Section 8: exit requirements
 

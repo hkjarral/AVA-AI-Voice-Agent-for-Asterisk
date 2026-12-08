@@ -145,6 +145,8 @@ def assemble_stream(lines):
         try:
             chunk = json.loads(data)
         except ValueError:
+            chunk = None
+        if not isinstance(chunk, dict):
             out["error"] = "bad_chunk"
             continue
         if chunk.get("error"):
@@ -225,7 +227,10 @@ class Probe:
         try:
             with urllib.request.urlopen(req, timeout=deadline) as resp:
                 if not stream:
-                    return resp.status, json.loads(resp.read()), None, time.monotonic() - start
+                    payload = json.loads(resp.read())
+                    if not isinstance(payload, dict):
+                        return "invalid_response", None, None, time.monotonic() - start
+                    return resp.status, payload, None, time.monotonic() - start
                 lines = []
                 for line in resp:
                     lines.append(line)
@@ -297,8 +302,14 @@ def _parallel_check(probe, flag):
             "result": classify_parallel(calls), "seconds": round(total, 3)}
 
 
+def planned_requests(args):
+    """Requests a full run sends: 8 per repeat, truncation, timeout, TTFA warm-up and samples."""
+    return 8 * args.repeats + 2 + args.ttfa_runs + 1
+
+
 def run(args, key):
     probe = Probe(args, key)
+    planned = planned_requests(args)
     tools = [tool(CONTROL, SCHEMA), tool(DECOY, DECOY_SCHEMA)]
     strict_tools = [tool(CONTROL, SCHEMA, strict=True)]
     named = {"type": "function", "function": {"name": CONTROL}}
@@ -350,6 +361,7 @@ def run(args, key):
         "model": args.model_label or "unlabelled",
         "extra_body_keys": sorted(args.extra_body),
         "repeats": args.repeats,
+        "planned_requests": planned,
         "requests": probe.requests,
         "stopped": stopped,
         "checks": {name: results for name, results in checks.items() if results},
@@ -417,6 +429,9 @@ def render_markdown(report):
         f"- Model: {report['model']}",
         f"- Recorded: {report['recorded_at']}, {report['requests']} requests, {report.get('repeats')} repeats"
         + (f", stopped early: {report['stopped']}" if report["stopped"] else ""),
+        *([f"- Incomplete: planned {report.get('planned_requests')} requests but the budget stopped the run;"
+           " later checks (TTFA last) are missing. Raise --max-requests or lower --repeats/--ttfa-runs."]
+          if report["stopped"] == "request_budget_reached" else []),
         "",
         "| Check | Results | Observed on these samples |",
         "| --- | --- | --- |",
@@ -465,7 +480,7 @@ def main(argv=None):
     with open(args.out + ".md", "w", encoding="utf-8") as fh:
         fh.write(render_markdown(report))
     print(render_markdown(report))
-    return 0 if not report["stopped"] or report["stopped"] == "request_budget_reached" else 3
+    return 3 if report["stopped"] else 0  # any early stop leaves the report incomplete
 
 
 if __name__ == "__main__":
