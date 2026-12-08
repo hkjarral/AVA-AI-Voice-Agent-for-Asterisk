@@ -67,6 +67,24 @@ contexts:
 
 # ─── Providers ───────────────────────────────────────────────────────────
 providers:
+  deepgram_stt:
+    type: deepgram
+    capabilities: [stt]
+    enabled: true
+    api_key: ${DEEPGRAM_API_KEY}
+    model: nova-3
+  openai_llm:
+    capabilities:
+      - llm
+    api_key: ${OPENAI_API_KEY}
+    chat_base_url: https://api.openai.com/v1
+    chat_model: gpt-6-luna
+    reasoning_effort: none
+    max_completion_tokens: 200
+    enabled: true
+    response_timeout_sec: 5
+    temperature: 0.7
+    type: openai
   cambai:
     enabled: true
     # api_key loaded from CAMB_API_KEY env var
