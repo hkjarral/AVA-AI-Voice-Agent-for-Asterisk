@@ -778,3 +778,31 @@ async def test_json_fragments_that_do_not_join_into_a_document_are_not_spoken():
     assert tool._speak_text({**mixed, "structuredContent": {"speech": "Wednesday"}}) == "Wednesday"
     prose = {"content": [{"type": "text", "text": "Done."}, {"type": "text", "text": '{"speech":"Thursday"}'}]}
     assert tool._speak_text(prose) == "Thursday"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "blocks, said",
+    [
+        (['Here: {"speech":"Monday","x":', '{"speech":"Tuesday"}', "}", "Done."], ""),  # a fragment after prose
+        (["[warning] slow", '{"speech":"Thursday"}'], ""),  # an opener that doesn't parse: as on main
+        (['  {"speech":"Friday"}'], "Friday"),
+        (['{"speech":"Friday"}', "Done."], "Friday"),
+        (["Done.", '{"speech":"Friday"}'], "Friday"),
+    ],
+)
+async def test_a_block_with_an_unparsed_json_opener_blocks_direct_speech(blocks, said):
+    from src.tools.mcp_tool import MCPTool, MCPToolBehavior
+
+    result = {"content": [{"type": "text", "text": t} for t in blocks]}
+
+    class Manager:
+        async def call_tool(self, **_):
+            return result
+
+    tool = MCPTool(
+        exposed_name="mcp_remote_x", server_id="remote", mcp_tool_name="x", description="",
+        input_schema=None, manager=Manager(), behavior=MCPToolBehavior(speak_field="speech"),
+    )
+    assert tool._speak_text(result) == said
+    assert (await tool.execute({}, SimpleNamespace(call_id="test"))).get("speak", "") == said

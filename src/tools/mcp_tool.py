@@ -210,8 +210,8 @@ class MCPTool(Tool):
             sources.append(json.loads(_content_text(result)))
         except (ValueError, RecursionError):
             # Otherwise each block is parsed on its own, so a plain-text block beside a JSON one doesn't hide it.
-            # A block that looks like JSON but doesn't parse may be a fragment of a larger document, so a field
-            # from another block could be nested data: then no block is spoken.
+            # A block with a JSON opener that doesn't parse as a document of its own may hold a fragment of a
+            # larger one, so a field from another block could be nested data: then no block is spoken.
             blocks = []
             content = result.get("content")
             for item in content if isinstance(content, list) else []:
@@ -219,7 +219,7 @@ class MCPTool(Tool):
                     try:
                         blocks.append(json.loads(item["text"]))
                     except (ValueError, RecursionError):
-                        if item["text"].lstrip()[:1] in ("{", "["):
+                        if "{" in item["text"] or "[" in item["text"]:
                             blocks = None
                             break
             sources.extend(blocks or [])
