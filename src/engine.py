@@ -9906,9 +9906,20 @@ class Engine:
     )
 
     @staticmethod
-    def _caller_message_request_index(caller_turns: List[str]) -> Optional[int]:
+    def _caller_message_request_index(
+        caller_turns: List[str], _standing: Optional[Dict[Tuple[str, ...], bool]] = None
+    ) -> Optional[int]:
         """Index of the latest caller turn that asks to leave a message, or None when there is none or a later
         sentence refuses or withdraws it."""
+        # Whether the caller's words up to a point hold a standing request, kept for this call only so each prefix
+        # is worked out once.
+        standing = {} if _standing is None else _standing
+
+        def standing_request(turns: List[str]) -> bool:
+            key = tuple(turns)
+            if key not in standing:
+                standing[key] = Engine._caller_message_request_index(turns, standing) is not None
+            return standing[key]
         # A request with a negation after it in its clause ("Tell Sam I never got his email") may be the body of an
         # earlier request: the earlier one wins, and a refusal or withdrawal before it does not cancel it.
         body_request: Optional[int] = None
@@ -9922,9 +9933,9 @@ class Engine:
                 ):
                     # Words after a content lead-in in the same sentence are the message itself ("The message is:
                     # do not leave a message on my mobile."), so a request or refusal there is content; a later
-                    # sentence is the caller again. A bare colon is a lead-in only after a request earlier in the
-                    # turn or in an earlier turn ("Take a message for Sam: ..."), not in "Quick question: can I
-                    # leave a message?".
+                    # sentence is the caller again. A bare colon is a lead-in only after a standing request
+                    # earlier in the turn or in an earlier turn ("Take a message for Sam: ..."), not in "Quick
+                    # question: can I leave a message?" or after a refused, reported or withdrawn one.
                     sentence_start = text.rfind(sentence)
                     offset = sentence.rfind(clause)
 
@@ -9932,8 +9943,7 @@ class Engine:
                         prefix = sentence[: offset + pos]
                         return any(
                             lead.group() != ":"
-                            or Engine._CALLER_MESSAGE_REQUEST_RE.search(text, 0, sentence_start + lead.start())
-                            or any(Engine._CALLER_MESSAGE_REQUEST_RE.search(str(t or "")) for t in caller_turns[:index])
+                            or standing_request([*caller_turns[:index], text[: sentence_start + lead.start()]])
                             for lead in Engine._CALLER_MESSAGE_CONTENT_LEAD_RE.finditer(prefix)
                         )
 

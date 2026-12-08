@@ -373,13 +373,6 @@ CALLER_REQUEST_CASES = [
     (["Please take a message for Sam: actually, don't leave a message."], None),
     # A colon alone is not a content lead-in: it needs a request before it or "the message is".
     (["Quick question: can I leave a message for Sam?"], 0),
-    # A lead-in makes only the rest of its own sentence dictated: a later sentence still withdraws or refuses.
-    (["Please take a message for Sam. The message is: call me back. Never mind."], None),
-    (["Please take a message for Sam: call me back. Forget the message."], None),
-    (["Please take a message for Sam: call me back. I don't want to leave a message."], None),
-    # A request in an earlier sentence or turn makes a colon a lead-in.
-    (["Can I leave a message for Sam?", "Yes: I don't want to leave a message on his mobile, call my landline."], 0),
-    (["Please take a message for Sam. Quick note: never mind."], 0),
     # Reported speech is not a request to this agent.
     (["Sam asked me to leave a message on his office voicemail."], None),
 
@@ -389,6 +382,18 @@ CALLER_REQUEST_CASES = [
     (["Sam asked me to call, so please take a message for him."], 0),
     (["Sam asked me to call so please take a message for him."], 0),
     (["Sam asked me to call, but please take a message for him."], 0),
+    # A lead-in makes only the rest of its own sentence dictated: a later sentence still withdraws or refuses.
+    (["Please take a message for Sam. The message is: call me back. Never mind."], None),
+    (["Please take a message for Sam: call me back. Forget the message."], None),
+    (["Please take a message for Sam: call me back. I don't want to leave a message."], None),
+    # A standing request in an earlier sentence or turn makes a colon a lead-in.
+    (["Can I leave a message for Sam?", "Yes: I don't want to leave a message on his mobile, call my landline."], 0),
+    (["Please take a message for Sam. Quick note: never mind."], 0),
+    # A refused, reported or withdrawn request is not standing, so a later colon doesn't hide a new request.
+    (["I don't want to leave a message.", "Quick question: can I leave a message for Sam?"], 1),
+    (["Sam asked me to leave a message.", "Quick question: can I leave a message for Sam?"], 1),
+    (["Can I leave a message for Sam?", "Actually, never mind.", "One more thing: can I leave a message for Bob?"], 2),
+    (["I don't want to leave a message. Quick question: can I leave a message for Sam?"], 0),
 ]
 
 
