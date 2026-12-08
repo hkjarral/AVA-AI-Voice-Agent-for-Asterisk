@@ -478,8 +478,7 @@ class _ClaimOnlyLLM(LLMComponent):
         return self.recovered
 
 
-@pytest.mark.asyncio
-async def test_turn_runs_the_recovered_tool_once_with_no_follow_up_reply(monkeypatch):
+async def _start_runner(monkeypatch, llm, call_id="call-message", **llm_options):
     engine = Engine(
         AppConfig(
             default_provider="local",
@@ -493,10 +492,10 @@ async def test_turn_runs_the_recovered_tool_once_with_no_follow_up_reply(monkeyp
     )
     engine.pipeline_orchestrator._started = True
     stt = _ResultStreamingStubSTT()
-    llm = _ClaimOnlyLLM([_call(args={"message": "Call me back about Saturday."})])
     resolution = _StubResolution(
         stt_adapter=stt, stt_options={"streaming": True, "chunk_ms": 80}, llm_adapter=llm, tts_adapter=_SilentTTS()
     )
+    resolution.llm_options.update(llm_options)
     monkeypatch.setattr(engine.pipeline_orchestrator, "get_pipeline", lambda *a, **k: resolution)
     monkeypatch.setattr(
         engine.transport_orchestrator,
@@ -506,7 +505,7 @@ async def test_turn_runs_the_recovered_tool_once_with_no_follow_up_reply(monkeyp
         ),
     )
     engine.ari_client.set_channel_var = AsyncMock(return_value=True)
-    session = CallSession(call_id="call-message", caller_channel_id="call-message")
+    session = CallSession(call_id=call_id, caller_channel_id=call_id)
     session.pipeline_name = "p"
     session.context_name = "ctx"
     session.allowed_tools = [TOOL]
@@ -518,6 +517,13 @@ async def test_turn_runs_the_recovered_tool_once_with_no_follow_up_reply(monkeyp
     await engine.session_store.upsert_call(session)
     await engine._ensure_pipeline_runner(session, forced=True)
     await asyncio.wait_for(stt.started.wait(), timeout=2)
+    return engine, session, stt, tool
+
+
+@pytest.mark.asyncio
+async def test_turn_runs_the_recovered_tool_once_with_no_follow_up_reply(monkeypatch):
+    llm = _ClaimOnlyLLM([_call(args={"message": "Call me back about Saturday."})])
+    engine, session, stt, tool = await _start_runner(monkeypatch, llm)
     await stt.results.put(ASK)
     for _ in range(250):
         if tool.calls:
@@ -564,3 +570,36 @@ async def test_failed_post_hangup_recovery_cannot_queue_a_live_turn():
     original=_session();engine=_engine(original);engine.session_store=_Store(None)
     assert await _recover(engine,original,_Recovering(None)) is None
     assert engine.notes==[] and engine.tool.calls==[]
+
+
+class _TranscriptLLM(LLMComponent):
+    def __init__(self):
+        self.transcripts = []
+
+    async def generate(self, call_id, transcript, context, options):
+        self.transcripts.append(transcript)
+        return LLMResponse(text="Okay.", tool_calls=[], metadata={"finish_reason": "stop"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved", [True, False])
+async def test_a_pending_not_saved_note_is_dropped_at_the_flush_when_the_save_landed(monkeypatch, saved):
+    llm = _TranscriptLLM()
+    # High thresholds keep the note pending until the flush timer sends it.
+    engine, session, _stt, _tool = await _start_runner(
+        monkeypatch, llm, call_id="call-flush", aggregation_min_words=1000, aggregation_min_chars=10000,
+        aggregation_timeout_sec=0.3,
+    )
+    engine._queue_pipeline_transcript(session, Engine.MESSAGE_RECOVERY_FAILED_NOTE, None)
+    engine._queue_pipeline_transcript(session, "Hello?", None)
+    await asyncio.sleep(0.05)
+    if saved:  # the in-flight save succeeds while the note waits for the flush
+        session.tool_calls.append({"name": TOOL, "status": "success"})
+    for _ in range(100):
+        if llm.transcripts:
+            break
+        await asyncio.sleep(0.02)
+    expected = "Hello?" if saved else f"{Engine.MESSAGE_RECOVERY_FAILED_NOTE} Hello?"
+    assert llm.transcripts == [expected]
+    await engine._cleanup_call("call-flush")
+

@@ -21470,6 +21470,11 @@ class Engine:
                         else:
                             await cancel_flush()
                         return
+                    # A note held back by the thresholds may have gone stale by now: recheck it just before dispatch.
+                    note = self.MESSAGE_RECOVERY_FAILED_NOTE
+                    if note in pending_segments and await self._message_recovery_note_is_stale(call_id, note):
+                        logger.info("Message recovery note dropped: the message was saved meanwhile", call_id=call_id)
+                        pending_segments[:] = [s for s in pending_segments if s != note]
                     aggregated = " ".join(pending_segments).strip()
                     if not aggregated:
                         pending_segments.clear()
