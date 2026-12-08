@@ -320,6 +320,9 @@ CALLER_REQUEST_CASES = [
     (["Please take a message but actually do not take a message."], None),
     (["Please take a message but don't leave a message."], None),
     (["Please take a message, but actually don't want to leave a message."], None),
+    # A later positive request still counts after a refusal.
+    (["No, don't take a message. Actually, please take a message for Sam."], 0),
+    (["Don't take a message.", "Actually yes, please take a message for Sam."], 1),
     # Otherwise a negation after the request is message body, however the body is introduced.
     (["Please take a message for Sam explaining I can't make it."], 0),
     (["Please take a message for Sam to say I'm not coming."], 0),
