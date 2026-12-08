@@ -14,6 +14,7 @@ import pytest
 
 from src.config import AppConfig
 from src.core.models import CallSession
+from src.core.no_input_watchdog import NoInputPolicy
 from src.engine import Engine
 from src.pipelines.base import LLMComponent, LLMResponse
 from src.tools.base import Tool, ToolCategory, ToolDefinition, ToolParameter
@@ -335,6 +336,24 @@ CALLER_REQUEST_CASES = [
     (["Can I leave a message?", "Actually, no one answered his phone."], 0),
     # "No thanks" on its own does not cancel the request (documented).
     (["Can I leave a message? No thanks."], 0),
+    # A refusal governs every verb coordinated with it; a joining word that starts a new clause ends it.
+    (["I don't want to call and leave a message."], None),
+    (["I don't want to call and then leave a message."], None),
+    (["I want to call and leave a message."], 0),
+    (["I didn't get through to Sam, and I'd like to leave a message."], 0),
+    # "Never mind X" with its own object, or after a content lead-in, is dictated message content.
+    (["Can I leave a message?", "Tell Sam I can't make Friday. Never mind the parking pass."], 0),
+    (["Can I leave a message? Never mind the parking pass."], 0),
+    (["Please take a message for Sam. The message is: never mind the invoice."], 0),
+    (["Please take a message for Sam. The message is: never mind."], 0),
+    (["Please take a message for Sam. The message is: forget it."], 0),
+    # A standalone "never mind", or one about the message, still withdraws it.
+    (["Can I leave a message?", "Never mind."], None),
+    (["Can I leave a message?", "Never mind then."], None),
+    (["Can I leave a message?", "Never mind, thanks."], None),
+    (["Can I leave a message?", "Never mind about it."], None),
+    (["Can I leave a message?", "Never mind the message."], None),
+    (["Can I leave a message?", "Forget the message."], None),
     # Reported speech is not a request to this agent.
     (["Sam asked me to leave a message on his office voicemail."], None),
     (["Sam asked me to leave a message.", "Can I leave a message for Sam?"], 1),
@@ -605,4 +624,62 @@ async def test_a_pending_not_saved_note_is_dropped_at_the_flush_when_the_save_la
     expected = "Hello?" if saved else f"{Engine.MESSAGE_RECOVERY_FAILED_NOTE} Hello?"
     assert llm.transcripts == [expected]
     await engine._cleanup_call("call-flush")
+
+
+async def _start_watched_runner(monkeypatch, llm, call_id):
+    engine, session, _stt, _tool = await _start_runner(
+        monkeypatch, llm, call_id=call_id, aggregation_min_words=1000, aggregation_min_chars=10000,
+        aggregation_timeout_sec=0.3,
+    )
+    await engine.no_input_watchdog.register(call_id, NoInputPolicy(), is_outbound=False)
+    await engine.no_input_watchdog.mark_ready(call_id)
+    return engine, session
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller_text", [None, "Hello?"])
+async def test_a_dropped_note_releases_the_watchdog_unless_caller_text_remains(monkeypatch, caller_text):
+    llm = _TranscriptLLM()
+    engine, session = await _start_watched_runner(monkeypatch, llm, "call-watch")
+    engine._queue_pipeline_transcript(session, Engine.MESSAGE_RECOVERY_FAILED_NOTE, None)
+    if caller_text:
+        engine._queue_pipeline_transcript(session, caller_text, None)
+    await asyncio.sleep(0.05)
+    assert engine.no_input_watchdog.snapshot("call-watch")["processing"] is True
+    session.tool_calls.append({"name": TOOL, "status": "success"})  # the in-flight save lands before the flush
+    await asyncio.sleep(0.6)
+    state = engine.no_input_watchdog.snapshot("call-watch")
+    if caller_text:  # the caller's words still get their turn, which owns the watchdog until it answers
+        assert llm.transcripts == [caller_text]
+    else:
+        assert llm.transcripts == []
+        assert state["processing"] is False and state["deadline"] is not None  # inactivity timing resumed
+    await engine._cleanup_call("call-watch")
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_note_keeps_the_watchdog_paused_while_another_turn_runs(monkeypatch):
+    gate = asyncio.Event()
+
+    class _SlowLLM(_TranscriptLLM):
+        async def generate(self, call_id, transcript, context, options):
+            self.transcripts.append(transcript)
+            await gate.wait()
+            return LLMResponse(text="Okay.", tool_calls=[], metadata={"finish_reason": "stop"})
+
+    llm = _SlowLLM()
+    engine, session = await _start_watched_runner(monkeypatch, llm, "call-busy")
+    engine._queue_pipeline_transcript(session, "Hello?", None)
+    for _ in range(50):  # the flush starts the caller's turn, which is still thinking
+        if llm.transcripts:
+            break
+        await asyncio.sleep(0.02)
+    engine._queue_pipeline_transcript(session, Engine.MESSAGE_RECOVERY_FAILED_NOTE, None)
+    await asyncio.sleep(0.05)
+    session.tool_calls.append({"name": TOOL, "status": "success"})
+    await asyncio.sleep(0.5)  # the note's own flush drops it
+    assert llm.transcripts == ["Hello?"]
+    assert engine.no_input_watchdog.snapshot("call-busy")["processing"] is True
+    gate.set()
+    await engine._cleanup_call("call-busy")
 

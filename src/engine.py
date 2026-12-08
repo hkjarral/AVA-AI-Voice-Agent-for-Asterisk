@@ -9880,10 +9880,16 @@ class Engine:
     _CALLER_MESSAGE_REPORTED_RE = re.compile(r"\b(?:asked|told|wants|wanted|reminded) me to\b", re.IGNORECASE)
     # A later caller clause that withdraws the request ("Actually, never mind.", "Forget the message."); a negation
     # before it makes it a reminder instead ("Please don't forget it.", "Tell him not to forget that ...").
+    # "Never mind" with an object of its own is message content ("Never mind the parking pass.") unless the
+    # object is the message itself.
     _CALLER_MESSAGE_WITHDRAWAL_RE = re.compile(
-        r"\b(?:never ?mind|forget (?:about )?(?:it|that|the message))\b(?!')|\bactually,?\s+no\b(?:\s+thanks)?[\s.!]*$",
+        r"\bnever ?mind(?:\s+about)?(?:\s+(?:it|that|this|then|anyway|thanks))?[\s.!]*$"
+        r"|\bnever ?mind\b[^.!?]*\bmessage\b"
+        r"|\bforget (?:about )?(?:it|that|the message)\b(?!')|\bactually,?\s+no\b(?:\s+thanks)?[\s.!]*$",
         re.IGNORECASE,
     )
+    # Dictated content follows a lead-in ("The message is: never mind the invoice."), so it withdraws nothing.
+    _CALLER_MESSAGE_CONTENT_LEAD_RE = re.compile(r":|\bmessage (?:is|reads|says)\b", re.IGNORECASE)
     # Queued as a caller turn when a recovery could not save the message, so the agent tells the caller.
     MESSAGE_RECOVERY_FAILED_NOTE = (
         "(The caller's message was NOT saved. Tell the caller it was not saved and offer to take it again.)"
@@ -9909,7 +9915,12 @@ class Engine:
                     request = Engine._CALLER_MESSAGE_REQUEST_RE.search(clause)
                     # Only the words after the last joining word before it can refuse or report it: "Sam asked me
                     # to call, but please take a message", "I can't stay long, but can I leave a message?".
-                    before = re.split(r"\b(?:and|but|yet)\b", clause[: request.start()])[-1] if request else ""
+                    # A joining word with nothing of its own before the request coordinates it with the earlier
+                    # verb, so a refusal there still governs it: "I don't want to call and (then) leave a message".
+                    parts = re.split(r"\b(?:and|but|yet)\b", clause[: request.start()]) if request else [""]
+                    while len(parts) > 1 and re.fullmatch(r"\s*(?:(?:then|also|just|to)\s+)*", parts[-1]):
+                        parts[-2:] = [parts[-2] + parts[-1]]
+                    before = parts[-1]
                     if request and not Engine._CALLER_MESSAGE_REPORTED_RE.search(before):
                         if Engine._CALLER_MESSAGE_REFUSAL_RE.search(before):
                             return body_request  # "I don't want to leave a message"
@@ -9927,7 +9938,12 @@ class Engine:
                         body_request = index
                         continue
                     withdrawal = Engine._CALLER_MESSAGE_WITHDRAWAL_RE.search(clause)
-                    if withdrawal and not Engine._CALLER_MESSAGE_REFUSAL_RE.search(clause[: withdrawal.start()]):
+                    lead_in = sentence[: sentence.rfind(clause) + withdrawal.start()] if withdrawal else ""
+                    if (
+                        withdrawal
+                        and not Engine._CALLER_MESSAGE_REFUSAL_RE.search(clause[: withdrawal.start()])
+                        and not Engine._CALLER_MESSAGE_CONTENT_LEAD_RE.search(lead_in)
+                    ):
                         return body_request
         return body_request
 
@@ -21478,6 +21494,9 @@ class Engine:
                     aggregated = " ".join(pending_segments).strip()
                     if not aggregated:
                         pending_segments.clear()
+                        # Nothing is left to answer: give the watchdog back unless another turn still owns it.
+                        if not running_flush_turns:
+                            await self._no_input_note_processing(call_id, False)
                         if from_flush:
                             flush_task = None
                         else:
