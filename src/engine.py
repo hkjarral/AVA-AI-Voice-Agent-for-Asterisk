@@ -9888,8 +9888,11 @@ class Engine:
         r"|\bforget (?:about )?(?:it|that|the message)\b(?!')|\bactually,?\s+no\b(?:\s+thanks)?[\s.!]*$",
         re.IGNORECASE,
     )
-    # Dictated content follows a lead-in ("The message is: never mind the invoice."), so it withdraws nothing.
-    _CALLER_MESSAGE_CONTENT_LEAD_RE = re.compile(r":|\bmessage (?:is|reads|says)\b", re.IGNORECASE)
+    # Dictated content follows a lead-in ("The message is: never mind the invoice."), so it withdraws nothing,
+    # unless the caller corrects themselves after it ("Take a message for Sam: actually, never mind.").
+    _CALLER_MESSAGE_CONTENT_LEAD_RE = re.compile(
+        r"(?::|\bmessage (?:is|reads|says)\b)(?!.*\b(?:actually|wait|sorry)\b)", re.IGNORECASE | re.DOTALL
+    )
     # Queued as a caller turn when a recovery could not save the message, so the agent tells the caller.
     MESSAGE_RECOVERY_FAILED_NOTE = (
         "(The caller's message was NOT saved. Tell the caller it was not saved and offer to take it again.)"

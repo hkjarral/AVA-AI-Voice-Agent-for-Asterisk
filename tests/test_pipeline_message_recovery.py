@@ -347,6 +347,12 @@ CALLER_REQUEST_CASES = [
     (["Please take a message for Sam. The message is: never mind the invoice."], 0),
     (["Please take a message for Sam. The message is: never mind."], 0),
     (["Please take a message for Sam. The message is: forget it."], 0),
+    (["Take a message for Sam: never mind the invoice."], 0),
+    (["Can I leave a message for Sam?", "The message is: never mind the invoice."], 0),
+    # A self-correction after the lead-in is the caller talking again, so it still withdraws.
+    (["Take a message for Sam: actually, never mind."], None),
+    (["Take a message for Sam: no wait, never mind."], None),
+    (["Take a message for Sam: actually, forget it."], None),
     # A standalone "never mind", or one about the message, still withdraws it.
     (["Can I leave a message?", "Never mind."], None),
     (["Can I leave a message?", "Never mind then."], None),
