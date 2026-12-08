@@ -753,3 +753,28 @@ async def test_a_split_json_document_speaks_its_own_top_level_field():
     assert tool._speak_text(nested) == ""
     # structuredContent still wins over the joined text.
     assert tool._speak_text({**split, "structuredContent": {"speech": "Wednesday"}}) == "Wednesday"
+
+
+@pytest.mark.asyncio
+async def test_json_fragments_that_do_not_join_into_a_document_are_not_spoken():
+    from src.tools.mcp_tool import MCPTool, MCPToolBehavior
+
+    # With prose after them the blocks don't join into JSON, and the middle fragment alone is nested data.
+    blocks = ['{"speech":"Monday","x":', '{"speech":"Tuesday"}', "}", "Done."]
+    mixed = {"content": [{"type": "text", "text": t} for t in blocks]}
+
+    class Manager:
+        async def call_tool(self, **_):
+            return mixed
+
+    tool = MCPTool(
+        exposed_name="mcp_remote_x", server_id="remote", mcp_tool_name="x", description="",
+        input_schema=None, manager=Manager(), behavior=MCPToolBehavior(speak_field="speech"),
+    )
+    assert tool._speak_text(mixed) == ""
+    result = await tool.execute({}, SimpleNamespace(call_id="test"))
+    assert result["status"] == "success" and "speak" not in result
+    # structuredContent still speaks, and a standalone JSON block beside prose still does.
+    assert tool._speak_text({**mixed, "structuredContent": {"speech": "Wednesday"}}) == "Wednesday"
+    prose = {"content": [{"type": "text", "text": "Done."}, {"type": "text", "text": '{"speech":"Thursday"}'}]}
+    assert tool._speak_text(prose) == "Thursday"

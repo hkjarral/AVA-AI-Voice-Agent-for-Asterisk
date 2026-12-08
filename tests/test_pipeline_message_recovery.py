@@ -371,6 +371,8 @@ CALLER_REQUEST_CASES = [
     (["Please take a message for Sam: do not leave a message on my mobile."], 0),
     (["Please take a message for Sam.", "Do not leave a message."], None),
     (["Please take a message for Sam: actually, don't leave a message."], None),
+    # A colon alone is not a content lead-in: it needs a request before it or "the message is".
+    (["Quick question: can I leave a message for Sam?"], 0),
     # Reported speech is not a request to this agent.
     (["Sam asked me to leave a message on his office voicemail."], None),
 

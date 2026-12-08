@@ -210,13 +210,19 @@ class MCPTool(Tool):
             sources.append(json.loads(_content_text(result)))
         except (ValueError, RecursionError):
             # Otherwise each block is parsed on its own, so a plain-text block beside a JSON one doesn't hide it.
+            # A block that looks like JSON but doesn't parse may be a fragment of a larger document, so a field
+            # from another block could be nested data: then no block is spoken.
+            blocks = []
             content = result.get("content")
             for item in content if isinstance(content, list) else []:
                 if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str):
                     try:
-                        sources.append(json.loads(item["text"]))
+                        blocks.append(json.loads(item["text"]))
                     except (ValueError, RecursionError):
-                        pass
+                        if item["text"].lstrip()[:1] in ("{", "["):
+                            blocks = None
+                            break
+            sources.extend(blocks or [])
         for source in sources:
             picked = _pick_field(source, self._behavior.speak_field) if isinstance(source, dict) else None
             if isinstance(picked, str):

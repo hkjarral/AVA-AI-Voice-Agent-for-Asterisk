@@ -9921,11 +9921,17 @@ class Engine:
                     re.split(r"[,;](?!\s*(?:no|and|but|yet|though|although|however)\b)\s*|\s+so\s+", sentence)
                 ):
                     # Words after a content lead-in are the message itself ("The message is: do not leave a
-                    # message on my mobile."), so a request or refusal there is content.
-                    offset = sentence.rfind(clause)
+                    # message on my mobile."), so a request or refusal there is content. A bare colon is a lead-in
+                    # only after a request in the same turn ("Take a message for Sam: ..."), not in "Quick
+                    # question: can I leave a message?".
+                    offset = text.rfind(sentence) + sentence.rfind(clause)
 
                     def dictated(pos: int) -> bool:
-                        return bool(Engine._CALLER_MESSAGE_CONTENT_LEAD_RE.search(sentence[: offset + pos]))
+                        prefix = text[: offset + pos]
+                        return any(
+                            lead.group() != ":" or Engine._CALLER_MESSAGE_REQUEST_RE.search(prefix, 0, lead.start())
+                            for lead in Engine._CALLER_MESSAGE_CONTENT_LEAD_RE.finditer(prefix)
+                        )
 
                     # Only the words after the last joining word before a request can refuse or report it: "Sam
                     # asked me to call, but please take a message", "I can't stay long, but can I leave a message?".
