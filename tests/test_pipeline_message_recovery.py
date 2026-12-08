@@ -257,8 +257,6 @@ async def test_timeout_saves_nothing_and_the_caller_is_told():
         ("Could Jordan call me back about Saturday?", REPLY),  # asks for a callback, not to leave a message
         ("No, I don't want to leave a message.", REPLY),
         ("Can you let me know when Jordan is back?", REPLY),
-        ("I wanted to leave a message and now I don't need to.", REPLY),  # a withdrawn request
-        ("I wanted to leave a message but that is not necessary now.", REPLY),
     ],
 )
 async def test_the_assistant_claim_alone_never_saves_a_message(caller, reply):
@@ -269,79 +267,96 @@ async def test_the_assistant_claim_alone_never_saves_a_message(caller, reply):
     assert llm.requests == [] and engine.tool.calls == [] and engine.notes == []
 
 
+# Every request, refusal, withdrawal and message-body case raised in review. Each runs through the detector and
+# through the actual recovery with a save claim, so a later change cannot quietly reopen an earlier one.
+CALLER_REQUEST_CASES = [
+    (["Can I leave a message?"], 0),
+    (["Hi", "Please take a message for Sam", "It's about Friday"], 1),
+    (["Tell Sam that the parcel arrived."], 0),
+    (["Let Sam know I called."], 0),
+    (["Please let me know when it's booked."], None),
+    (["Tell me the opening hours."], None),
+    (["I don't need to leave a message."], None),
+    # A later withdrawal or refusal cancels an earlier request; a new request after it counts.
+    (["Can I leave a message for Sam?", "Actually, never mind."], None),
+    (["Can I leave a message? Forget it."], None),
+    (["Can I leave a message?", "No, I don't want to leave a message after all."], None),
+    (["Can I leave a message?", "Never mind.", "Sorry, can I leave a message after all?"], 2),
+    (["Can I leave a message?", "It's about Friday. Don't forget it's urgent."], 0),
+    (["Can I leave a message?", "Please don't forget it."], 0),
+    (["Can I leave a message?", "Do not forget the message."], 0),
+    (["Can I leave a message?", "Actually, forget it."], None),
+    # A negation inside the message body is neither a refusal nor a withdrawal.
+    (["Can I leave a message for Sam?", "Tell him I can't make it Friday."], 0),
+    (["Can I leave a message for Sam? Tell him I can't make it Friday."], 0),
+    (["Can I leave a message for Sam?", "Tell him not to forget that the meeting moved to Monday."], 0),
+    (["Can I leave a message for Sam?", "Tell him never to forget it."], 0),
+    (["Never mind, just take a message for Sam."], 0),
+    (["Please tell Sam that I never received his email."], 0),
+    (["Please take a message for Sam: the parcel never arrived."], 0),
+    (["Hi", "Please tell Sam that I never received his email."], 1),
+    (["Never mind.", "Please tell Sam that I never received his email."], 1),
+    (["No, don't take a message."], None),
+    (["I don't want to leave a message."], None),
+    (["Please tell Sam that I never received his email.", "No, don't take a message."], None),
+    # A negation governs the request when only a joining word, a pronoun and an auxiliary separate them.
+    (["I wanted to leave a message but not anymore."], None),
+    (["I was going to leave a message but I don't want to anymore."], None),
+    (["I wanted to leave a message but that is not necessary now."], None),
+    (["I wanted to leave a message for Sam but I no longer need to."], None),
+    (["I wanted to leave a message and now I don't need to."], None),
+    (["Please take a message but actually don't."], None),
+    (["I wanted to leave a message but I'm saying not to."], None),
+    (["Please take a message but never mind."], None),
+    (["Please take a message but don't."], None),
+    (["Please take a message, actually no."], None),
+    (["Can I leave a message?", "Actually, no."], None),
+    (["Can I leave a message?", "Forget it."], None),
+    # The same withdrawals with a comma before the joining word.
+    (["I wanted to leave a message, but not anymore."], None),
+    (["I wanted to leave a message, and now I don't need to."], None),
+    (["Please take a message, but actually don't."], None),
+    # Otherwise a negation after the request is message body, however the body is introduced.
+    (["Please take a message for Sam explaining I can't make it."], 0),
+    (["Please take a message for Sam to say I'm not coming."], 0),
+    (["Tell Sam I'll be late but don't wait for me."], 0),
+    (["Please take a message for Sam but the office no longer needs the delivery."], 0),
+    (["Please take a message for Sam that I can't make it."], 0),
+    (["Take a message for Sam but don't call his mobile."], 0),  # a bare "don't" governs only at the end
+    (["Please take a message for Sam, but the office no longer needs the delivery."], 0),
+    (["I can't stay long, but can I leave a message?"], 0),  # a negation before a joining word is not a refusal
+    (["Can I leave a message?", "Actually, no one answered his phone."], 0),
+    # "No thanks" on its own does not cancel the request (documented).
+    (["Can I leave a message? No thanks."], 0),
+    # Reported speech is not a request to this agent.
+    (["Sam asked me to leave a message on his office voicemail."], None),
+    (["Sam asked me to leave a message.", "Can I leave a message for Sam?"], 1),
+    (["Sam asked me to leave a message, so I'm calling."], None),
+    # A direct request in the same sentence as reported speech still counts.
+    (["Sam asked me to call, so please take a message for him."], 0),
+    (["Sam asked me to call so please take a message for him."], 0),
+    (["Sam asked me to call, but please take a message for him."], 0),
+]
+
+
+@pytest.mark.parametrize("turns, index", CALLER_REQUEST_CASES)
+def test_caller_message_request(turns, index):
+    assert Engine._caller_message_request_index(turns) == index
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "caller",
-    [
-        "Please take a message for Sam but the office no longer needs the delivery.",
-        "Please take a message for Sam explaining I can't make it.",
-        "Please tell Sam that I never received his email.",
-    ],
-)
-async def test_a_negation_inside_the_message_still_recovers(caller):
+@pytest.mark.parametrize("turns, index", CALLER_REQUEST_CASES)
+async def test_recovery_saves_only_for_a_standing_request(turns, index):
     session = _session()
     llm = _Recovering([_call()])
     engine = _engine(session)
-    result = await _recover(engine, session, llm, caller=caller)
-    assert result["status"] == "success" and engine.tool.calls == [ARGS]
-    assert llm.requests == [(caller, TOOL)] and engine.notes == []
-
-
-@pytest.mark.parametrize(
-    "turns, index",
-    [
-        (["Can I leave a message?"], 0),
-        (["Hi", "Please take a message for Sam", "It's about Friday"], 1),
-        (["Tell Sam that the parcel arrived."], 0),
-        (["Let Sam know I called."], 0),
-        (["Please let me know when it's booked."], None),
-        (["Tell me the opening hours."], None),
-        (["I don't need to leave a message."], None),
-        # A later withdrawal or refusal cancels an earlier request; a new request after it counts.
-        (["Can I leave a message for Sam?", "Actually, never mind."], None),
-        (["Can I leave a message? Forget it."], None),
-        (["Can I leave a message?", "No, I don't want to leave a message after all."], None),
-        (["Can I leave a message?", "Never mind.", "Sorry, can I leave a message after all?"], 2),
-        (["Can I leave a message?", "It's about Friday. Don't forget it's urgent."], 0),
-        (["Can I leave a message?", "Please don't forget it."], 0),
-        (["Can I leave a message?", "Do not forget the message."], 0),
-        (["Can I leave a message?", "Actually, forget it."], None),
-        # A negation inside the message body is neither a refusal nor a withdrawal.
-        (["Can I leave a message for Sam?", "Tell him I can't make it Friday."], 0),
-        (["Can I leave a message for Sam? Tell him I can't make it Friday."], 0),
-        (["Can I leave a message for Sam?", "Tell him not to forget that the meeting moved to Monday."], 0),
-        (["Can I leave a message for Sam?", "Tell him never to forget it."], 0),
-        (["Never mind, just take a message for Sam."], 0),
-        (["Please tell Sam that I never received his email."], 0),
-        (["Please take a message for Sam: the parcel never arrived."], 0),
-        (["Hi", "Please tell Sam that I never received his email."], 1),
-        (["Never mind.", "Please tell Sam that I never received his email."], 1),
-        (["No, don't take a message."], None),
-        (["I don't want to leave a message."], None),
-        (["Please tell Sam that I never received his email.", "No, don't take a message."], None),
-        # A negation governs the request when only a joining word, a pronoun and an auxiliary separate them.
-        (["I wanted to leave a message but not anymore."], None),
-        (["I was going to leave a message but I don't want to anymore."], None),
-        (["I wanted to leave a message but that is not necessary now."], None),
-        (["I wanted to leave a message for Sam but I no longer need to."], None),
-        (["I wanted to leave a message and now I don't need to."], None),
-        # Without a contrast, a negation after the request is message body, however the body is introduced.
-        (["Please take a message for Sam explaining I can't make it."], 0),
-        (["Please take a message for Sam to say I'm not coming."], 0),
-        (["Tell Sam I'll be late but don't wait for me."], 0),
-        (["Please take a message for Sam but the office no longer needs the delivery."], 0),
-        (["Please take a message for Sam that I can't make it."], 0),
-        # Reported speech is not a request to this agent.
-        (["Sam asked me to leave a message on his office voicemail."], None),
-        (["Sam asked me to leave a message.", "Can I leave a message for Sam?"], 1),
-        (["Sam asked me to leave a message, so I'm calling."], None),
-        # A direct request in the same sentence as reported speech still counts.
-        (["Sam asked me to call, so please take a message for him."], 0),
-        (["Sam asked me to call so please take a message for him."], 0),
-    ],
-)
-def test_caller_message_request(turns, index):
-    assert Engine._caller_message_request_index(turns) == index
+    prior = [{"role": "user", "content": turn} for turn in turns[:-1]]
+    result = await _recover(engine, session, llm, caller=turns[-1], prior=prior)
+    if index is None:
+        assert result is None and llm.requests == [] and engine.tool.calls == [] and engine.notes == []
+    else:
+        assert result["status"] == "success" and engine.tool.calls == [ARGS] and engine.notes == []
+        assert len(llm.requests) == 1
 
 
 @pytest.mark.asyncio

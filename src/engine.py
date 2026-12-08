@@ -9856,13 +9856,20 @@ class Engine:
     )
     _CALLER_MESSAGE_REFUSAL_RE = re.compile(r"(?:n't|\b(?:no need|no longer|not|never|nevermind)\b)", re.IGNORECASE)
     # A negation after the request governs the request itself when only a new clause with no subject of its own
-    # separates them: a joining word, maybe "now", then at most a pronoun and an auxiliary ("... a message but not
-    # anymore", "... and now I don't need to", "... but that is not necessary"). Anything else is message body
-    # ("... for Sam explaining I can't", "... for Sam but the office no longer needs the delivery").
+    # separates them: a joining word, maybe "now", then at most a pronoun, an auxiliary and an -ing verb ("... a
+    # message but not anymore", "... and now I don't need to", "... but that is not necessary", "... but I'm saying
+    # not to"). Anything else is message body ("... for Sam explaining I can't", "... for Sam but the office no
+    # longer needs the delivery"). A bare auxiliary with no pronoun ("... but actually don't") is matched by
+    # _CALLER_MESSAGE_GOVERNED_BARE_RE only when the negation ends the clause, so "but don't call his mobile" is body.
     _CALLER_MESSAGE_GOVERNED_RE = re.compile(
         r"^(?:\s+(?:for|to)\s+\w+)?[\s,]*\b(?:and|but|yet|though|although|however)\b(?:\s+(?:now|then|actually|really))?"
         r"(?:\s+(?:i|we|that|it|this)\b(?:'m|'s|'re)?"
-        r"(?:\s+(?:am|is|are|was|were|do|does|did|ca|wo|have|has|had|could|would|should|will))?)?\s*$",
+        r"(?:\s+(?:am|is|are|was|were|do|does|did|ca|wo|have|has|had|could|would|should|will))?(?:\s+\w+ing)?)?\s*$",
+        re.IGNORECASE,
+    )
+    _CALLER_MESSAGE_GOVERNED_BARE_RE = re.compile(
+        r"^(?:\s+(?:for|to)\s+\w+)?[\s,]*\b(?:and|but|yet|though|although|however)\b(?:\s+(?:now|then|actually|really))?"
+        r"\s+(?:do|does|did|ca|wo)\s*$",
         re.IGNORECASE,
     )
     # Reported speech ("Sam asked me to leave a message on his voicemail") is not a request to this agent.
@@ -9870,7 +9877,8 @@ class Engine:
     # A later caller clause that withdraws the request ("Actually, never mind.", "Forget the message."); a negation
     # before it makes it a reminder instead ("Please don't forget it.", "Tell him not to forget that ...").
     _CALLER_MESSAGE_WITHDRAWAL_RE = re.compile(
-        r"\b(?:never ?mind|forget (?:about )?(?:it|that|the message))\b(?!')", re.IGNORECASE
+        r"\b(?:never ?mind|forget (?:about )?(?:it|that|the message))\b(?!')|\bactually,?\s+no\b(?:\s+thanks)?[\s.!]*$",
+        re.IGNORECASE,
     )
     # Queued as a caller turn when a recovery could not save the message, so the agent tells the caller.
     MESSAGE_RECOVERY_FAILED_NOTE = (
@@ -9888,17 +9896,27 @@ class Engine:
             text = str(caller_turns[index] or "").replace("\u2019", "'")
             for sentence in reversed(re.split(r"(?<=[.!?])\s+", text)):
                 # Reported speech excludes only its own clause: "Sam asked me to call, so please take a message".
-                for clause in reversed(re.split(r"[,;]\s*|\s+so\s+", sentence)):
+                # A comma before "no" or a joining word does not end the clause: "Actually, no", "..., but not anymore".
+                for clause in reversed(
+                    re.split(r"[,;](?!\s*(?:no|and|but|yet|though|although|however)\b)\s*|\s+so\s+", sentence)
+                ):
                     # A negation before the phrase refuses it; one after is message body ("Tell Sam I never ...")
                     # unless it governs the request ("I wanted to leave a message and now I don't need to").
                     request = Engine._CALLER_MESSAGE_REQUEST_RE.search(clause)
-                    if request and not Engine._CALLER_MESSAGE_REPORTED_RE.search(clause):
-                        if Engine._CALLER_MESSAGE_REFUSAL_RE.search(clause[: request.start()]):
+                    # Only the words after the last joining word before it can refuse or report it: "Sam asked me
+                    # to call, but please take a message", "I can't stay long, but can I leave a message?".
+                    before = re.split(r"\b(?:and|but|yet)\b", clause[: request.start()])[-1] if request else ""
+                    if request and not Engine._CALLER_MESSAGE_REPORTED_RE.search(before):
+                        if Engine._CALLER_MESSAGE_REFUSAL_RE.search(before):
                             return body_request  # "I don't want to leave a message"
                         negation = Engine._CALLER_MESSAGE_REFUSAL_RE.search(clause, request.end())
                         if not negation:
                             return index
-                        if Engine._CALLER_MESSAGE_GOVERNED_RE.match(clause[request.end() : negation.start()]):
+                        gap = clause[request.end() : negation.start()]
+                        if Engine._CALLER_MESSAGE_GOVERNED_RE.match(gap) or (
+                            Engine._CALLER_MESSAGE_GOVERNED_BARE_RE.match(gap)
+                            and not clause[negation.end() :].strip(" .!?")
+                        ):
                             return body_request
                         # "Tell him I can't make it Friday": keep scanning for an earlier request it continues.
                         body_request = index

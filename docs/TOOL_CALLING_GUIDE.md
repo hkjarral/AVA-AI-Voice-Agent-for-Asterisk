@@ -1784,12 +1784,14 @@ enough: the current or an earlier caller turn must ask to leave a message
 ("Can I leave a message?", "take a message for Sam", "tell Sam that...", "let
 Sam know..."; not "let me know", not reported speech such as "Sam asked me to
 leave a message", not a refusal such as "I don't need to leave a message", and
-not withdrawn by a later "never mind" or "forget it/that/the message"; "don't
-forget it" is not a withdrawal, nor is a negation inside the message itself
-such as "tell him I can't make it Friday" or "take a message for Sam explaining I
-can't make it"; a negation joined straight to the request with no subject of its
-own beyond a pronoun still refuses it, as in "I wanted to leave a message and now
-I don't need to";
+not withdrawn by a later "never mind", "actually, no" or "forget it/that/the
+message"; "don't forget it" is not a withdrawal, nor is a negation inside the
+message itself such as "tell him I can't make it Friday" or "take a message for
+Sam explaining I can't make it"; a negation joined straight to the request with no
+subject of its own beyond a pronoun still refuses it, as in "I wanted to leave a
+message and now I don't need to" or "... but I'm saying not to", and so does a
+bare "but actually don't" that ends the sentence (but not "but don't call his
+mobile");
 other replies such as "No thanks" do not cancel the request), so a booking turn
 whose reply says "I'll let you know once that is booked" saves nothing. Each call
 gets at most one recovery, even if it fails. A result whose status is
