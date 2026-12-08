@@ -10089,8 +10089,11 @@ class Engine:
         if text != self.MESSAGE_RECOVERY_FAILED_NOTE:
             return False
         latest = await self.session_store.get_by_call_id(call_id)
+        # Only a call whose captured tool config has recovery on: a later global edit can't change an active call.
         cfg = (self._tool_config_for_session(latest).get("tools") or {}).get("message_recovery") if latest else None
-        tool_name = str(cfg.get("tool") or "").strip() if isinstance(cfg, dict) else ""
+        if not (isinstance(cfg, dict) and cfg.get("enabled")):
+            return False
+        tool_name = str(cfg.get("tool") or "").strip()
         return bool(tool_name) and self._message_tool_succeeded(latest, tool_name)
 
     @staticmethod

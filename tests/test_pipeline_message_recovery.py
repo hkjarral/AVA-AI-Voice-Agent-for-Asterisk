@@ -532,7 +532,7 @@ class _ClaimOnlyLLM(LLMComponent):
         return self.recovered
 
 
-async def _start_runner(monkeypatch, llm, call_id="call-message", **llm_options):
+async def _start_runner(monkeypatch, llm, call_id="call-message", tools_cfg=CFG, **llm_options):
     engine = Engine(
         AppConfig(
             default_provider="local",
@@ -563,7 +563,7 @@ async def _start_runner(monkeypatch, llm, call_id="call-message", **llm_options)
     session.pipeline_name = "p"
     session.context_name = "ctx"
     session.allowed_tools = [TOOL]
-    session.tool_runtime_config = {"tools": CFG}
+    session.tool_runtime_config = {"tools": tools_cfg}  # the call's captured snapshot
     tool = _TakeMessage()
     registry = ToolRegistry.isolated()
     registry.register_instance(tool)
@@ -715,3 +715,65 @@ async def test_a_dropped_note_keeps_the_watchdog_paused_while_another_turn_runs(
     gate.set()
     await engine._cleanup_call("call-busy")
 
+
+
+OFF = {"message_recovery": {"enabled": False, "tool": TOOL}}
+
+
+class _StreamingClaimOnlyLLM(_ClaimOnlyLLM):
+    supports_streaming = True
+
+    def __init__(self, recovered):
+        super().__init__(recovered)
+        self._finish_reason_by_call = {}
+        self._pending_tool_calls_by_call = {}
+        self.streamed = 0
+
+    async def generate_stream(self, call_id, transcript, context, options):
+        self.generated += 1
+        self.streamed += 1
+        self._pending_tool_calls_by_call[call_id] = []
+        self._finish_reason_by_call[call_id] = "stop"
+        yield SHORT_REPLY
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_recovery_off_turns_make_no_forced_request_or_save(monkeypatch, streaming):
+    llm = (_StreamingClaimOnlyLLM if streaming else _ClaimOnlyLLM)([_call()])
+    engine, session, stt, tool = await _start_runner(monkeypatch, llm, call_id="call-off", tools_cfg=OFF)
+    await stt.results.put(ASK)
+    for _ in range(100):
+        if any(m["role"] == "assistant" for m in session.conversation_history):
+            break
+        await asyncio.sleep(0.02)
+    await asyncio.sleep(0.2)
+    assert [m["content"] for m in session.conversation_history if m["role"] == "assistant"] == [SHORT_REPLY]
+    assert [m["content"] for m in session.conversation_history if m["role"] == "user"] == [ASK]
+    assert llm.generated == 1 and llm.recovery_requests == [] and tool.calls == []
+    assert getattr(llm, "streamed", 0) == (1 if streaming else 0)  # the reply came through the path under test
+    await engine._cleanup_call("call-off")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("captured, dropped", [(CFG, True), (OFF, False)])
+async def test_the_stale_note_hook_follows_the_calls_captured_setting(monkeypatch, captured, dropped):
+    llm = _TranscriptLLM()
+    engine, session, _stt, tool = await _start_runner(
+        monkeypatch, llm, call_id="call-captured", tools_cfg=captured, aggregation_min_words=1000,
+        aggregation_min_chars=10000, aggregation_timeout_sec=0.3,
+    )
+    # A global edit mid-call flips recovery the other way; the call keeps the setting it started with.
+    flipped = OFF if captured is CFG else CFG
+    engine._tool_generation = SimpleNamespace(config={"tools": flipped})
+    engine._queue_pipeline_transcript(session, Engine.MESSAGE_RECOVERY_FAILED_NOTE, None)
+    engine._queue_pipeline_transcript(session, "Hello?", None)
+    await asyncio.sleep(0.05)
+    session.tool_calls.append({"name": TOOL, "status": "success"})
+    for _ in range(100):
+        if llm.transcripts:
+            break
+        await asyncio.sleep(0.02)
+    assert llm.transcripts == (["Hello?"] if dropped else [f"{Engine.MESSAGE_RECOVERY_FAILED_NOTE} Hello?"])
+    assert tool.calls == []
+    await engine._cleanup_call("call-captured")
