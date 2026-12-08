@@ -13,7 +13,13 @@ CI job or attached run output for this exact revision supports a result.
 
 - **Issue:** #614 (`fix(outbound): harden post-answer safety-net writes with fail-closed verification`)
 - **Base:** `main`
-- **Database migration:** none (`outbound_campaigns.agent_routing_method` already exists)
+- **Database migration:** additive, on startup. `OutboundStore` adds a nullable
+  `outbound_attempts.agent_routing_method` column (the per-attempt routing snapshot)
+  and backfills it once for unfinished attempts (`ended_at_utc IS NULL`) from the
+  routing in effect at migration time: the lead's `agent_routing_method` when the lead
+  has a `context_override`, otherwise the campaign's, normalized to `ai_agent` or
+  `ai_context`. Attempts still missing a snapshot fail closed
+  (`routing_snapshot_missing`) on restart recovery and hybrid attach.
 - **Configuration migration:** none (existing `aava-outbound-amd` dialplan contract preserved)
 - **Live target:** pending Asterisk 20 live call-ID pass (e.g., `voiprnd` or contributor lab)
 
@@ -58,6 +64,9 @@ CI job or attached run output for this exact revision supports a result.
 
 - `ARIClient.set_channel_var() -> bool` retains its existing signature and return
   contract for unrelated callers (`TALK_DETECT`, VICIdial `AI_AGENT` override).
-- No SQLite schema migration or Asterisk dialplan change is required.
+- One additive SQLite migration: the nullable `outbound_attempts.agent_routing_method`
+  column and its one-time backfill of unfinished attempts (see Candidate). No Asterisk
+  dialplan change is required.
 - Pause running outbound campaigns before rollback and restore the prior
-  application image; no database downgrade is required.
+  application image; no database downgrade is required, since the prior image does not
+  read the added nullable column.
