@@ -360,8 +360,20 @@ CALLER_REQUEST_CASES = [
     (["Can I leave a message?", "Never mind about it."], None),
     (["Can I leave a message?", "Never mind the message."], None),
     (["Can I leave a message?", "Forget the message."], None),
+    # A later refusal in the same sentence still refuses, elliptical or after body text.
+    (["Please take a message, I don't want to leave one."], None),
+    (["Please take a message, actually I don't need to."], None),
+    (["Tell Sam I can't make it but I don't want to leave a message."], None),
+    (["Tell Sam I can't make it, but I don't want to leave a message."], None),
+    (["Can I leave a message for Sam?", "He doesn't need to call back."], 0),
+    # A refusal inside dictated content is content; a standalone one, or one after a self-correction, refuses.
+    (["Please take a message for Sam.", "The message is: do not leave a message on my mobile."], 0),
+    (["Please take a message for Sam: do not leave a message on my mobile."], 0),
+    (["Please take a message for Sam.", "Do not leave a message."], None),
+    (["Please take a message for Sam: actually, don't leave a message."], None),
     # Reported speech is not a request to this agent.
     (["Sam asked me to leave a message on his office voicemail."], None),
+
     (["Sam asked me to leave a message.", "Can I leave a message for Sam?"], 1),
     (["Sam asked me to leave a message, so I'm calling."], None),
     # A direct request in the same sentence as reported speech still counts.

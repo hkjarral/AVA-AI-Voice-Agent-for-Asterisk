@@ -728,3 +728,28 @@ async def test_a_failed_result_never_carries_speak():
     )
     result = await tool.execute({}, SimpleNamespace(call_id="test"))
     assert result["status"] == "error" and "speak" not in result
+
+
+@pytest.mark.asyncio
+async def test_a_split_json_document_speaks_its_own_top_level_field():
+    from src.tools.mcp_tool import MCPTool, MCPToolBehavior
+
+    # Joined, the blocks are {"speech":"Monday","x": {"speech":"Tuesday"} }: the middle block alone is nested data.
+    split = {"content": [{"type": "text", "text": '{"speech":"Monday","x":'},
+                         {"type": "text", "text": '{"speech":"Tuesday"}'}, {"type": "text", "text": "}"}]}
+
+    class Manager:
+        async def call_tool(self, **_):
+            return split
+
+    tool = MCPTool(
+        exposed_name="mcp_remote_x", server_id="remote", mcp_tool_name="x", description="",
+        input_schema=None, manager=Manager(), behavior=MCPToolBehavior(speak_field="speech"),
+    )
+    assert tool._speak_text(split) == "Monday"
+    assert (await tool.execute({}, SimpleNamespace(call_id="test")))["speak"] == "Monday"
+    # A joined document without the field at its top level speaks nothing, as before; a fragment doesn't stand in.
+    nested = {"content": [{"type": "text", "text": '{"x":'}, split["content"][1], split["content"][2]]}
+    assert tool._speak_text(nested) == ""
+    # structuredContent still wins over the joined text.
+    assert tool._speak_text({**split, "structuredContent": {"speech": "Wednesday"}}) == "Wednesday"

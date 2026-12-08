@@ -9876,6 +9876,13 @@ class Engine:
     _CALLER_MESSAGE_REPEAT_RE = re.compile(
         r"^\s*(?:(?:want|need) to\s+)?(?:leave|take)\s+(?:(?:a|the|my|this|that|any)\s+)?message\b", re.IGNORECASE
     )
+    # A clause that is only an elliptical refusal refuses the request beside it: "Please take a message, I don't
+    # want to leave one.", "..., actually I don't need to.".
+    _CALLER_MESSAGE_ELLIPTICAL_REFUSAL_RE = re.compile(
+        r"^\s*(?:(?:actually|no|sorry|well)\s+)*(?:i|we)\s+(?:don't|do not|didn't|did not|no longer)\s+(?:really\s+)?"
+        r"(?:want|need)\s+to(?:\s+(?:leave|take)\s+(?:one|it))?[\s.!]*$",
+        re.IGNORECASE,
+    )
     # Reported speech ("Sam asked me to leave a message on his voicemail") is not a request to this agent.
     _CALLER_MESSAGE_REPORTED_RE = re.compile(r"\b(?:asked|told|wants|wanted|reminded) me to\b", re.IGNORECASE)
     # A later caller clause that withdraws the request ("Actually, never mind.", "Forget the message."); a negation
@@ -9913,17 +9920,38 @@ class Engine:
                 for clause in reversed(
                     re.split(r"[,;](?!\s*(?:no|and|but|yet|though|although|however)\b)\s*|\s+so\s+", sentence)
                 ):
-                    # A negation before the phrase refuses it; one after is message body ("Tell Sam I never ...")
-                    # unless it governs the request ("I wanted to leave a message and now I don't need to").
-                    request = Engine._CALLER_MESSAGE_REQUEST_RE.search(clause)
-                    # Only the words after the last joining word before it can refuse or report it: "Sam asked me
-                    # to call, but please take a message", "I can't stay long, but can I leave a message?".
+                    # Words after a content lead-in are the message itself ("The message is: do not leave a
+                    # message on my mobile."), so a request or refusal there is content.
+                    offset = sentence.rfind(clause)
+
+                    def dictated(pos: int) -> bool:
+                        return bool(Engine._CALLER_MESSAGE_CONTENT_LEAD_RE.search(sentence[: offset + pos]))
+
+                    # Only the words after the last joining word before a request can refuse or report it: "Sam
+                    # asked me to call, but please take a message", "I can't stay long, but can I leave a message?".
                     # A joining word with nothing of its own before the request coordinates it with the earlier
                     # verb, so a refusal there still governs it: "I don't want to call and (then) leave a message".
-                    parts = re.split(r"\b(?:and|but|yet)\b", clause[: request.start()]) if request else [""]
-                    while len(parts) > 1 and re.fullmatch(r"\s*(?:(?:then|also|just|to)\s+)*", parts[-1]):
-                        parts[-2:] = [parts[-2] + parts[-1]]
-                    before = parts[-1]
+                    def words_before(match: "re.Match[str]") -> str:
+                        parts = re.split(r"\b(?:and|but|yet)\b", clause[: match.start()])
+                        while len(parts) > 1 and re.fullmatch(r"\s*(?:(?:then|also|just|to)\s+)*", parts[-1]):
+                            parts[-2:] = [parts[-2] + parts[-1]]
+                        return parts[-1]
+
+                    requests = [
+                        m for m in Engine._CALLER_MESSAGE_REQUEST_RE.finditer(clause) if not dictated(m.start())
+                    ]
+                    # A later refused request in the clause wins over body text before it: "Tell Sam I can't make
+                    # it but I don't want to leave a message".
+                    for later in requests[1:]:
+                        later_before = words_before(later)
+                        if Engine._CALLER_MESSAGE_REFUSAL_RE.search(
+                            later_before
+                        ) and not Engine._CALLER_MESSAGE_REPORTED_RE.search(later_before):
+                            return body_request
+                    # A negation before the phrase refuses it; one after is message body ("Tell Sam I never ...")
+                    # unless it governs the request ("I wanted to leave a message and now I don't need to").
+                    request = requests[0] if requests else None
+                    before = words_before(request) if request else ""
                     if request and not Engine._CALLER_MESSAGE_REPORTED_RE.search(before):
                         if Engine._CALLER_MESSAGE_REFUSAL_RE.search(before):
                             return body_request  # "I don't want to leave a message"
@@ -9940,12 +9968,13 @@ class Engine:
                         # "Tell him I can't make it Friday": keep scanning for an earlier request it continues.
                         body_request = index
                         continue
+                    if Engine._CALLER_MESSAGE_ELLIPTICAL_REFUSAL_RE.match(clause) and not dictated(0):
+                        return body_request
                     withdrawal = Engine._CALLER_MESSAGE_WITHDRAWAL_RE.search(clause)
-                    lead_in = sentence[: sentence.rfind(clause) + withdrawal.start()] if withdrawal else ""
                     if (
                         withdrawal
                         and not Engine._CALLER_MESSAGE_REFUSAL_RE.search(clause[: withdrawal.start()])
-                        and not Engine._CALLER_MESSAGE_CONTENT_LEAD_RE.search(lead_in)
+                        and not dictated(withdrawal.start())
                     ):
                         return body_request
         return body_request
