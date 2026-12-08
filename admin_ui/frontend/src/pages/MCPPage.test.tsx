@@ -47,6 +47,15 @@ describe('MCP server form', () => {
         expect(crm).not.toHaveProperty('send_call_context');
     });
 
+    it('clears send_call_context when only the working directory changes', async () => {
+        render(<MCPPage />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+        fireEvent.change(screen.getByLabelText('Working Directory (optional)'), { target: { value: '/srv/other' } });
+        const crm = await saveAndReadServer();
+        expect(crm).toMatchObject({ command: ['old-crm'], cwd: '/srv/other', speak_field: 'say' });
+        expect(crm).not.toHaveProperty('send_call_context');
+    });
+
     it('does not carry hidden fields into a new server that reuses an ID', async () => {
         render(<MCPPage />);
         fireEvent.click(await screen.findByRole('button', { name: /Add server/ }));

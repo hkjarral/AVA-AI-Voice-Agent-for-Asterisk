@@ -229,15 +229,18 @@ const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
         // Keep fields this form doesn't edit (speak_field, share_error_text, send_call_context, url, headers),
         // but only for the server being edited: a new entry that reuses an ID starts clean.
         const kept = serverForm.originalId === id ? { ...(servers[id] || {}) } : {};
-        // A new command is a different program: it must be trusted with call data again, so the flag is cleared.
-        if (JSON.stringify(kept.command) !== JSON.stringify(cmd)) delete kept.send_call_context;
+        const cwd = (serverForm.cwd || '').trim() || undefined;
+        // A new command or working directory can run a different program: it must be trusted with call data again.
+        if (JSON.stringify(kept.command) !== JSON.stringify(cmd) || ((kept.cwd || '').trim() || undefined) !== cwd) {
+            delete kept.send_call_context;
+        }
         const nextServers = { ...servers };
         nextServers[id] = {
             ...kept,
             enabled: !!serverForm.enabled,
             transport: serverForm.transport || 'stdio',
             command: cmd,
-            cwd: (serverForm.cwd || '').trim() || undefined,
+            cwd,
             env: envObj,
             defaults: serverForm.defaults,
             restart: serverForm.restart,
