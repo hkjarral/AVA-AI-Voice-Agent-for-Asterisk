@@ -239,7 +239,7 @@ def test_full_run_against_recorded_replies(tmp_path, monkeypatch):
         call = {"function": {"name": "decide_turn", "arguments": GOOD}}
         return _Resp({"choices": [{"message": {"content": None, "tool_calls": [call]}, "finish_reason": "tool_calls"}]})
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("scripts.probe_message_save_capability._open_response", fake_urlopen)
     assert main(["--base-url", "http://192.0.2.1/v1", "--model", "m", "--model-label", "test model",
                  "--out", str(tmp_path / "r"), "--ttfa-runs", "2", "--repeats", "2"]) == 0
     report = json.loads((tmp_path / "r.json").read_text())
@@ -257,7 +257,7 @@ def test_full_run_against_recorded_replies(tmp_path, monkeypatch):
 
 
 def _run_one(tmp_path, monkeypatch, urlopen, *extra):
-    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    monkeypatch.setattr("scripts.probe_message_save_capability._open_response", urlopen)
     main(["--base-url", "http://192.0.2.1/v1", "--model", "m", "--out", str(tmp_path / "r"), "--max-requests", "1", *extra])
     return json.loads((tmp_path / "r.json").read_text())["checks"]
 
@@ -291,7 +291,7 @@ def test_streaming_has_a_total_deadline_not_just_a_per_read_timeout(monkeypatch)
     clock = iter(range(100))
     monkeypatch.setattr(probe_mod.time, "monotonic", lambda: next(clock))
     slow = _sse(*[{"choices": [{"delta": {"content": "x"}}]} for _ in range(20)])
-    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout: _Resp(slow))
+    monkeypatch.setattr("scripts.probe_message_save_capability._open_response", lambda req, timeout: _Resp(slow))
     args = SimpleNamespace(model="m", extra_body={}, base_url="http://192.0.2.1/v1", timeout=5, max_requests=1, guard_cmd=None)
     status, lines, _first, _total = probe_mod.Probe(args, "").post({"messages": []}, stream=True)
     assert status == "timeout" and lines is None
@@ -304,7 +304,7 @@ def test_a_non_object_json_reply_is_invalid_response(tmp_path, monkeypatch):
 
 
 def test_a_budget_too_small_for_the_repeats_is_reported_and_fails(tmp_path, monkeypatch):
-    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout: _Resp(_two_calls_unless_flagged({})))
+    monkeypatch.setattr("scripts.probe_message_save_capability._open_response", lambda req, timeout: _Resp(_two_calls_unless_flagged({})))
     code = main(["--base-url", "http://192.0.2.1/v1", "--model", "m", "--out", str(tmp_path / "r"), "--repeats", "5"])
     report = json.loads((tmp_path / "r.json").read_text())
     assert code == 3 and report["stopped"] == "request_budget_reached"
@@ -318,7 +318,7 @@ def test_a_trickling_reply_hits_the_absolute_deadline(stream, monkeypatch):
     from scripts import probe_message_save_capability as probe_mod
 
     resp = _Trickle(raw=b"")
-    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout: resp)
+    monkeypatch.setattr("scripts.probe_message_save_capability._open_response", lambda req, timeout: resp)
     args = SimpleNamespace(model="m", extra_body={}, base_url="http://192.0.2.1/v1", timeout=0.2, max_requests=1, guard_cmd=None)
     started = time.monotonic()
     status, payload, _first, _total = probe_mod.Probe(args, "").post({"messages": []}, stream=stream)
@@ -376,7 +376,7 @@ def test_truncated_samples_never_count_as_support(tmp_path, monkeypatch):
             return _Resp(reply)
         return _Resp(_reply({"content": "Hi"}))
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("scripts.probe_message_save_capability._open_response", fake_urlopen)
     main(["--base-url", "http://192.0.2.1/v1", "--model", "m", "--out", str(tmp_path / "r"), "--repeats", "1", "--max-requests", "8"])
     checks = json.loads((tmp_path / "r.json").read_text())["checks"]
     assert checks["response_format_json_schema"][0]["result"] == "truncated"
@@ -432,3 +432,108 @@ def test_premature_eof_before_content_length_is_a_connection_error(tmp_path, dec
         listener.close()
     result = json.loads((tmp_path / "r.json").read_text())["checks"]["named_tool_choice"][0]["result"]
     assert result == ("connection_error" if declared_extra else "exactly_one")
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("scenario", ["trickled_headers", "trickled_body", "late_eof", "timely"])
+def test_real_response_deadline_covers_headers_body_and_eof(stream, scenario):
+    import socket
+    import threading
+    from scripts import probe_message_save_capability as probe_mod
+
+    raw = (b"".join(_sse(_tool_delta(name="decide_turn", args=GOOD), _finish("tool_calls")))
+           if stream else json.dumps(_reply({"content": None, "tool_calls": [
+               {"function": {"name": "decide_turn", "arguments": GOOD}}]}, "tool_calls")).encode())
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    disconnected = threading.Event()
+    errors = []
+
+    def serve():
+        try:
+            conn, _ = listener.accept()
+            with conn:
+                conn.settimeout(2)
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    data += conn.recv(65536)
+                head, _, rest = data.partition(b"\r\n\r\n")
+                length = int(next(h for h in head.split(b"\r\n")
+                                  if h.lower().startswith(b"content-length")).split(b":")[1])
+                while len(rest) < length:
+                    rest += conn.recv(65536)
+                if scenario == "trickled_headers":
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nX-Slow: ")
+                    # Continuous header activity defeats an inactivity-only timeout.
+                    for _ in range(40):
+                        conn.sendall(b"x")
+                        time.sleep(0.02)
+                elif scenario == "trickled_body":
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+                    for byte in raw:
+                        conn.sendall(bytes([byte]))
+                        time.sleep(0.02)
+                elif scenario == "late_eof":
+                    time.sleep(0.08)
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + raw)
+                    # A read starts before the deadline; remote EOF would arrive after it.
+                    assert conn.recv(1) == b""
+                    disconnected.set()
+                else:
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: " + str(len(raw)).encode() + b"\r\n\r\n" + raw)
+        except (BrokenPipeError, ConnectionResetError):
+            disconnected.set()
+        except Exception as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    before = {t.ident for t in threading.enumerate()}
+    args = SimpleNamespace(model="m", extra_body={}, base_url=f"http://127.0.0.1:{listener.getsockname()[1]}/v1",
+                           timeout=0.3, max_requests=1, guard_cmd=None)
+    started = time.monotonic()
+    try:
+        status, payload, _first, elapsed = probe_mod.Probe(args, "").post({"messages": []}, stream=stream)
+        assert time.monotonic() - started < 0.65
+        if scenario == "timely":
+            assert status == 200 and payload
+        else:
+            assert status == "timeout" and payload is None
+            assert elapsed < 0.65
+    finally:
+        thread.join(2)
+        listener.close()
+    assert not thread.is_alive() and not errors
+    if scenario != "timely":
+        assert disconnected.is_set()
+    assert not [t for t in threading.enumerate() if t.ident not in before]
+
+
+@pytest.mark.parametrize("late_phase", ["parse", "context_exit"])
+def test_result_finishing_after_final_read_is_timeout(monkeypatch, late_phase):
+    from scripts import probe_message_save_capability as probe_mod
+
+    clock = [0.0]
+    monkeypatch.setattr(probe_mod.time, "monotonic", lambda: clock[0])
+    loads = json.loads
+
+    def delayed_parse(value):
+        if late_phase == "parse":
+            clock[0] = 1.0
+        return loads(value)
+
+    class Response(_Resp):
+        def __exit__(self, *exc):
+            if late_phase == "context_exit":
+                clock[0] = 1.0
+            return False
+
+    response = Response({"choices": []})
+    monkeypatch.setattr(probe_mod.json, "loads", delayed_parse)
+    monkeypatch.setattr(probe_mod.urllib.request, "build_opener", lambda *handlers:
+                        SimpleNamespace(open=lambda req, timeout: response))
+    args = SimpleNamespace(model="m", extra_body={}, base_url="http://127.0.0.1/v1",
+                           timeout=0.5, max_requests=1, guard_cmd=None)
+    status, payload, _first, elapsed = probe_mod.Probe(args, "").post({"messages": []})
+    assert status == "timeout" and payload is None and elapsed == 1.0

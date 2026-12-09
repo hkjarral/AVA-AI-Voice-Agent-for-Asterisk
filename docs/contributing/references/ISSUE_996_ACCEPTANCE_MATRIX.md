@@ -4,6 +4,9 @@ Maps the requirements of [message-save lifecycle contract v1](ISSUE_996_MESSAGE_
 to test IDs. Every row is a case of `tests/test_message_save_acceptance.py::test_matrix_row[<ID>]`;
 `test_matrix_document_lists_the_same_rows_and_statuses` keeps this table and the test module in step.
 
+The matrix has 91 requirement rows; the acceptance module collects 93 cases including
+two checks of the matrix and its dependency wiring. Skipped cases are not delivered runtime functionality.
+
 Statuses:
 
 - `pending`: needs an interface that does not exist yet; the case is skipped with
@@ -144,6 +147,10 @@ present, otherwise the inline rows on `test_caller_message_request`.
 
 - `scripts/probe_message_save_capability.py` records, for one exact endpoint/model, the gate
   capabilities in `G-16` (its parsing is `G-07`) and the feature-off LLM first-token latency used by `G-14`. It feeds
-  qualification; it does not qualify anything by itself.
+  qualification; it does not qualify anything by itself. One socket watchdog interrupts
+  connected TLS, response headers and body reads, including delayed EOF; late results are
+  rejected after parsing and response cleanup too. DNS resolution and initial TCP connection
+  establishment/address iteration happen before socket registration and cannot be interrupted
+  by this watchdog; urllib's connection timeout still applies.
 - `tests/qualification/message_save_receiver.py` is the reference receiver behind `RX-01`, `RX-02`
   and `LQ-02` (test and qualification use only).

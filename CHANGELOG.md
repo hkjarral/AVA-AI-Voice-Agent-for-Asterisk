@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Interrupt the message-save capability probe connected TLS, response headers and body with one socket watchdog, reject late results, and clean up each watchdog. DNS resolution and initial TCP establishment/address iteration remain outside watchdog cancellation.
+
 - Declare and enable the Deepgram STT and OpenAI LLM adapters in the CAMB AI golden configuration so its routed pipeline resolves with the required provider keys.
 - Declare and enable the OpenAI LLM adapter in the local-hybrid golden configuration so its routed pipeline resolves with `OPENAI_API_KEY`.
 - Use a deterministic proposal ID in the chat actions model test fixture.

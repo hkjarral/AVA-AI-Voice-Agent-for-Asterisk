@@ -25,12 +25,14 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import http.client
 import json
 import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -233,6 +235,88 @@ def scrub_url(url):
     return urllib.parse.urlunsplit((parts.scheme, host, parts.path, "", ""))
 
 
+class _ResponseDeadline:
+    """Interrupt connected sockets, including urllib header reads and TLS handshakes.
+
+    Duplicates retain the same underlying socket across HTTPS wrapping and urllib's
+    connection/response ownership changes. DNS resolution and initial TCP connection
+    establishment/address iteration precede socket registration and cannot be
+    interrupted by this watchdog; urllib's connection timeout still applies.
+    """
+
+    def __init__(self, timeout):
+        self.expired = False
+        self.expires_at = time.monotonic() + timeout
+        self._lock = threading.Lock()
+        self._sockets = []
+        self._timer = threading.Timer(timeout, self._expire)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def check(self):
+        if self.expired or time.monotonic() >= self.expires_at:
+            raise TimeoutError()
+
+    def _expire(self):
+        with self._lock:
+            self.expired = True
+            for sock in self._sockets:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    def connection(self, kind, *args, **kwargs):
+        conn = kind(*args, **kwargs)
+        connect = conn._create_connection
+
+        def tracked_connect(*args, **kwargs):
+            sock = connect(*args, **kwargs)
+            try:
+                with self._lock:
+                    self.check()
+                    self._sockets.append(sock.dup())
+                return sock
+            except BaseException:
+                sock.close()
+                raise
+
+        conn._create_connection = tracked_connect
+        return conn
+
+    def close(self):
+        self._timer.cancel()
+        self._timer.join()
+        for sock in self._sockets:
+            sock.close()
+
+
+@contextmanager
+def _open_response(req, timeout):
+    deadline = _ResponseDeadline(timeout)
+
+    class HTTPHandler(urllib.request.HTTPHandler):
+        def http_open(self, request):
+            return self.do_open(lambda *a, **kw: deadline.connection(http.client.HTTPConnection, *a, **kw), request)
+
+    class HTTPSHandler(urllib.request.HTTPSHandler):
+        def https_open(self, request):
+            return self.do_open(lambda *a, **kw: deadline.connection(http.client.HTTPSConnection, *a, **kw), request,
+                                context=self._context)
+
+    try:
+        # Keep urllib's standard proxy, redirect, and certificate-verification handlers.
+        with urllib.request.build_opener(HTTPHandler(), HTTPSHandler()).open(req, timeout=timeout) as response:
+            yield response
+    except Exception:
+        deadline.check()
+        raise
+    finally:
+        deadline.close()
+    # Parsing and response context cleanup can also run past the final read.
+    deadline.check()
+
+
 class GuardStop(Exception):
     pass
 
@@ -252,7 +336,9 @@ class Probe:
     def post(self, body, *, stream=False, timeout=None):
         """Returns (status, payload_or_lines, first_content_seconds, total_seconds).
 
-        `timeout` is a total deadline for the whole reply, not urllib's per-read timeout.
+        A watchdog interrupts connected TLS/header/body I/O at `timeout`, and late
+        results are rejected. DNS resolution and initial TCP establishment/address
+        iteration cannot be interrupted until a connected socket is registered.
         """
         self._guard()
         self.requests += 1
@@ -266,15 +352,16 @@ class Probe:
         start = time.monotonic()
         first = None
         try:
-            # shortcut: header acquisition is bounded only by the per-read socket timeout (= deadline);
-            # body reads below are bounded by the absolute deadline. Use a watchdog thread if headers can trickle.
-            with urllib.request.urlopen(req, timeout=deadline) as resp:
+            with _open_response(req, timeout=deadline) as resp:
                 body, lines = b"", []
                 while True:
                     if time.monotonic() - start > deadline:
                         resp.close()
                         return "timeout", None, None, time.monotonic() - start
                     chunk = resp.read1(4096)
+                    if time.monotonic() - start > deadline:
+                        resp.close()
+                        return "timeout", None, None, time.monotonic() - start
                     if not chunk:
                         # read1 can hit EOF before a declared Content-Length without raising IncompleteRead.
                         if getattr(resp, "length", None):
