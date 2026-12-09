@@ -110,26 +110,36 @@ def _r(*results, variant=None):
 
 
 @pytest.mark.parametrize(
-    "name, results, expected",
+    "name, results, repeats, expected",
     [
-        ("named_tool_choice", _r("exactly_one", "exactly_one", "exactly_one"), "yes"),
-        ("named_tool_choice", _r("exactly_one", "truncated", "exactly_one"), "inconsistent"),
-        ("named_tool_choice", _r("rejected", "rejected"), "no"),
+        ("named_tool_choice", _r("exactly_one", "exactly_one", "exactly_one"), 3, "yes"),
+        ("named_tool_choice", _r("exactly_one", "truncated", "exactly_one"), 3, "inconsistent"),
+        ("named_tool_choice", _r("rejected", "rejected"), 2, "no"),
+        # Fewer samples than requested (budget or guard stop) never gives a verdict either way.
+        ("named_tool_choice", _r("exactly_one"), 3, "inconclusive"),
+        ("named_tool_choice", _r("rejected"), 3, "inconclusive"),
         # The gate rejects a control call with accompanying prose, so it never counts as support.
-        ("tool_choice_required", _r("content_with_call"), "no"),
-        ("strict_schema_enforced", _r("exactly_one", "exactly_one"), "not refuted"),
-        ("strict_schema_enforced", _r("exactly_one", "invalid_enum"), "no"),
-        ("strict_schema_enforced", _r("truncated"), "inconclusive"),
+        ("tool_choice_required", _r("content_with_call"), 1, "no"),
+        ("strict_schema_enforced", _r("exactly_one", "exactly_one"), 2, "not refuted"),
+        ("strict_schema_enforced", _r("exactly_one"), 2, "inconclusive"),
+        ("strict_schema_enforced", _r("exactly_one", "invalid_enum"), 3, "no"),
+        ("strict_schema_enforced", _r("truncated"), 1, "inconclusive"),
         # Without a control run that produces two calls the flag cannot be judged.
-        ("parallel_tool_calls_false", _r("single_call", variant="control") + _r("single_call", variant="flag"), "inconclusive"),
-        ("parallel_tool_calls_false", _r("multiple_calls", variant="control") + _r("single_call", variant="flag"), "yes"),
-        ("parallel_tool_calls_false", _r("multiple_calls", variant="control") + _r("multiple_calls", variant="flag"), "no"),
-        ("parallel_tool_calls_false", _r("multiple_calls", variant="control") + _r("invalid_call", variant="flag"), "inconclusive"),
-        ("streamed_truncation", _r("truncated"), "n/a (behaviour record)"),
+        ("parallel_tool_calls_false", _r("single_call", variant="control") + _r("single_call", variant="flag"), 1, "inconclusive"),
+        ("parallel_tool_calls_false", _r("multiple_calls", variant="control") + _r("single_call", variant="flag"), 1, "yes"),
+        ("parallel_tool_calls_false", _r("multiple_calls", variant="control") + _r("multiple_calls", variant="flag"), 1, "no"),
+        ("parallel_tool_calls_false", _r("multiple_calls", variant="control") + _r("invalid_call", variant="flag"), 1, "inconclusive"),
+        # Either cohort short of the requested repeats is inconclusive; a flagged multiple call is still a "no".
+        ("parallel_tool_calls_false", _r("multiple_calls", variant="control") + _r("single_call", variant="flag"), 2, "inconclusive"),
+        ("parallel_tool_calls_false", _r("multiple_calls", "multiple_calls", variant="control") + _r("single_call", variant="flag"), 2, "inconclusive"),
+        ("parallel_tool_calls_false", _r("multiple_calls", variant="control") + _r("single_call", "single_call", variant="flag"), 2, "inconclusive"),
+        ("parallel_tool_calls_false", _r("multiple_calls", "multiple_calls", variant="control") + _r("single_call", "single_call", variant="flag"), 2, "yes"),
+        ("parallel_tool_calls_false", _r("multiple_calls", variant="control") + _r("multiple_calls", variant="flag"), 3, "no"),
+        ("streamed_truncation", _r("truncated"), 1, "n/a (behaviour record)"),
     ],
 )
-def test_verdict_never_over_claims(name, results, expected):
-    assert verdict(name, results) == expected
+def test_verdict_never_over_claims(name, results, repeats, expected):
+    assert verdict(name, results, repeats) == expected
 
 
 def test_parallel_calls_are_validated():
@@ -247,8 +257,8 @@ def test_full_run_against_recorded_replies(tmp_path, monkeypatch):
     assert report["requests"] == len(sent) == 2 * 8 + 2 + 3 and report["stopped"] is None
     assert report["model"] == "test model"
     for name in ("named_tool_choice", "tool_choice_required", "strict_schema", "response_format_json_schema", "streamed_named_call", "parallel_tool_calls_false"):
-        assert verdict(name, checks[name]) == "yes", name
-    assert verdict("strict_schema_enforced", checks["strict_schema_enforced"]) == "not refuted"
+        assert verdict(name, checks[name], 2) == "yes", name
+    assert verdict("strict_schema_enforced", checks["strict_schema_enforced"], 2) == "not refuted"
     assert checks["streamed_truncation"][0]["result"] == "truncated"
     assert checks["ttfa_feature_off"][0]["n"] == 2
     assert all(b["model"] == "m" for b in sent)
@@ -380,10 +390,10 @@ def test_truncated_samples_never_count_as_support(tmp_path, monkeypatch):
     main(["--base-url", "http://192.0.2.1/v1", "--model", "m", "--out", str(tmp_path / "r"), "--repeats", "1", "--max-requests", "8"])
     checks = json.loads((tmp_path / "r.json").read_text())["checks"]
     assert checks["response_format_json_schema"][0]["result"] == "truncated"
-    assert verdict("response_format_json_schema", checks["response_format_json_schema"]) == "no"
+    assert verdict("response_format_json_schema", checks["response_format_json_schema"], 1) == "no"
     flagged = [r for r in checks["parallel_tool_calls_false"] if r["variant"] == "flag"]
     assert flagged[0]["result"] == "truncated"
-    assert verdict("parallel_tool_calls_false", checks["parallel_tool_calls_false"]) == "inconclusive"
+    assert verdict("parallel_tool_calls_false", checks["parallel_tool_calls_false"], 1) == "inconclusive"
 
 
 @pytest.mark.parametrize("chunk", [{"choices": {}}, {"choices": [{"delta": []}]}, {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": []}]}}]}])
@@ -537,3 +547,136 @@ def test_result_finishing_after_final_read_is_timeout(monkeypatch, late_phase):
                            timeout=0.5, max_requests=1, guard_cmd=None)
     status, payload, _first, elapsed = probe_mod.Probe(args, "").post({"messages": []})
     assert status == "timeout" and payload is None and elapsed == 1.0
+
+
+def _good_replies(req, timeout):
+    body = json.loads(req.data)
+    if "twice" in body["messages"][-1]["content"]:
+        return _Resp(_two_calls_unless_flagged(body))
+    return _Resp(_reply({"content": None, "tool_calls": [{"function": {"name": "decide_turn", "arguments": GOOD}}]}, "tool_calls"))
+
+
+@pytest.mark.parametrize("budget, check, row", [
+    (1, "named_tool_choice", "| `named_tool_choice` | exactly_one | inconclusive |"),
+    # named, required, then one control/flag pair: one pair out of two repeats is not a "yes".
+    (4, "parallel_tool_calls_false", "| `parallel_tool_calls_false` | control:multiple_calls, flag:single_call | inconclusive |"),
+])
+def test_a_budget_cut_check_is_inconclusive_not_yes(tmp_path, monkeypatch, budget, check, row):
+    monkeypatch.setattr("scripts.probe_message_save_capability._open_response", _good_replies)
+    code = main(["--base-url", "http://192.0.2.1/v1", "--model", "m", "--out", str(tmp_path / "r"),
+                 "--repeats", "3" if budget == 1 else "2", "--max-requests", str(budget)])
+    report = json.loads((tmp_path / "r.json").read_text())
+    assert code == 3 and report["requests"] == budget and check in report["checks"]
+    md = (tmp_path / "r.md").read_text()
+    assert row in md and "| yes |" not in md
+
+
+def _sse_bytes(args_bytes):
+    head = b'data: {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"name": "decide_turn", "arguments": "'
+    return [head + args_bytes + b'"}}]}, "finish_reason": null}]}\n', *_sse(_finish("tool_calls"))]
+
+
+def test_an_invalid_utf8_byte_inside_call_arguments_is_bad_chunk():
+    args = b'{\\"action\\": \\"propose_save\\", \\"text\\": \\"Message for S\xffm\\"}'
+    assert classify_stream(assemble_stream(_sse_bytes(args))) == "bad_chunk"
+
+
+def test_a_correctly_encoded_replacement_character_is_valid_text():
+    args = '{\\"action\\": \\"propose_save\\", \\"text\\": \\"Message for S�m\\"}'.encode()
+    assembled = assemble_stream(_sse_bytes(args))
+    assert classify_stream(assembled) == "exactly_one"
+    assert json.loads(assembled["calls"][0]["arguments"])["text"] == "Message for S�m"
+
+
+def _http_server(respond):
+    """Loopback HTTP server recording each request's path and headers; `respond(port)` gives (code, headers, body)."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    hits = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            hits.append((self.path, dict(self.headers)))
+            code, headers, body = respond(self.server.server_address[1])
+            self.send_response(code)
+            for key, value in headers.items():
+                self.send_header(key, value)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    return server, hits
+
+
+_OK_BODY = json.dumps(_reply({"content": None, "tool_calls": [{"function": {"name": "decide_turn", "arguments": GOOD}}]}, "tool_calls")).encode()
+
+
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+@pytest.mark.parametrize("target", ["other_origin", "same_origin"])
+def test_no_redirect_is_followed_and_no_target_is_contacted(code, target):
+    from scripts import probe_message_save_capability as probe_mod
+
+    other, other_hits = _http_server(lambda port: (200, {}, _OK_BODY))
+    other_port = other.server_address[1]
+
+    def redirect(port):
+        dest = other_port if target == "other_origin" else port
+        return code, {"Location": f"http://127.0.0.1:{dest}/v1/elsewhere"}, b""
+
+    origin, origin_hits = _http_server(redirect)
+    args = SimpleNamespace(model="m", extra_body={}, base_url=f"http://127.0.0.1:{origin.server_address[1]}/v1",
+                           timeout=5, max_requests=2, guard_cmd=None)
+    try:
+        probe = probe_mod.Probe(args, "sk-fixture-not-real")
+        status, payload, _first, _total = probe.post({"messages": []})
+    finally:
+        origin.shutdown(), other.shutdown()
+        origin.server_close(), other.server_close()
+    assert status == code and payload is None and probe.requests == 1
+    assert [path for path, _ in origin_hits] == ["/v1/chat/completions"] and other_hits == []
+
+
+def test_direct_requests_and_environment_proxies_still_work(monkeypatch):
+    from scripts import probe_message_save_capability as probe_mod
+
+    server, hits = _http_server(lambda port: (200, {}, _OK_BODY))
+    port = server.server_address[1]
+    args = SimpleNamespace(model="m", extra_body={}, timeout=5, max_requests=2, guard_cmd=None)
+    for name in ("no_proxy", "NO_PROXY", "http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    try:
+        args.base_url = f"http://127.0.0.1:{port}/v1"
+        direct = probe_mod.Probe(args, "").post({"messages": []})
+        monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{port}")
+        args.base_url = "http://192.0.2.1/v1"  # unreachable: only the proxy can answer
+        proxied = probe_mod.Probe(args, "").post({"messages": []})
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert direct[0] == proxied[0] == 200
+    assert [path for path, _ in hits] == ["/v1/chat/completions", "http://192.0.2.1/v1/chat/completions"]
+
+
+def test_https_keeps_default_certificate_verification(monkeypatch):
+    import ssl
+    from scripts import probe_message_save_capability as probe_mod
+
+    seen = []
+
+    def no_connect(*args, **kwargs):
+        seen.append(kwargs.get("context"))
+        raise OSError("not connecting in tests")
+
+    monkeypatch.setattr(probe_mod.http.client, "HTTPSConnection", no_connect)
+    args = SimpleNamespace(model="m", extra_body={}, base_url="https://192.0.2.1/v1", timeout=5, max_requests=1, guard_cmd=None)
+    status = probe_mod.Probe(args, "").post({"messages": []})[0]
+    assert status == "connection_error" and len(seen) == 1
+    # None lets http.client build its default verifying context; newer Pythons pass that context in.
+    assert seen[0] is None or (seen[0].verify_mode == ssl.CERT_REQUIRED and seen[0].check_hostname)

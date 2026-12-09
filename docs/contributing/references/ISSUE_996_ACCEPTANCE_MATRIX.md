@@ -152,5 +152,10 @@ present, otherwise the inline rows on `test_caller_message_request`.
   rejected after parsing and response cleanup too. DNS resolution and initial TCP connection
   establishment/address iteration happen before socket registration and cannot be interrupted
   by this watchdog; urllib's connection timeout still applies.
+  The probe refuses every redirect, so no request (or API key) follows a 3xx to another URL;
+  proxy settings from the environment and default certificate verification are
+  unchanged. A check reports "yes" or "not refuted" only after every requested repeat has run,
+  in both parallel-call cohorts; a budget- or guard-cut check is "inconclusive". Streamed
+  replies are decoded as strict UTF-8, and an invalid byte is `bad_chunk`.
 - `tests/qualification/message_save_receiver.py` is the reference receiver behind `RX-01`, `RX-02`
   and `LQ-02` (test and qualification use only).

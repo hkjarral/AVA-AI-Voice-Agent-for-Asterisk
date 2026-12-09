@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Interrupt the message-save capability probe connected TLS, response headers and body with one socket watchdog, reject late results, and clean up each watchdog. DNS resolution and initial TCP establishment/address iteration remain outside watchdog cancellation.
+- Make the message-save capability probe refuse every HTTP redirect (any 3xx is recorded as rejected and no redirect target is contacted), report a check as inconclusive until every requested repeat has run (including both parallel-call cohorts), and decode streamed replies as strict UTF-8 so an invalid byte is recorded as `bad_chunk`.
 
 - Declare and enable the Deepgram STT and OpenAI LLM adapters in the CAMB AI golden configuration so its routed pipeline resolves with the required provider keys.
 - Declare and enable the OpenAI LLM adapter in the local-hybrid golden configuration so its routed pipeline resolves with `OPENAI_API_KEY`.

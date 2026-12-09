@@ -13,8 +13,9 @@ below sends a real request and classifies the actual reply:
   part of perceived TTFA: STT endpointing and TTS first audio come on top.
 
 Stdlib only, so it runs on any host next to the endpoint. The API key is read from the named
-environment variable and is never written out. Samples show behaviour, not a guarantee:
-"yes" needs every repeat to agree, and checks that cannot be judged report "inconclusive".
+environment variable and is never written out. Every redirect is refused, so the key never
+follows one to another URL. Samples show behaviour, not a guarantee: "yes" needs every requested repeat
+to complete and agree, and checks that cannot be judged report "inconclusive".
 
 Usage:
     MY_KEY=... python3 scripts/probe_message_save_capability.py --base-url http://127.0.0.1:<port>/v1 \
@@ -170,7 +171,11 @@ def assemble_stream(lines):
     """Fold OpenAI-style SSE `data:` lines into content, tool calls and finish state."""
     out = {"content": "", "reasoning": "", "calls": {}, "finish_reason": None, "done": False, "error": None}
     for raw in lines:
-        line = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
+        try:
+            line = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+        except UnicodeDecodeError:  # replacement text could otherwise parse as a valid call
+            out["error"] = "bad_chunk"
+            continue
         line = line.strip()
         if not line.startswith("data:"):
             continue
@@ -291,6 +296,13 @@ class _ResponseDeadline:
             sock.close()
 
 
+class _RejectRedirects(urllib.request.HTTPRedirectHandler):
+    """Every 3xx becomes an HTTPError: no second request, so the key never follows a redirect."""
+
+    def redirect_request(self, *args):
+        return None
+
+
 @contextmanager
 def _open_response(req, timeout):
     deadline = _ResponseDeadline(timeout)
@@ -305,8 +317,9 @@ def _open_response(req, timeout):
                                 context=self._context)
 
     try:
-        # Keep urllib's standard proxy, redirect, and certificate-verification handlers.
-        with urllib.request.build_opener(HTTPHandler(), HTTPSHandler()).open(req, timeout=timeout) as response:
+        # Keep urllib's standard proxy and certificate-verification handlers; refuse every redirect.
+        opener = urllib.request.build_opener(HTTPHandler(), HTTPSHandler(), _RejectRedirects())
+        with opener.open(req, timeout=timeout) as response:
             yield response
     except Exception:
         deadline.check()
@@ -552,8 +565,11 @@ SUPPORTED = {
 CHECKS = [*SUPPORTED, "parallel_tool_calls_false", "strict_schema_enforced", "streamed_truncation", "streamed_client_timeout"]
 
 
-def verdict(name, results):
-    """Summarise samples without over-claiming: "yes" only when every sample agrees."""
+def verdict(name, results, repeats):
+    """Summarise samples without over-claiming: "yes" only when all `repeats` samples ran and agree.
+
+    An out-of-enum value or a flagged multiple call is "no" at any count; anything else short of `repeats` is "inconclusive".
+    """
     observed = [r.get("result") for r in results]
     if name in ("streamed_truncation", "streamed_client_timeout"):
         return "n/a (behaviour record)"
@@ -561,15 +577,19 @@ def verdict(name, results):
         if "invalid_enum" in observed:
             return "no"
         # Ignoring the nudge may just be the model obeying the schema text, not enforcement.
-        return "not refuted" if observed and all(r == "exactly_one" for r in observed) else "inconclusive"
+        complete = len(observed) >= repeats and all(r == "exactly_one" for r in observed)
+        return "not refuted" if observed and complete else "inconclusive"
     if name == "parallel_tool_calls_false":
         control = [r.get("result") for r in results if r.get("variant") == "control"]
         flagged = [r.get("result") for r in results if r.get("variant") == "flag"]
         if "multiple_calls" in flagged:
             return "no"
-        if "multiple_calls" not in control or not flagged or any(r != "single_call" for r in flagged):
+        if (len(control) < repeats or len(flagged) < repeats or "multiple_calls" not in control
+                or not flagged or any(r != "single_call" for r in flagged)):
             return "inconclusive"
         return "yes"
+    if len(observed) < repeats:
+        return "inconclusive"
     ok = SUPPORTED[name]
     hits = [r in ok for r in observed]
     if hits and all(hits):
@@ -596,7 +616,7 @@ def render_markdown(report):
         if name == "ttfa_feature_off":
             continue
         observed = [(f"{r['variant']}:" if r.get("variant") else "") + str(r.get("result")) for r in results]
-        lines.append(f"| `{name}` | {', '.join(observed)} | {verdict(name, results)} |")
+        lines.append(f"| `{name}` | {', '.join(observed)} | {verdict(name, results, report['repeats'])} |")
     ttfa = (report["checks"].get("ttfa_feature_off") or [{}])[0]
     lines += [
         "",
