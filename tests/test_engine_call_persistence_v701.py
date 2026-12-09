@@ -358,25 +358,19 @@ async def test_outbound_setup_saves_skip_session_already_in_cleanup(
                 return {"value": channel_vars[var_name]}
         return {"status": 404}
 
-    class _StopAfterOutboundSetup(BaseException):
-        pass
-
-    async def stop_after_outbound(_call_id):
-        raise _StopAfterOutboundSetup()
-
     engine._set_outbound_agent_channel_vars = AsyncMock(side_effect=set_agent_vars)
-    engine._export_config_metrics = AsyncMock(side_effect=stop_after_outbound)
+    engine._export_config_metrics = AsyncMock()
     engine.ari_client = SimpleNamespace(
         create_bridge=AsyncMock(return_value="bridge-1"),
         add_channel_to_bridge=AsyncMock(return_value=True),
         send_command=AsyncMock(side_effect=send_command),
     )
 
-    with pytest.raises(_StopAfterOutboundSetup):
-        await engine._handle_caller_stasis_start_hybrid(
-            channel_id,
-            {"id": channel_id, "caller": {"name": "6789", "number": ""}},
-        )
+    await engine._handle_caller_stasis_start_hybrid(
+        channel_id,
+        {"id": channel_id, "caller": {"name": "6789", "number": ""}},
+    )
+    engine._export_config_metrics.assert_not_awaited()
 
     if cleanup_mode == "removed":
         if race_point == "preseed_write":

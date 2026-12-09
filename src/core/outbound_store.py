@@ -343,46 +343,54 @@ class OutboundStore:
             if "context" not in acols:
                 cur.execute("ALTER TABLE outbound_attempts ADD COLUMN context TEXT")
             if "agent_routing_method" not in acols:
-                cur.execute("ALTER TABLE outbound_attempts ADD COLUMN agent_routing_method TEXT")
-                if (
-                    {"ended_at_utc", "lead_id", "campaign_id"}.issubset(acols)
-                    and {"context_override", "campaign_id"}.issubset(lcols)
-                ):
-                    # Backfill unfinished attempts from the routing in effect at
-                    # migration time so later campaign edits cannot rebind them.
-                    cur.execute(
-                        """
-                        UPDATE outbound_attempts
-                        SET agent_routing_method = (
-                            SELECT
-                                CASE
-                                    WHEN LOWER(TRIM(COALESCE(
-                                        CASE
-                                            WHEN TRIM(COALESCE(l.context_override, '')) != ''
-                                            THEN l.agent_routing_method
-                                            ELSE c.agent_routing_method
-                                        END,
-                                        ''
-                                    ))) IN ('ai_agent', 'ai_context')
-                                    THEN LOWER(TRIM(
-                                        CASE
-                                            WHEN TRIM(COALESCE(l.context_override, '')) != ''
-                                            THEN l.agent_routing_method
-                                            ELSE c.agent_routing_method
-                                        END
-                                    ))
-                                    ELSE 'ai_context'
-                                END
-                            FROM outbound_leads l
-                            JOIN outbound_campaigns c ON c.id = l.campaign_id
-                            WHERE l.id = outbound_attempts.lead_id
-                              AND c.id = outbound_attempts.campaign_id
-                            LIMIT 1
+                cur.execute("SAVEPOINT outbound_attempt_routing_snapshot")
+                try:
+                    cur.execute("ALTER TABLE outbound_attempts ADD COLUMN agent_routing_method TEXT")
+                    if (
+                        {"ended_at_utc", "lead_id", "campaign_id"}.issubset(acols)
+                        and {"context_override", "campaign_id"}.issubset(lcols)
+                    ):
+                        # Backfill unfinished attempts from the routing in effect at
+                        # migration time so later campaign edits cannot rebind them.
+                        cur.execute(
+                            """
+                            UPDATE outbound_attempts
+                            SET agent_routing_method = (
+                                SELECT
+                                    CASE
+                                        WHEN LOWER(TRIM(COALESCE(
+                                            CASE
+                                                WHEN TRIM(COALESCE(l.context_override, '')) != ''
+                                                THEN l.agent_routing_method
+                                                ELSE c.agent_routing_method
+                                            END,
+                                            ''
+                                        ))) IN ('ai_agent', 'ai_context')
+                                        THEN LOWER(TRIM(
+                                            CASE
+                                                WHEN TRIM(COALESCE(l.context_override, '')) != ''
+                                                THEN l.agent_routing_method
+                                                ELSE c.agent_routing_method
+                                            END
+                                        ))
+                                        ELSE 'ai_context'
+                                    END
+                                FROM outbound_leads l
+                                JOIN outbound_campaigns c ON c.id = l.campaign_id
+                                WHERE l.id = outbound_attempts.lead_id
+                                  AND c.id = outbound_attempts.campaign_id
+                                LIMIT 1
+                            )
+                            WHERE ended_at_utc IS NULL
+                              AND agent_routing_method IS NULL
+                            """
                         )
-                        WHERE ended_at_utc IS NULL
-                          AND agent_routing_method IS NULL
-                        """
-                    )
+                except Exception:
+                    cur.execute("ROLLBACK TO SAVEPOINT outbound_attempt_routing_snapshot")
+                    cur.execute("RELEASE SAVEPOINT outbound_attempt_routing_snapshot")
+                    raise
+                else:
+                    cur.execute("RELEASE SAVEPOINT outbound_attempt_routing_snapshot")
             if "provider" not in acols:
                 cur.execute("ALTER TABLE outbound_attempts ADD COLUMN provider TEXT")
         except Exception:

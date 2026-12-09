@@ -146,3 +146,45 @@ async def test_hangup_channel_checks_ari_response_status(response, expected):
     client = _client(response)
 
     assert await client.hangup_channel("chan-1") is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["payload", "unicode", "timeout"])
+async def test_set_channel_var_result_preserves_known_rejection_when_body_fails(failure):
+    import asyncio
+    import aiohttp
+    from unittest.mock import Mock
+
+    errors = {
+        "payload": aiohttp.ClientPayloadError("truncated response"),
+        "unicode": UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid"),
+        "timeout": asyncio.TimeoutError(),
+    }
+    response = AsyncMock()
+    response.status = 409
+    response.text.side_effect = errors[failure]
+    response.__aenter__.return_value = response
+    client = ARIClient.__new__(ARIClient)
+    client.http_url = "http://asterisk.invalid/ari"
+    client.http_session = Mock()
+    client.http_session.request.return_value = response
+
+    assert await client.set_channel_var_result("chan-1", "AAVA_OUTBOUND", "1") == (False, 409)
+
+
+@pytest.mark.asyncio
+async def test_set_channel_var_result_does_not_suppress_body_read_cancellation():
+    import asyncio
+    from unittest.mock import Mock
+
+    response = AsyncMock()
+    response.status = 409
+    response.text.side_effect = asyncio.CancelledError()
+    response.__aenter__.return_value = response
+    client = ARIClient.__new__(ARIClient)
+    client.http_url = "http://asterisk.invalid/ari"
+    client.http_session = Mock()
+    client.http_session.request.return_value = response
+
+    with pytest.raises(asyncio.CancelledError):
+        await client.set_channel_var_result("chan-1", "AAVA_OUTBOUND", "1")

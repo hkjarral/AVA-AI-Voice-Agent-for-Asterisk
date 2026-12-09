@@ -190,7 +190,7 @@ def test_consent_gate_enabled_rejects_corrupt_values(raw):
             {"status": 404, "reason": '{"message":"Channel not found"}'},
             ("channel_missing", ""),
         ),
-        ({"status": 404}, ("channel_missing", "")),
+        ({"status": 404}, ("indeterminate", "")),
         ({"status": 500, "reason": "server error"}, ("indeterminate", "")),
         ({"status": 302, "reason": "redirect"}, ("indeterminate", "")),
         ({"status": 400, "reason": "bad request"}, ("indeterminate", "")),
@@ -1183,3 +1183,365 @@ async def test_hybrid_attach_fails_closed_when_attempt_routing_snapshot_missing(
     saved_lead = (await store.list_leads(campaign_id))["leads"][0]
     assert saved_lead["state"] == "failed"
     assert saved_lead["last_outcome"] == "error"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("required", [False, True])
+async def test_unclassified_variable_404_is_not_confirmed_channel_loss(required):
+    engine = _make_engine()
+    engine.ari_client.set_channel_var_result = AsyncMock(return_value=(None, 500))
+    original_read = engine.ari_client.send_command
+
+    async def read(method, resource, **kwargs):
+        if method == "GET" and kwargs.get("params", {}).get("variable") == "AAVA_LEAD_NAME":
+            return {"status": 404, "reason": "<failed to read response body>"}
+        return await original_read(method, resource, **kwargs)
+
+    engine.ari_client.send_command = AsyncMock(side_effect=read)
+    outcome = await engine._apply_outbound_safety_net_var(
+        "channel-1", "AAVA_LEAD_NAME", "fixture", required=required
+    )
+    assert outcome == "unconfirmed"
+
+
+@pytest.mark.asyncio
+async def test_unclassified_optional_variable_404_does_not_hang_up_live_call():
+    engine = _make_engine()
+    original_write = engine.ari_client.set_channel_var_result
+    original_read = engine.ari_client.send_command
+
+    async def write(channel, variable, value):
+        if variable == "AAVA_LEAD_NAME":
+            return (None, 500)
+        return await original_write(channel, variable, value)
+
+    async def read(method, resource, **kwargs):
+        if method == "GET" and kwargs.get("params", {}).get("variable") == "AAVA_LEAD_NAME":
+            return {"status": 404, "reason": "<failed to read response body>"}
+        return await original_read(method, resource, **kwargs)
+
+    engine.ari_client.set_channel_var_result = write
+    engine.ari_client.send_command = AsyncMock(side_effect=read)
+    await engine._handle_outbound_answered(
+        "channel-1", {"id": "channel-1"}, ["outbound", "attempt-1"]
+    )
+    engine.ari_client.continue_in_dialplan.assert_awaited_once()
+    engine.ari_client.hangup_channel.assert_not_awaited()
+
+
+class _AdmissionProbeStopped(BaseException):
+    """Stop after the real profile save, without running unrelated media setup."""
+
+
+def _make_admission_ownership_engine():
+    engine = _make_engine()
+    engine.conversation_coordinator = None
+    engine._publish_live_status_soon = Mock()
+    engine._resolve_session_tool_runtime = Mock()
+    engine._should_use_local_vad = Mock(return_value=False)
+    engine._get_provider_kind = Mock(return_value="deepgram")
+    engine._export_config_metrics = AsyncMock()
+    engine._hydrate_transport_from_dialplan = AsyncMock()
+    engine._detect_caller_codec = AsyncMock()
+    engine._hydrate_vicidial_session = AsyncMock()
+    engine.transport_orchestrator = SimpleNamespace(
+        agent_store=SimpleNamespace(default_slug=Mock(return_value="default_agent")),
+        get_context_config=Mock(return_value=None),
+    )
+    engine.ari_client.create_bridge = AsyncMock(return_value="bridge-1")
+    engine.ari_client.add_channel_to_bridge = AsyncMock(return_value=True)
+
+    async def save(session, **kwargs):
+        import inspect
+        await Engine._save_session(engine, session, **kwargs)
+        if inspect.currentframe().f_back.f_code.co_name == "_resolve_audio_profile":
+            raise _AdmissionProbeStopped()
+
+    engine._save_session = save
+    return engine
+
+
+async def _retire_admission_owner(engine):
+    session = await engine.session_store.get_by_call_id("channel-1")
+    if session is not None:
+        session.cleanup_in_progress = True
+        session.cleanup_completed = True
+        await engine.session_store.remove_call("channel-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retire_during", ["routing_write", "metadata_read"])
+async def test_admission_cleanup_during_outbound_hydration_does_not_restore_capacity(retire_during):
+    engine = _make_admission_ownership_engine()
+    engine._handle_caller_stasis_start_hybrid = Engine._handle_caller_stasis_start_hybrid.__get__(engine, Engine)
+    engine._resolve_audio_profile = Engine._resolve_audio_profile.__get__(engine, Engine)
+    retired = []
+
+    async def retire():
+        if not retired:
+            retired.append(await engine.session_store.get_by_call_id("channel-1"))
+            await _retire_admission_owner(engine)
+
+    async def write(*args, **kwargs):
+        if retire_during == "routing_write":
+            await retire()
+        return True
+
+    async def read(_method, _resource, params=None, **kwargs):
+        variable = (params or {}).get("variable")
+        if variable == "AAVA_OUTBOUND":
+            return {"value": "1"}
+        if variable == "AAVA_OUTBOUND_PHONE" and retire_during == "metadata_read":
+            await retire()
+        # Missing attempt/correlation variables exercise the new channel-map fallback.
+        return {"value": ""}
+
+    engine.ari_client.set_channel_var.side_effect = write
+    engine.ari_client.send_command.side_effect = read
+    try:
+        await engine._handle_caller_stasis_start_hybrid(
+            "channel-1", {"id": "channel-1", "state": "Up", "caller": {"name": "Synthetic", "number": "97801"}}
+        )
+    except _AdmissionProbeStopped:
+        pass
+
+    assert len(retired) == 1 and retired[0] is not None
+    assert await engine.session_store.count_active_outbound_calls("campaign-1") == 0
+    assert await engine.session_store.get_by_call_id("channel-1") is None
+    engine._export_config_metrics.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retire_during", ["AI_CONTEXT", "AI_AGENT"])
+async def test_admission_cleanup_during_profile_reads_does_not_restore_capacity(retire_during):
+    engine = _make_admission_ownership_engine()
+    session = CallSession(call_id="channel-1", caller_channel_id="channel-1", is_outbound=True)
+    session.outbound_campaign_id = "campaign-1"
+    await engine.session_store.upsert_call(session)
+
+    async def read(_method, _resource, params=None, **kwargs):
+        if (params or {}).get("variable") == retire_during:
+            await _retire_admission_owner(engine)
+        return {"value": ""}
+
+    engine.ari_client.send_command.side_effect = read
+    try:
+        await Engine._resolve_audio_profile(engine, session, "channel-1")
+    except _AdmissionProbeStopped:
+        pass
+
+    assert await engine.session_store.count_active_outbound_calls("campaign-1") == 0
+    assert await engine.session_store.get_by_call_id("channel-1") is None
+
+
+@pytest.mark.asyncio
+async def test_admission_cleanup_during_destination_read_does_not_restore_capacity():
+    engine = _make_admission_ownership_engine()
+    session = CallSession(call_id="channel-1", caller_channel_id="channel-1", is_outbound=True)
+    session.outbound_campaign_id = "campaign-1"
+    await engine.session_store.upsert_call(session)
+    engine.providers = {"deepgram": object()}
+    engine._assign_session_provider = Mock()
+
+    async def read(*args, **kwargs):
+        await _retire_admission_owner(engine)
+        return {"value": "deepgram"}
+
+    engine.ari_client.send_command.side_effect = read
+    await Engine._select_stasis_destination(engine, session, "channel-1")
+
+    assert await engine.session_store.count_active_outbound_calls("campaign-1") == 0
+    assert await engine.session_store.get_by_call_id("channel-1") is None
+
+
+@pytest.mark.asyncio
+async def test_admission_profile_save_keeps_current_outbound_owner_counted():
+    engine = _make_admission_ownership_engine()
+    session = CallSession(call_id="channel-1", caller_channel_id="channel-1", is_outbound=True)
+    session.outbound_campaign_id = "campaign-1"
+    await engine.session_store.upsert_call(session)
+    engine.ari_client.send_command = AsyncMock(return_value={"value": ""})
+
+    try:
+        await Engine._resolve_audio_profile(engine, session, "channel-1")
+    except _AdmissionProbeStopped:
+        pass
+
+    assert await engine.session_store.get_by_call_id("channel-1") is session
+    assert await engine.session_store.count_active_outbound_calls("campaign-1") == 1
+
+
+def _make_full_profile_ownership_engine():
+    from src.core.no_input_watchdog import NoInputWatchdog
+    engine = _make_admission_ownership_engine()
+    engine._save_session = Engine._save_session.__get__(engine, Engine)
+    engine._agent_provider_text = Mock(return_value={"greeting": "Lab greeting"})
+    context = SimpleNamespace(
+        agent_slug="sales", no_input={"outbound_enabled": True},
+        tool_configs=None, connection_audio=None, provider="", pipeline="lab_pipeline",
+        email_recipient=None, email_from=None, email_enabled=False,
+        greeting="Lab greeting", prompt="Lab prompt", background_music=None,
+    )
+    transport = SimpleNamespace(
+        context="sales", profile_name="lab", wire_encoding="mulaw", wire_sample_rate=8000,
+        provider_input_encoding="mulaw", provider_input_sample_rate=8000,
+        provider_output_encoding="mulaw", provider_output_sample_rate=8000,
+    )
+    engine.transport_orchestrator = SimpleNamespace(
+        agent_store=SimpleNamespace(default_slug=Mock(return_value="sales")),
+        get_context_config=Mock(return_value=context),
+        resolve_transport=Mock(return_value=transport),
+    )
+    engine.no_input_watchdog = NoInputWatchdog(AsyncMock(return_value=True), AsyncMock())
+    return engine, context, transport
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retire_during_reads", [False, True])
+async def test_admission_full_profile_watchdog_keeps_only_current_owner(retire_during_reads):
+    engine, _context, transport = _make_full_profile_ownership_engine()
+    session = CallSession(call_id="channel-1", caller_channel_id="channel-1", is_outbound=True)
+    session.outbound_campaign_id = "campaign-1"
+    await engine.session_store.upsert_call(session)
+
+    async def read(_method, _resource, params=None, **kwargs):
+        variable = (params or {}).get("variable")
+        if variable == "AI_AGENT" and retire_during_reads:
+            await _retire_admission_owner(engine)
+        return {"value": "sales" if variable == "AI_AGENT" else ""}
+
+    engine.ari_client.send_command.side_effect = read
+    try:
+        # Complete real profile setup with a valid Agent and real watchdog;
+        # no first-save sentinel or invalid-context early return.
+        await Engine._resolve_audio_profile(engine, session, "channel-1")
+        assert await engine.session_store.count_active_outbound_calls("campaign-1") == (0 if retire_during_reads else 1)
+        assert engine.no_input_watchdog.has_call("channel-1") is (not retire_during_reads)
+        if not retire_during_reads:
+            assert session.transport_profile is transport
+    finally:
+        await engine.no_input_watchdog.stop("channel-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replacement", [False, True])
+async def test_admission_watchdog_rechecks_owner_after_prior_timer_cancellation(replacement):
+    from src.core.no_input_watchdog import NoInputPolicy
+    engine, context, _transport = _make_full_profile_ownership_engine()
+    session = CallSession(call_id="channel-1", caller_channel_id="channel-1", is_outbound=True)
+    session.outbound_campaign_id = "campaign-1"
+    await engine.session_store.upsert_call(session)
+    watchdog = engine.no_input_watchdog
+    cancellation_ran = []
+    replacement_states = []
+
+    async def run_until_cancelled(state):
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            if not cancellation_ran:
+                cancellation_ran.append(True)
+                await _retire_admission_owner(engine)
+                if replacement:
+                    new_session = CallSession(call_id="channel-1", caller_channel_id="channel-1", is_outbound=True)
+                    new_session.outbound_campaign_id = "campaign-1"
+                    await engine.session_store.upsert_call(new_session)
+                    policy = NoInputPolicy.from_mapping({"outbound_enabled": True, "initial_timeout_sec": 45})
+                    await watchdog.register("channel-1", policy, is_outbound=True)
+                    replacement_states.append(watchdog._states["channel-1"])
+            raise
+
+    watchdog._run = run_until_cancelled
+    await watchdog.register("channel-1", NoInputPolicy.from_mapping({"outbound_enabled": True}), is_outbound=True)
+    await asyncio.sleep(0)  # Prior timer must be running before register cancels it.
+    try:
+        await engine._configure_no_input_watchdog(session, context)
+        assert cancellation_ran
+        if replacement:
+            assert watchdog._states.get("channel-1") is replacement_states[0]
+            assert await engine.session_store.count_active_outbound_calls("campaign-1") == 1
+        else:
+            assert not watchdog.has_call("channel-1")
+            assert await engine.session_store.count_active_outbound_calls("campaign-1") == 0
+    finally:
+        await watchdog.stop("channel-1")
+
+
+@pytest.mark.asyncio
+async def test_admission_failed_pipeline_after_cleanup_does_not_restore_capacity():
+    engine = _make_admission_ownership_engine()
+    engine._save_session = Engine._save_session.__get__(engine, Engine)
+    session = CallSession(call_id="channel-1", caller_channel_id="channel-1", is_outbound=True)
+    session.outbound_campaign_id = "campaign-1"
+    await engine.session_store.upsert_call(session)
+    engine._handle_provider_start_failure = AsyncMock()
+
+    async def read(*args, **kwargs):
+        await _retire_admission_owner(engine)
+        return {"value": "missing_pipeline"}
+
+    engine.ari_client.send_command.side_effect = read
+    result = await Engine._select_stasis_destination(engine, session, "channel-1")
+    assert result is False
+    assert session.pipeline_resolution_error
+    assert await engine.session_store.count_active_outbound_calls("campaign-1") == 0
+    assert await engine.session_store.get_by_call_id("channel-1") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("helper", ["connection_start", "connection_stop", "background_music", "talk_detect", "provider_failure"])
+async def test_admission_helper_late_save_does_not_restore_capacity(helper):
+    engine = _make_admission_ownership_engine()
+    engine._save_session = Engine._save_session.__get__(engine, Engine)
+    session = CallSession(call_id="channel-1", caller_channel_id="channel-1", bridge_id="bridge-1", is_outbound=True)
+    session.outbound_campaign_id = "campaign-1"
+    await engine.session_store.upsert_call(session)
+
+    async def late_response(*args, **kwargs):
+        await _retire_admission_owner(engine)
+        return True
+
+    if helper == "connection_start":
+        engine.ari_client.play_media_on_channel_with_id = AsyncMock(side_effect=late_response)
+        await engine._start_connection_audio(session, "tone:ring")
+    elif helper == "connection_stop":
+        session.connection_audio_playback_id = "playback-1"
+        engine.ari_client.stop_playback = AsyncMock(side_effect=late_response)
+        await engine._stop_connection_audio(session, reason="test")
+    elif helper == "background_music":
+        engine.ari_client.send_command = AsyncMock(side_effect=late_response)
+        await engine._start_background_music(session, "lab")
+    elif helper == "talk_detect":
+        engine.config.barge_in = SimpleNamespace(pipeline_talk_detect_enabled=True)
+        engine._pipeline_forced = {}
+        engine.ari_client.set_channel_var = AsyncMock(side_effect=late_response)
+        await engine._enable_pipeline_talk_detect(session)
+    else:
+        await _retire_admission_owner(engine)
+        engine.config.on_provider_failure = "leave_open"
+        await engine._handle_provider_start_failure(session)
+
+    assert await engine.session_store.count_active_outbound_calls("campaign-1") == 0
+    assert await engine.session_store.get_by_call_id("channel-1") is None
+
+
+@pytest.mark.asyncio
+async def test_admission_retired_watchdog_helper_does_not_stop_replacement():
+    from src.core.no_input_watchdog import NoInputPolicy
+    engine, context, _transport = _make_full_profile_ownership_engine()
+    old = CallSession(call_id="channel-1", caller_channel_id="channel-1", is_outbound=True)
+    old.outbound_campaign_id = "campaign-1"
+    await engine.session_store.upsert_call(old)
+    await _retire_admission_owner(engine)
+    replacement = CallSession(call_id="channel-1", caller_channel_id="channel-1", is_outbound=True)
+    replacement.outbound_campaign_id = "campaign-1"
+    await engine.session_store.upsert_call(replacement)
+    watchdog = engine.no_input_watchdog
+    await watchdog.register("channel-1", NoInputPolicy.from_mapping({"outbound_enabled": True, "initial_timeout_sec": 45}), is_outbound=True)
+    replacement_state = watchdog._states["channel-1"]
+    try:
+        await engine._configure_no_input_watchdog(old, context)
+        assert await engine.session_store.get_by_call_id("channel-1") is replacement
+        assert watchdog._states.get("channel-1") is replacement_state
+    finally:
+        await watchdog.stop("channel-1")
