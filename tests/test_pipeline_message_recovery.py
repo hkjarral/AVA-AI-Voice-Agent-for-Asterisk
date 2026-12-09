@@ -18,6 +18,7 @@ from src.core.no_input_watchdog import NoInputPolicy
 from src.engine import Engine
 from src.pipelines.base import LLMComponent, LLMResponse
 from src.tools.base import Tool, ToolCategory, ToolDefinition, ToolParameter
+from src.tools.execution_history import record_in_call_tool_result
 from src.tools.registry import ToolRegistry
 
 from tests.test_pipeline_runner_lifecycle import _ResultStreamingStubSTT, _SilentTTS, _StubResolution
@@ -54,6 +55,7 @@ def _engine(session, tools_cfg=CFG, tool=None):
     registry = SimpleNamespace(get=lambda name: engine.tool if name == TOOL else None, canonicalize_tool_name=str)
     engine._tool_registry_for_session = lambda s: registry
     engine._message_recovery_calls = set()
+    engine._message_recovery_failed_args = {}
     engine.notes = []
     engine._queue_pipeline_transcript = lambda s, text, generation: engine.notes.append(text)
     return engine
@@ -84,6 +86,7 @@ async def _recover(engine, session, llm, *, reply=REPLY, finish="stop", tools=(T
         "Of course. I'll make sure Jordan knows to call you back.",
         "I'll save your message for Jordan.",
         "I'll note that down.",
+        "I'll note down your message.",
     ],
 )
 def test_claims(reply):
@@ -99,6 +102,7 @@ def test_claims(reply):
         "Sorry, I couldn't save that message.",
         "Jordan isn't available right now.",
         "I'll save a seat for you on Saturday.",  # a booking promise, not the message
+        "I'll note down your number.",  # a detail, not the message
     ],
 )
 def test_not_claims(reply):
@@ -113,6 +117,16 @@ async def test_a_claim_without_the_tool_recovers_one_call():
     result = await _recover(engine, session, llm)
     assert result["status"] == "success" and engine.tool.calls == [ARGS]
     assert llm.requests == [(ASK, TOOL)] and engine.notes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply, saved", [("I'll note down your message.", True), ("I'll save a seat for you.", False)])
+async def test_a_note_down_claim_recovers_and_a_booking_promise_does_not(reply, saved):
+    session = _session()
+    llm = _Recovering([_call()])
+    engine = _engine(session)
+    await _recover(engine, session, llm, reply=reply)
+    assert (llm.requests, engine.tool.calls) == (([(ASK, TOOL)], [ARGS]) if saved else ([], []))
 
 
 @pytest.mark.asyncio
@@ -440,6 +454,16 @@ CALLER_REQUEST_CASES = [
     # A pronoun with a to-infinitive is the object of the earlier verb ("want ... you to"), not a new subject.
     (["I don't want Sam to call and you to leave a message."], None),
     (["I don't want to call and you to take a message."], None),
+    # A comma before "or" keeps the refusal's scope over the coordinated verb; a new clause after it still asks.
+    (["I don't want to call, or leave a message."], None),
+    (["I don\u2019t want to call, or leave a message."], None),
+    (["I don't want to call or leave a message."], None),
+    (["Can you call Sam, or take a message?"], 0),
+    (["Sam asked me to call, or could you take a message?"], 0),
+    # A direct request after reported speech in the same clause still counts; reported speech alone does not.
+    (["Sam asked me to leave a message but could you take a message for him?"], 0),
+    (["Sam asked me to leave a message."], None),
+    (["Sam asked me to leave a message but I don't want to leave one."], None),
 ]
 
 
@@ -496,19 +520,49 @@ async def test_a_call_that_moved_to_another_conversation_saves_nothing_and_says_
     assert engine.tool.calls == [] and engine.notes == []
 
 
+OTHER = {**ARGS, "message": "Please bring the spare keys."}
+
+
+def _saved(params=ARGS, status="success"):
+    return {"name": TOOL, "status": status, "params": params}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "text, tool_calls, stale",
+    "text, failed, tool_calls, stale",
     [
-        (Engine.MESSAGE_RECOVERY_FAILED_NOTE, [{"name": TOOL, "status": "success"}], True),
-        (Engine.MESSAGE_RECOVERY_FAILED_NOTE, [{"name": TOOL, "status": "error"}], False),
-        (Engine.MESSAGE_RECOVERY_FAILED_NOTE, [], False),
-        ("Can I leave a message?", [{"name": TOOL, "status": "success"}], False),
+        (Engine.MESSAGE_RECOVERY_FAILED_NOTE, ARGS, [_saved()], True),  # the failed message itself was saved
+        (Engine.MESSAGE_RECOVERY_FAILED_NOTE, ARGS, [_saved(OTHER)], False),  # a different message was saved
+        (Engine.MESSAGE_RECOVERY_FAILED_NOTE, ARGS, [_saved({**ARGS, "message": "[REDACTED]"})], False),
+        (Engine.MESSAGE_RECOVERY_FAILED_NOTE, None, [_saved()], False),  # no tool call came back: nothing to match
+        (Engine.MESSAGE_RECOVERY_FAILED_NOTE, ARGS, [_saved(status="error")], False),
+        (Engine.MESSAGE_RECOVERY_FAILED_NOTE, ARGS, [], False),
+        ("Can I leave a message?", ARGS, [_saved()], False),
     ],
 )
-async def test_a_not_saved_note_is_dropped_when_the_message_was_saved_before_dispatch(text, tool_calls, stale):
+async def test_a_not_saved_note_is_dropped_only_when_that_message_was_saved_before_dispatch(
+    text, failed, tool_calls, stale
+):
     session = _session(tool_calls=tool_calls)
-    assert await _engine(session)._message_recovery_note_is_stale("c1", text) is stale
+    engine = _engine(session)
+    if failed:
+        engine._message_recovery_failed_args["c1"] = failed
+    assert await engine._message_recovery_note_is_stale("c1", text) is stale
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["no_tool_call", "tool_failed"])
+async def test_a_failed_recovery_keeps_its_arguments_only_when_it_had_some(outcome):
+    session = _session()
+
+    class _Failing(_SavingTool):
+        async def execute(self, parameters, context):
+            return {"status": "error", "message": "failed"}
+
+    engine = _engine(session, tool=_Failing())
+    await _recover(engine, session, _Recovering(None if outcome == "no_tool_call" else [_call()]))
+    assert engine.notes == [Engine.MESSAGE_RECOVERY_FAILED_NOTE]
+    assert engine._message_recovery_failed_args == ({} if outcome == "no_tool_call" else {"c1": ARGS})
 
 
 @pytest.mark.asyncio
@@ -672,6 +726,15 @@ async def test_failed_post_hangup_recovery_cannot_queue_a_live_turn():
     assert engine.notes==[] and engine.tool.calls==[]
 
 
+SAVED = {"message": "Call me back about Saturday."}
+
+
+def _queue_failed_note(engine, session, args=SAVED):
+    """What a recovery that failed to save ``args`` leaves behind."""
+    engine._message_recovery_failed_args[session.call_id] = args
+    engine._queue_pipeline_transcript(session, Engine.MESSAGE_RECOVERY_FAILED_NOTE, None)
+
+
 class _TranscriptLLM(LLMComponent):
     def __init__(self):
         self.transcripts = []
@@ -690,11 +753,11 @@ async def test_a_pending_not_saved_note_is_dropped_at_the_flush_when_the_save_la
         monkeypatch, llm, call_id="call-flush", aggregation_min_words=1000, aggregation_min_chars=10000,
         aggregation_timeout_sec=0.3,
     )
-    engine._queue_pipeline_transcript(session, Engine.MESSAGE_RECOVERY_FAILED_NOTE, None)
+    _queue_failed_note(engine, session)
     engine._queue_pipeline_transcript(session, "Hello?", None)
     await asyncio.sleep(0.05)
     if saved:  # the in-flight save succeeds while the note waits for the flush
-        session.tool_calls.append({"name": TOOL, "status": "success"})
+        session.tool_calls.append(_saved(SAVED))
     for _ in range(100):
         if llm.transcripts:
             break
@@ -719,12 +782,12 @@ async def _start_watched_runner(monkeypatch, llm, call_id):
 async def test_a_dropped_note_releases_the_watchdog_unless_caller_text_remains(monkeypatch, caller_text):
     llm = _TranscriptLLM()
     engine, session = await _start_watched_runner(monkeypatch, llm, "call-watch")
-    engine._queue_pipeline_transcript(session, Engine.MESSAGE_RECOVERY_FAILED_NOTE, None)
+    _queue_failed_note(engine, session)
     if caller_text:
         engine._queue_pipeline_transcript(session, caller_text, None)
     await asyncio.sleep(0.05)
     assert engine.no_input_watchdog.snapshot("call-watch")["processing"] is True
-    session.tool_calls.append({"name": TOOL, "status": "success"})  # the in-flight save lands before the flush
+    session.tool_calls.append(_saved(SAVED))  # the same message's save lands before the flush
     await asyncio.sleep(0.6)
     state = engine.no_input_watchdog.snapshot("call-watch")
     if caller_text:  # the caller's words still get their turn, which owns the watchdog until it answers
@@ -752,9 +815,9 @@ async def test_a_dropped_note_keeps_the_watchdog_paused_while_another_turn_runs(
         if llm.transcripts:
             break
         await asyncio.sleep(0.02)
-    engine._queue_pipeline_transcript(session, Engine.MESSAGE_RECOVERY_FAILED_NOTE, None)
+    _queue_failed_note(engine, session)
     await asyncio.sleep(0.05)
-    session.tool_calls.append({"name": TOOL, "status": "success"})
+    session.tool_calls.append(_saved(SAVED))
     await asyncio.sleep(0.5)  # the note's own flush drops it
     assert llm.transcripts == ["Hello?"]
     assert engine.no_input_watchdog.snapshot("call-busy")["processing"] is True
@@ -812,10 +875,10 @@ async def test_the_stale_note_hook_follows_the_calls_captured_setting(monkeypatc
     # A global edit mid-call flips recovery the other way; the call keeps the setting it started with.
     flipped = OFF if captured is CFG else CFG
     engine._tool_generation = SimpleNamespace(config={"tools": flipped})
-    engine._queue_pipeline_transcript(session, Engine.MESSAGE_RECOVERY_FAILED_NOTE, None)
+    _queue_failed_note(engine, session)
     engine._queue_pipeline_transcript(session, "Hello?", None)
     await asyncio.sleep(0.05)
-    session.tool_calls.append({"name": TOOL, "status": "success"})
+    session.tool_calls.append(_saved(SAVED))
     for _ in range(100):
         if llm.transcripts:
             break
@@ -823,3 +886,42 @@ async def test_the_stale_note_hook_follows_the_calls_captured_setting(monkeypatc
     assert llm.transcripts == (["Hello?"] if dropped else [f"{Engine.MESSAGE_RECOVERY_FAILED_NOTE} Hello?"])
     assert tool.calls == []
     await engine._cleanup_call("call-captured")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "saved_args, redaction, dropped",
+    [
+        (SAVED, "off", True),  # the failed message itself was saved
+        ({"message": "Please bring the spare keys."}, "off", False),  # a different message was saved
+        (SAVED, "strict", False),  # the record hides the message, so it can't be shown to be the same one
+    ],
+)
+async def test_a_failed_recovery_note_survives_a_different_save_while_it_waits(
+    monkeypatch, saved_args, redaction, dropped
+):
+    llm = _TranscriptLLM()
+    call_id = f"call-ab-{redaction}-{dropped}"  # cleanup skips a call id it has already cleaned up
+    engine, session, _stt, tool = await _start_runner(
+        monkeypatch, llm, call_id=call_id, aggregation_min_words=1000, aggregation_min_chars=10000,
+        aggregation_timeout_sec=0.3,
+    )
+    tool.execute = AsyncMock(return_value={"status": "error", "message": "failed"})
+    # A: the forced recovery runs the tool, which fails, so the note is queued.
+    recover = AsyncMock(return_value=[_call(args=SAVED)])
+    assert (await engine._run_message_recovery(call_id, session, recover, TOOL, ASK, {}, {}, 1.0))["status"] == "error"
+    engine._queue_pipeline_transcript(session, "Hello?", None)
+    await asyncio.sleep(0.05)
+    # B: an ordinary turn's save is recorded while the note waits for the flush.
+    await record_in_call_tool_result(
+        expected_session=session, session_store=engine.session_store, call_id=call_id, tool_call_id="b",
+        tool_name=TOOL, parameters=saved_args, result={"status": "success", "message": "saved"},
+        redaction_mode=redaction,
+    )
+    for _ in range(100):
+        if llm.transcripts:
+            break
+        await asyncio.sleep(0.02)
+    assert llm.transcripts == (["Hello?"] if dropped else [f"{Engine.MESSAGE_RECOVERY_FAILED_NOTE} Hello?"])
+    await engine._cleanup_call(call_id)
+    assert call_id not in engine._message_recovery_failed_args

@@ -973,6 +973,9 @@ class Engine:
         self._keypad_timers: Dict[str, asyncio.TimerHandle] = {}
         # tools.message_recovery: calls that already used their one recovery; cleared in _cleanup_call
         self._message_recovery_calls: Set[str] = set()
+        # The arguments of a call's failed recovery, so its "NOT saved" note is dropped only when that same message
+        # is saved later; cleared in _cleanup_call
+        self._message_recovery_failed_args: Dict[str, Dict[str, Any]] = {}
         # Per-call background tasks (fire-and-forget) that should be cancelled on cleanup
         self._call_bg_tasks: Dict[str, Set[asyncio.Task]] = {}
         # First-audio handoff watchdogs are tracked separately so a confirmed
@@ -9835,7 +9838,8 @@ class Engine:
     _MESSAGE_CLAIM_RE = re.compile(
         r"\b(?:message (?:has been |is )?(?:saved|noted|taken|recorded)"
         r"|(?:i've|i have) (?:saved|noted|taken|recorded|got)"
-        r"|(?:i'll|i will|i'm going to) (?:(?:save|note) (?:it|that|this|(?:your|the) message)|pass (?:it|that|this|on|your|the)"
+        r"|(?:i'll|i will|i'm going to) (?:(?:save|note)(?: down)? (?:it|that|this|(?:your|the) message)"
+        r"|pass (?:it|that|this|on|your|the)"
         r"|let \w+ know"
         r"|make sure \w+ (?:knows|gets|hears)))\b",
         re.IGNORECASE,
@@ -9862,13 +9866,15 @@ class Engine:
     # longer needs the delivery"). A bare auxiliary with no pronoun ("... but actually don't") is matched by
     # _CALLER_MESSAGE_GOVERNED_BARE_RE only when the negation ends the clause, so "but don't call his mobile" is body.
     _CALLER_MESSAGE_GOVERNED_RE = re.compile(
-        r"^(?:\s+(?:for|to)\s+\w+)?[\s,]*\b(?:and|but|yet|though|although|however)\b(?:\s+(?:now|then|actually|really))?"
+        r"^(?:\s+(?:for|to)\s+\w+)?[\s,]*\b(?:or|and|but|yet|though|although|however)\b"
+        r"(?:\s+(?:now|then|actually|really))?"
         r"(?:\s+(?:i|we|that|it|this)\b(?:'m|'s|'re)?"
         r"(?:\s+(?:am|is|are|was|were|do|does|did|ca|wo|have|has|had|could|would|should|will))?(?:\s+\w+ing)?)?\s*$",
         re.IGNORECASE,
     )
     _CALLER_MESSAGE_GOVERNED_BARE_RE = re.compile(
-        r"^(?:\s+(?:for|to)\s+\w+)?[\s,]*\b(?:and|but|yet|though|although|however)\b(?:\s+(?:now|then|actually|really))?"
+        r"^(?:\s+(?:for|to)\s+\w+)?[\s,]*\b(?:or|and|but|yet|though|although|however)\b"
+        r"(?:\s+(?:now|then|actually|really))?"
         r"\s+(?:do|does|did|ca|wo)\s*$",
         re.IGNORECASE,
     )
@@ -9944,7 +9950,7 @@ class Engine:
                 # Reported speech excludes only its own clause: "Sam asked me to call, so please take a message".
                 # A comma before "no" or a joining word does not end the clause: "Actually, no", "..., but not anymore".
                 # Each clause keeps its own offset too: "Quick question: ...; Quick question: ..."
-                clause_split = r"[,;](?!\s*(?:no|and|but|yet|though|although|however)\b)\s*|\s+so\s+"
+                clause_split = r"[,;](?!\s*(?:no|or|and|but|yet|though|although|however)\b)\s*|\s+so\s+"
                 clause_starts = [0] + [m.end() for m in re.finditer(clause_split, sentence)]
                 for offset, clause in reversed(list(zip(clause_starts, re.split(clause_split, sentence)))):
                     # Words after a content lead-in in the same sentence are the message itself ("The message is:
@@ -9973,8 +9979,9 @@ class Engine:
                     # request ("can I", "please", "we could") or refuse anywhere ("no need to"); otherwise it
                     # coordinates the request with the earlier verb, so a refusal there governs it: "I don't want to
                     # call and (then / later) leave a message", "... and ask you to take a message".
+                    # A comma before "or" joins the same way: "I don't want to call, or leave a message".
                     def words_before(match: "re.Match[str]") -> str:
-                        parts = re.split(r"\b(?:and|but|yet)\b", clause[: match.start()])
+                        parts = re.split(r"\b(?:and|but|yet)\b|,\s*or\b", clause[: match.start()])
                         while len(parts) > 1 and not (
                             Engine._CALLER_MESSAGE_NEW_CLAUSE_RE.match(parts[-1])
                             or Engine._CALLER_MESSAGE_REFUSAL_RE.search(parts[-1])
@@ -10003,9 +10010,13 @@ class Engine:
                         continue
                     # A negation before the phrase refuses it; one after is message body ("Tell Sam I never ...")
                     # unless it governs the request ("I wanted to leave a message and now I don't need to").
-                    request = requests[0] if requests else None
+                    # The first request not in reported speech: "Sam asked me to leave a message but could you take
+                    # a message for him?" asks directly in its second half.
+                    request = next(
+                        (m for m in requests if not Engine._CALLER_MESSAGE_REPORTED_RE.search(words_before(m))), None
+                    )
                     before = words_before(request) if request else ""
-                    if request and not Engine._CALLER_MESSAGE_REPORTED_RE.search(before):
+                    if request:
                         if Engine._CALLER_MESSAGE_REFUSAL_RE.search(before):
                             return body_request  # "I don't want to leave a message"
                         negation = Engine._CALLER_MESSAGE_REFUSAL_RE.search(clause, request.end())
@@ -10118,8 +10129,14 @@ class Engine:
         )
 
     async def _message_recovery_note_is_stale(self, call_id: str, text: str) -> bool:
-        """True for a queued "NOT saved" note whose message the tool has saved since; checked when it is dispatched."""
-        if text != self.MESSAGE_RECOVERY_FAILED_NOTE:
+        """True for a queued "NOT saved" note whose message the tool has saved since; checked when it is dispatched.
+
+        Only a later success with the failed recovery's exact arguments proves it is the same message. Without them
+        (no tool call came back) or with a different or redacted record, the note stays, so under the default strict
+        tool-history redaction it is never dropped.
+        """
+        failed_args = self._message_recovery_failed_args.get(call_id)
+        if text != self.MESSAGE_RECOVERY_FAILED_NOTE or not failed_args:
             return False
         latest = await self.session_store.get_by_call_id(call_id)
         # Only a call whose captured tool config has recovery on: a later global edit can't change an active call.
@@ -10127,7 +10144,11 @@ class Engine:
         if not (isinstance(cfg, dict) and cfg.get("enabled")):
             return False
         tool_name = str(cfg.get("tool") or "").strip()
-        return bool(tool_name) and self._message_tool_succeeded(latest, tool_name)
+        return bool(tool_name) and any(
+            isinstance(t, dict) and t.get("name") == tool_name and t.get("params") == failed_args
+            and Engine._tool_record_succeeded(t)
+            for t in getattr(latest, "tool_calls", None) or []
+        )
 
     @staticmethod
     def _message_tool_succeeded(session: Any, tool_name: str) -> bool:
@@ -10152,10 +10173,12 @@ class Engine:
         be saved, a caller turn is queued so the agent says so (a no-op once the call has ended)."""
         started = time.monotonic()
 
-        async def not_saved(reason: str) -> None:
+        async def not_saved(reason: str, failed_args: Optional[Dict[str, Any]] = None) -> None:
             current = await self.session_store.get_by_call_id(call_id)
             if current is not session or getattr(session, "cleanup_in_progress", False):
                 return
+            if failed_args:
+                self._message_recovery_failed_args[call_id] = dict(failed_args)
             logger.warning("Message recovery failed; telling the caller", call_id=call_id, tool=tool_name, reason=reason)
             self._queue_pipeline_transcript(session, self.MESSAGE_RECOVERY_FAILED_NOTE, None)
 
@@ -10190,7 +10213,7 @@ class Engine:
         registry = self._tool_registry_for_session(latest)
         tool = registry.get(tool_name) if registry else None
         if tool is None:
-            await not_saved("tool_unavailable")
+            await not_saved("tool_unavailable", args)
             return None
         from src.tools.context import ToolExecutionContext
 
@@ -10241,7 +10264,7 @@ class Engine:
             elapsed_ms=int((time.monotonic() - started) * 1000),
         )
         if not (isinstance(result, dict) and self._tool_record_succeeded(result)):
-            await not_saved("tool_failed")
+            await not_saved("tool_failed", args)
         return result
 
     @staticmethod
@@ -12619,6 +12642,7 @@ class Engine:
                 if keypad_timer is not None:
                     keypad_timer.cancel()
                 self._message_recovery_calls.discard(call_id)
+                self._message_recovery_failed_args.pop(call_id, None)
                 try:
                     await self._disable_pipeline_talk_detect(session)
                 except Exception:
