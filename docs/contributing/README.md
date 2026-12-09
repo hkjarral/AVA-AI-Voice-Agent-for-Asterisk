@@ -56,6 +56,11 @@ Technical specs for each provider:
 - **[Local Hybrid Pipeline Implementation](references/Pipeline-Local_Hybrid-Implementation.md)** - Tool execution for pipelines (real-world example)
 - **[Team Setup Guide](references/team-setup.md)** - Linear MCP integration
 
+### Design Contracts
+
+- **[Message-save lifecycle contract v1](references/ISSUE_996_MESSAGE_SAVE_CONTRACT_V1.md)** - Issue #996 contract (versioned copy)
+- **[Message-save acceptance matrix](references/ISSUE_996_ACCEPTANCE_MATRIX.md)** - Contract requirements mapped to test IDs
+
 ### Development History
 
 - **[Milestones](milestones/)** - Major features and architectural decisions
