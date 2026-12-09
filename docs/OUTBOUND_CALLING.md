@@ -106,7 +106,13 @@ confirmed, AAVA refreshes channel variables before handing the channel to the
 `aava-outbound-amd` dialplan context. Every write uses tri-state ARI status
 handling (confirmed 2xx, explicit 4xx rejection, or indeterminate 5xx/transport
 loss reconciled by read-back and at most one bounded retry) without logging
-variable values:
+variable values. For each variable, the initial POST retains its existing ARI
+transport deadline. After that POST, all follow-up read-backs and the one retry
+POST share a single two-second elapsed budget; expiry leaves the state
+unconfirmed. HTTP `404` alone does not prove channel loss: a read-back must
+confirm that the channel is missing before channel-disappearance cleanup applies.
+
+The variable tiers are:
 
 - **Required** (must confirm or reconcile; fails closed with `outcome="error"`,
   `lead_state="failed"`, and idempotent hangup without calling
@@ -118,12 +124,12 @@ variable values:
     `voicemail_drop_enabled` and `consent_enabled`)
   - When `consent_enabled` is enabled: `AAVA_CONSENT_ENABLED="1"` (with explicit
     read-back confirmation), `AAVA_CONSENT_TIMEOUT`, and `AAVA_CONSENT_PLAYBACK`
-- **Recoverable** (warns with variable name and HTTP status only on non-404
-  failure; aborts fail-closed on `404` channel disappearance):
+- **Recoverable** (warns with variable name and HTTP status only on rejected or
+  unconfirmed writes; aborts fail-closed only on confirmed channel disappearance):
   - `AAVA_CAMPAIGN_ID`, `AAVA_LEAD_ID`, and `AAVA_OUTBOUND_PHONE`. Missing
     values are hydrated from in-memory attempt metadata or SQLite on HUMAN attach.
-- **Optional** (warns without raw values on non-404 failure; aborts fail-closed
-  on `404` channel disappearance):
+- **Optional** (warns without raw values on rejected or unconfirmed writes;
+  aborts fail-closed only on confirmed channel disappearance):
   - `AAVA_LEAD_NAME`, `AAVA_AMD_OPTS`, and `AAVA_CONSENT_ENABLED="0"` /
     `AAVA_CONSENT_TIMEOUT` when consent is disabled.
 
@@ -134,6 +140,12 @@ AMD, enforces enabled consent fail-closed (blocking `"skipped"` or empty
 routing writes before HUMAN attach, and routes `continueInDialplan` rejections,
 `consent_denied`, and `consent_timeout` through idempotent terminal completion
 with forced-hangup retries.
+
+The additive `outbound_attempts.agent_routing_method` snapshot migration and
+unfinished-attempt backfill must succeed before the store is ready and leads can
+be leased. Transient SQLite initialization locks receive bounded retries. If
+initialization still fails, outbound storage remains unavailable; a later store
+lookup can retry initialization on the same cached configured store.
 
 ## Testing Checklist (New User)
 

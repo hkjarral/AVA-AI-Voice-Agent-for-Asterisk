@@ -1545,3 +1545,151 @@ async def test_admission_retired_watchdog_helper_does_not_stop_replacement():
         assert watchdog._states.get("channel-1") is replacement_state
     finally:
         await watchdog.stop("channel-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("required", [False, True])
+async def test_reconciliation_elapsed_budget_releases_stalled_readback(monkeypatch, required):
+    monkeypatch.setattr("src.engine.OUTBOUND_SAFETY_NET_RECONCILIATION_TIMEOUT_SECONDS", 0.03, raising=False)
+    engine = _make_engine()
+    target = "AAVA_OUTBOUND" if required else "AAVA_LEAD_NAME"
+    original_read = engine.ari_client.send_command.side_effect
+    original_write = engine.ari_client.set_channel_var_result.side_effect
+    entered = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def write(channel_id, variable, value=""):
+        if variable == target:
+            return (None, 500)
+        return await original_write(channel_id, variable, value)
+
+    async def read(method, resource, params=None, **kwargs):
+        if (params or {}).get("variable") == target:
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        return await original_read(method, resource, params=params, **kwargs)
+
+    engine.ari_client.set_channel_var_result.side_effect = write
+    engine.ari_client.send_command.side_effect = read
+    await asyncio.wait_for(
+        engine._handle_outbound_answered("channel-1", {"id": "channel-1"}, ["outbound", "attempt-1"]),
+        timeout=0.3,
+    )
+    assert entered.is_set() and cancelled.is_set()
+    assert "attempt-1" not in engine._outbound_post_answer_attempts()
+    if required:
+        engine.ari_client.continue_in_dialplan.assert_not_awaited()
+        engine.ari_client.hangup_channel.assert_awaited_once_with("channel-1")
+        assert engine.outbound_store.finish_attempt.await_args.kwargs["outcome"] == "error"
+    else:
+        engine.ari_client.continue_in_dialplan.assert_awaited_once()
+        engine.ari_client.hangup_channel.assert_not_awaited()
+        assert "channel-1" in engine._outbound_awaiting_amd_channel_ids
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_elapsed_budget_also_bounds_retry_write(monkeypatch):
+    monkeypatch.setattr("src.engine.OUTBOUND_SAFETY_NET_RECONCILIATION_TIMEOUT_SECONDS", 0.03, raising=False)
+    engine = _make_engine()
+    writes = []
+    reads = []
+    retry_cancelled = asyncio.Event()
+
+    async def write(channel_id, variable, value=""):
+        writes.append(variable)
+        if len(writes) == 1:
+            return (None, 500)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            retry_cancelled.set()
+
+    async def read(*args, **kwargs):
+        reads.append(True)
+        return ("missing_var", "")
+
+    engine.ari_client.set_channel_var_result.side_effect = write
+    engine._read_outbound_channel_var_state = AsyncMock(side_effect=read)
+    result = await asyncio.wait_for(
+        engine._apply_outbound_safety_net_var("channel-1", "AAVA_LEAD_NAME", "Synthetic", required=False),
+        timeout=0.3,
+    )
+    assert result == "unconfirmed"
+    assert len(writes) == 2 and len(reads) == 1
+    assert retry_cancelled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_elapsed_budget_rechecks_retired_owner(monkeypatch):
+    monkeypatch.setattr("src.engine.OUTBOUND_SAFETY_NET_RECONCILIATION_TIMEOUT_SECONDS", 0.03, raising=False)
+    engine = _make_engine()
+    engine.ari_client.set_channel_var_result = AsyncMock(return_value=(None, 500))
+    # Use a real coroutine so cancellation models an in-flight ARI GET.
+    async def stall(*args):
+        await asyncio.Event().wait()
+    engine._read_outbound_channel_var_state = AsyncMock(side_effect=stall)
+    owner_retired = AsyncMock(side_effect=[False, True])
+    result = await asyncio.wait_for(
+        engine._apply_outbound_safety_net_var("channel-1", "AAVA_LEAD_NAME", "Synthetic", required=False, owner_retired=owner_retired),
+        timeout=0.3,
+    )
+    assert result == "retired"
+    engine.outbound_store.finish_attempt.assert_not_awaited()
+    engine.ari_client.hangup_channel.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_elapsed_budget_preserves_external_cancellation(monkeypatch):
+    monkeypatch.setattr("src.engine.OUTBOUND_SAFETY_NET_RECONCILIATION_TIMEOUT_SECONDS", 0.03, raising=False)
+    engine = _make_engine()
+    entered = asyncio.Event()
+    async def stall(*args):
+        entered.set()
+        await asyncio.Event().wait()
+    engine.ari_client.set_channel_var_result = AsyncMock(return_value=(None, 500))
+    engine._read_outbound_channel_var_state = AsyncMock(side_effect=stall)
+    task = asyncio.create_task(engine._apply_outbound_safety_net_var("channel-1", "AAVA_LEAD_NAME", "Synthetic", required=False))
+    await entered.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    engine.ari_client.hangup_channel.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry", [False, True])
+@pytest.mark.parametrize("read_state", ["present", "missing_var", "indeterminate", "channel_missing"])
+async def test_post_404_requires_classified_channel_loss_including_retry(retry, read_state):
+    engine = _make_engine()
+    writes = [(None, 500), (False, 404)] if retry else [(False, 404)]
+    engine._write_outbound_channel_var = AsyncMock(side_effect=writes)
+    reads = [("missing_var", "")] if retry else []
+    reads.append((read_state, "fixture" if read_state == "present" else ""))
+    engine._read_outbound_channel_var_state = AsyncMock(side_effect=reads)
+    outcome = await engine._apply_outbound_safety_net_var(
+        "channel-1", "AAVA_LEAD_NAME", "fixture", required=False
+    )
+    assert outcome == ("channel_missing" if read_state == "channel_missing" else "rejected")
+
+
+@pytest.mark.asyncio
+async def test_proxy_optional_post_404_continues_but_required_rejection_stays_closed():
+    for optional in [True, False]:
+        engine = _make_engine()
+        target = "AAVA_LEAD_NAME" if optional else "AAVA_OUTBOUND"
+        original = engine.ari_client.set_channel_var_result
+        async def write(channel, variable, value):
+            if variable == target:
+                return (False, 404)
+            return await original(channel, variable, value)
+        engine.ari_client.set_channel_var_result = write
+        # Matching state must not reconcile an explicit required rejection.
+        engine._test_channel_vars["AAVA_OUTBOUND"] = "1"
+        await engine._handle_outbound_answered(
+            "channel-1", {"id": "channel-1"}, ["outbound", "attempt-1"]
+        )
+        assert engine.ari_client.continue_in_dialplan.await_count == int(optional)
+        assert engine.ari_client.hangup_channel.await_count == int(not optional)

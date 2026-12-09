@@ -762,6 +762,7 @@ class ARIClient:
         tolerate_statuses: Optional[List[int]] = None,
         private: bool = False,
         allow_redirects: bool = True,
+        response_status_only: bool = False,
     ) -> Dict[str, Any]:
         """Send a command to the ARI HTTP endpoint.
 
@@ -782,7 +783,7 @@ class ARIClient:
                     # is still an explicit rejection that callers fail closed on.
                     try:
                         reason = await response.text()
-                    except (aiohttp.ClientError, UnicodeDecodeError, asyncio.TimeoutError):
+                    except (aiohttp.ClientError, UnicodeDecodeError, LookupError, asyncio.TimeoutError):
                         reason = "<failed to read response body>"
                     if private:
                         # Asterisk may echo submitted call variables in errors.
@@ -818,6 +819,10 @@ class ARIClient:
                         logger.error("ARI command failed", method=method, url=url, status=response.status, reason=reason)
                     # Return a dict regardless for callers to branch on status
                     return {"status": response.status, "reason": reason}
+                if response_status_only:
+                    # Safety-net writes are classified by the HTTP envelope,
+                    # never by JSON fields or decoding of a successful body.
+                    return {"status": response.status}
                 if response.status == 204: # No Content
                     return {"status": response.status}
                 return await response.json()
@@ -1158,6 +1163,7 @@ class ARIClient:
                 f"channels/{channel_id}/variable",
                 data={"variable": variable, "value": value},
                 allow_redirects=False,
+                response_status_only=True,
             )
         except Exception:
             logger.error(

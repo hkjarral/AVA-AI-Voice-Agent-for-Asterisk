@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { TextInput } from './TextInput';
 import { Button } from './Button';
 import { FormLabel } from './FormComponents';
@@ -24,7 +24,9 @@ export function SecretInput({ id: explicitId, name, value, onChange, label = nam
     const input = useRef<HTMLInputElement>(null);
     const marked = isSecretMarker(value);
     const action = marked && value.set ? 'Replace' : 'Add';
-    useEffect(() => {
+    // Remask during commit, before a delayed reset can overwrite an explicit
+    // Add/Replace click on the committed control.
+    useLayoutEffect(() => {
         if (marked) setEditing(false);
     }, [marked, name]);
     useEffect(() => {

@@ -835,3 +835,134 @@ async def test_snapshot_migration_failure_rolls_back_column_and_retries(tmp_path
     recovered = await reopened.get_active_attempt_runtime_context("attempt")
     assert recovered["routing_method"] == "ai_agent"
     assert recovered["routing_snapshot_missing"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("release_before_retry", [False, True])
+async def test_required_snapshot_migration_retries_lock_or_disables_leasing(tmp_path, monkeypatch, release_before_retry):
+    import src.core.outbound_store as module
+    from src.core.outbound_store import OutboundStore
+    monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
+    monkeypatch.setattr(module, "_SCHEMA_INIT_ATTEMPTS", 3, raising=False)
+    monkeypatch.setattr(module, "_SCHEMA_INIT_BUSY_TIMEOUT_MS", 20, raising=False)
+    monkeypatch.setattr(module, "_SCHEMA_INIT_RETRY_DELAY_SECONDS", 0, raising=False)
+    path = str(tmp_path / "old_writer.db")
+    with sqlite3.connect(path) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        for statement in OutboundStore._CREATE_TABLES_SQL:
+            conn.execute(statement.replace("            agent_routing_method TEXT,\n", ""))
+        # Existing private job tables must already match the current main writer.
+        from src.core.oneshot_jobs import create_tables
+        create_tables(conn)
+        now = "2026-01-01T00:00:00+00:00"
+        conn.execute("INSERT INTO outbound_campaigns (id,name,created_at_utc,updated_at_utc) VALUES ('camp','Fixture',?,?)", (now,now))
+        conn.execute("INSERT INTO outbound_leads (id,campaign_id,phone_number,context_override,created_at_utc,updated_at_utc) VALUES ('lead','camp','+15550101001','default',?,?)", (now,now))
+    writer = sqlite3.connect(path)
+    writer.execute("BEGIN IMMEDIATE")
+    attempts = []
+    class LockedStore(OutboundStore):
+        def _get_connection(self):
+            attempts.append(True)
+            if release_before_retry and len(attempts) == 2:
+                writer.rollback()
+            conn = super()._get_connection()
+            conn.execute("PRAGMA busy_timeout=20")
+            return conn
+    try:
+        store = LockedStore(db_path=path)
+    finally:
+        writer.rollback()
+        writer.close()
+    with sqlite3.connect(path) as conn:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(outbound_attempts)")}
+    assert ("agent_routing_method" in columns) is release_before_retry
+    assert len(attempts) == (2 if release_before_retry else module._SCHEMA_INIT_ATTEMPTS)
+    assert store._enabled is release_before_retry
+    assert store._initialized is release_before_retry
+    leased = await store.lease_pending_leads("camp", limit=1)
+    if release_before_retry:
+        assert len(leased) == 1
+        assert await store.create_attempt("camp", "lead", context="default")
+    else:
+        assert leased == []
+        with pytest.raises(RuntimeError, match="disabled"):
+            await store.create_attempt("camp", "lead", context="default")
+        # A subsequent successful initialization can recover after the writer exits.
+        monkeypatch.setattr(module, "_outbound_store", store)
+        recovered = module.get_outbound_store()
+        assert recovered is store
+        assert recovered._initialized and recovered._enabled
+        assert len(await recovered.lease_pending_leads("camp", limit=1)) == 1
+        assert await recovered.create_attempt("camp", "lead", context="default")
+
+
+def test_configured_disabled_store_is_not_enabled_by_cached_retry(tmp_path, monkeypatch):
+    import src.core.outbound_store as module
+    monkeypatch.setenv("CALL_HISTORY_ENABLED", "false")
+    path = tmp_path / "disabled.db"
+    store = module.OutboundStore(db_path=str(path))
+    monkeypatch.setattr(module, "_outbound_store", store)
+    assert module.get_outbound_store() is store
+    assert not store._enabled and not store._initialized
+    assert not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_older_initialization_failure_cannot_disable_newer_cached_success(tmp_path, monkeypatch):
+    import threading
+    from unittest.mock import patch
+    import src.core.outbound_store as module
+    monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
+    monkeypatch.setattr(module, "_SCHEMA_INIT_ATTEMPTS", 1)
+    monkeypatch.setattr(module, "_SCHEMA_INIT_BUSY_TIMEOUT_MS", 5)
+    monkeypatch.setattr(module, "_SCHEMA_INIT_RETRY_DELAY_SECONDS", 0)
+    path = str(tmp_path / "concurrent_recovery.db")
+    with sqlite3.connect(path) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        for statement in module.OutboundStore._CREATE_TABLES_SQL:
+            conn.execute(statement.replace("            agent_routing_method TEXT,\n", ""))
+        from src.core.oneshot_jobs import create_tables
+        create_tables(conn)
+        now = "2026-01-01T00:00:00+00:00"
+        conn.execute("INSERT INTO outbound_campaigns (id,name,created_at_utc,updated_at_utc) VALUES ('camp','Fixture',?,?)", (now,now))
+        conn.execute("INSERT INTO outbound_leads (id,campaign_id,phone_number,context_override,created_at_utc,updated_at_utc) VALUES ('lead','camp','+15550101001','default',?,?)", (now,now))
+    writer = sqlite3.connect(path)
+    writer.execute("BEGIN IMMEDIATE")
+    store = module.OutboundStore(db_path=path)
+    assert not store._initialized and not store._enabled
+    monkeypatch.setattr(module, "_outbound_store", store)
+    old_failed = threading.Event()
+    finish_old_failure = threading.Event()
+    returned, errors = [], []
+
+    def paused_failure(*args, **kwargs):
+        if threading.current_thread().name == "older-failed-initializer":
+            old_failed.set()
+            assert finish_old_failure.wait(2), "new initialization did not complete"
+
+    def old_retry():
+        try:
+            returned.append(module.get_outbound_store())
+        except BaseException as exc:
+            errors.append(exc)
+
+    with patch.object(module.logger, "error", side_effect=paused_failure):
+        older = threading.Thread(target=old_retry, name="older-failed-initializer")
+        older.start()
+        try:
+            assert old_failed.wait(2), "old failure did not reach publication boundary"
+            writer.rollback()
+            writer.close()
+            recovered = module.get_outbound_store()
+            assert recovered is store
+            assert store._initialized and store._enabled
+        finally:
+            finish_old_failure.set()
+            older.join(2)
+            writer.close()
+        assert not older.is_alive() and not errors
+    assert returned == [store]
+    assert module.get_outbound_store() is store
+    assert store._initialized and store._enabled
+    assert len(await store.lease_pending_leads("camp", limit=1)) == 1
+    assert await store.create_attempt("camp", "lead", context="default")

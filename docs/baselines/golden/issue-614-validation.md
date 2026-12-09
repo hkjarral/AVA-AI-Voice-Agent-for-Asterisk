@@ -52,11 +52,14 @@ CI job or attached run output for this exact revision supports a result.
 
 ## Privacy and failure evidence
 
-- **NOT RUN (automated, result pending a recorded run):** `test_post_rejection_duplicate_events_are_idempotent_and_leak_no_sensitive_values`
-  and `test_explicit_4xx_non404_rejection_on_recoverable_or_optional_warns_without_values_and_continues`
-  check that the specific phone numbers, lead names, and `custom_vars` payload contents
-  supplied by those scenarios are absent from their persisted `error_message` values
-  and captured warning/error logs.
+- **NOT RUN (automated, result pending a recorded run):** Both privacy tests mock
+  the ARI write and do not inspect ARI transport logs or persisted SQLite rows.
+  `test_post_rejection_duplicate_events_are_idempotent_and_leak_no_sensitive_values`
+  checks captured Engine logs and the `error_message` argument passed to the mocked
+  `finish_attempt()` for its supplied phone, name and custom-variable inputs.
+  `test_explicit_4xx_non404_rejection_on_recoverable_or_optional_warns_without_values_and_continues`
+  checks captured Engine warnings for its supplied phone/name inputs and asserts
+  that no attempt is finalized.
 - **NOT RUN (automated, result pending a recorded run):** Duplicate `ChannelDestroyed`, late `outbound_amd`, and stale-attempt
   watchdog runs after rejection are covered by tests asserting they do not overwrite `outcome="error"` or disturb a
   replacement attempt owner; failed hangup retains ownership until retry succeeds.

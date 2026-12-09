@@ -126,6 +126,7 @@ async def test_set_channel_var_result_returns_tri_state_outcome_and_status(respo
         "channels/chan-1/variable",
         data={"variable": "AAVA_OUTBOUND", "value": "1"},
         allow_redirects=False,
+        response_status_only=True,
     )
 
 
@@ -149,7 +150,7 @@ async def test_hangup_channel_checks_ari_response_status(response, expected):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["payload", "unicode", "timeout"])
+@pytest.mark.parametrize("failure", ["payload", "unicode", "lookup", "timeout"])
 async def test_set_channel_var_result_preserves_known_rejection_when_body_fails(failure):
     import asyncio
     import aiohttp
@@ -158,6 +159,7 @@ async def test_set_channel_var_result_preserves_known_rejection_when_body_fails(
     errors = {
         "payload": aiohttp.ClientPayloadError("truncated response"),
         "unicode": UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid"),
+        "lookup": LookupError("base64 is not a text encoding"),
         "timeout": asyncio.TimeoutError(),
     }
     response = AsyncMock()
@@ -188,3 +190,23 @@ async def test_set_channel_var_result_does_not_suppress_body_read_cancellation()
 
     with pytest.raises(asyncio.CancelledError):
         await client.set_channel_var_result("chan-1", "AAVA_OUTBOUND", "1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [{"ok": True}, {"status": 404}])
+async def test_status_aware_write_uses_http_success_without_decoding_body(body):
+    from unittest.mock import Mock
+    response = AsyncMock()
+    response.status = 200
+    response.json.return_value = body
+    response.__aenter__.return_value = response
+    client = ARIClient.__new__(ARIClient)
+    client.http_url = "http://asterisk.invalid/ari"
+    client.http_session = Mock()
+    client.http_session.request.return_value = response
+
+    assert await client.set_channel_var_result("chan-1", "AAVA_OUTBOUND", "1") == (True, 200)
+    response.json.assert_not_awaited()
+    # Existing callers retain the decoded-body shape and boolean API contract.
+    assert await client.send_command("POST", "channels/chan-1/variable") == body
+    assert await client.set_channel_var("chan-1", "AAVA_OUTBOUND", "1") is ("status" not in body)

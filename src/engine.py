@@ -299,6 +299,7 @@ OUTBOUND_ATTEMPT_STALE_SECONDS_DEFAULT = 120.0
 # The same canonical JSON is used for originate, post-answer confirmation, and
 # prompt hydration so the fail-closed comparison is deterministic.
 OUTBOUND_CUSTOM_VARS_MAX_SERIALIZED_BYTES = 8192
+OUTBOUND_SAFETY_NET_RECONCILIATION_TIMEOUT_SECONDS = 2.0
 # A human-first AMD preset. In particular, Asterisk's stock max-word default
 # of 3 classified the observed four-word human greeting as MACHINE.
 OUTBOUND_AMD_HUMAN_FIRST_DEFAULTS: Dict[str, int] = {
@@ -2823,12 +2824,31 @@ class Engine:
         if await _retired():
             return "retired"
 
+        # The initial write retains ARI's existing transport deadline. All
+        # follow-up reads and the one idempotent retry share one short budget.
+        reconciliation_deadline = (
+            time.monotonic() + OUTBOUND_SAFETY_NET_RECONCILIATION_TIMEOUT_SECONDS
+        )
+
+        async def _reconcile(operation, fallback):
+            remaining = reconciliation_deadline - time.monotonic()
+            if remaining <= 0:
+                return fallback
+            try:
+                return await asyncio.wait_for(operation(), timeout=remaining)
+            except asyncio.TimeoutError:
+                return fallback
+
+        async def _readback():
+            return await _reconcile(
+                lambda: self._read_outbound_channel_var_state(channel_id, variable),
+                ("indeterminate", ""),
+            )
+
         if write_ok is True:
             if not verify_readback:
                 return "confirmed"
-            state, observed = await self._read_outbound_channel_var_state(
-                channel_id, variable
-            )
+            state, observed = await _readback()
             if await _retired():
                 return "retired"
             if state == "present" and observed == expected_value:
@@ -2852,6 +2872,14 @@ class Engine:
 
         if write_ok is False:
             if status == 404:
+                # A proxy can reject this POST while the caller remains live.
+                # Only an explicit channel-not-found read proves channel loss.
+                missing_state, _ = await _readback()
+                if await _retired():
+                    return "retired"
+            else:
+                missing_state = None
+            if missing_state == "channel_missing":
                 logger.warning(
                     "Outbound safety-net channel disappeared during variable write",
                     channel_id=channel_id,
@@ -2872,9 +2900,7 @@ class Engine:
         # Indeterminate write (5xx, 3xx, timeout, malformed response, or raised
         # transport error): Asterisk may have applied the write before response
         # loss. Reconcile via read-back before performing at most one retry.
-        state, observed = await self._read_outbound_channel_var_state(
-            channel_id, variable
-        )
+        state, observed = await _readback()
         if await _retired():
             return "retired"
         if state == "present" and observed == expected_value:
@@ -2906,16 +2932,15 @@ class Engine:
 
         # Variable is missing or mismatched on the live channel: perform one
         # bounded idempotent retry of the write.
-        retry_ok, retry_status = await self._write_outbound_channel_var(
-            channel_id, variable, expected_value
+        retry_ok, retry_status = await _reconcile(
+            lambda: self._write_outbound_channel_var(channel_id, variable, expected_value),
+            (None, None),
         )
         if await _retired():
             return "retired"
         if retry_ok is True:
             if verify_readback:
-                r_state, r_observed = await self._read_outbound_channel_var_state(
-                    channel_id, variable
-                )
+                r_state, r_observed = await _readback()
                 if await _retired():
                     return "retired"
                 if r_state == "present" and r_observed == expected_value:
@@ -2949,6 +2974,14 @@ class Engine:
             return "confirmed"
         if retry_ok is False:
             if retry_status == 404:
+                # A proxy can reject this POST while the caller remains live.
+                # Only an explicit channel-not-found read proves channel loss.
+                missing_state, _ = await _readback()
+                if await _retired():
+                    return "retired"
+            else:
+                missing_state = None
+            if missing_state == "channel_missing":
                 logger.warning(
                     "Outbound safety-net channel disappeared during bounded retry write",
                     channel_id=channel_id,
@@ -2966,9 +2999,7 @@ class Engine:
             )
             return "rejected"
 
-        r_state, r_observed = await self._read_outbound_channel_var_state(
-            channel_id, variable
-        )
+        r_state, r_observed = await _readback()
         if await _retired():
             return "retired"
         if r_state == "present" and r_observed == expected_value:

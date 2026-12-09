@@ -22,6 +22,7 @@ import logging
 import os
 import sqlite3
 import threading
+import time
 import unicodedata
 import uuid
 import re
@@ -181,6 +182,12 @@ class ImportWarningRow:
     warning_reason: str
 
 
+# Give schema migration up to three 10-second lock waits before disabling it.
+_SCHEMA_INIT_ATTEMPTS = 3
+_SCHEMA_INIT_BUSY_TIMEOUT_MS = 10_000
+_SCHEMA_INIT_RETRY_DELAY_SECONDS = 0.1
+
+
 class OutboundStore:
     _CREATE_TABLES_SQL = [
         """
@@ -262,7 +269,8 @@ class OutboundStore:
         # Absolute default so the outbound tables land in the same file as call history
         # regardless of CWD (matches CallHistoryStore's default) — see MED-C1.
         self._db_path = db_path or os.getenv("CALL_HISTORY_DB_PATH", "/app/data/call_history.db")
-        self._enabled = str(os.getenv("CALL_HISTORY_ENABLED", "true")).strip().lower() not in ("0", "false", "no")
+        self._configured_enabled = str(os.getenv("CALL_HISTORY_ENABLED", "true")).strip().lower() not in ("0", "false", "no")
+        self._enabled = self._configured_enabled
         self._lock = threading.Lock()
         self._initialized = False
 
@@ -270,27 +278,48 @@ class OutboundStore:
             self._init_db()
 
     def _init_db(self) -> None:
+        if self._initialized or not self._configured_enabled:
+            return
         try:
             db_dir = os.path.dirname(self._db_path)
             if db_dir:
                 Path(db_dir).mkdir(parents=True, exist_ok=True)
             with self._lock:
-                conn = self._get_connection()
-                try:
-                    cur = conn.cursor()
-                    for stmt in self._CREATE_TABLES_SQL:
-                        cur.execute(stmt)
-                    from .oneshot_jobs import create_tables as create_oneshot_jobs
-                    create_oneshot_jobs(conn)
-                    self._ensure_schema_sync(conn)
-                    conn.commit()
-                    self._initialized = True
-                    logger.info("Outbound dialer tables initialized", db_path=self._db_path)
-                finally:
-                    conn.close()
+                if self._initialized:
+                    return
+                self._enabled = False
+                for attempt in range(_SCHEMA_INIT_ATTEMPTS):
+                    try:
+                        conn = self._get_connection()
+                        try:
+                            conn.execute(f"PRAGMA busy_timeout={_SCHEMA_INIT_BUSY_TIMEOUT_MS}")
+                            cur = conn.cursor()
+                            for stmt in self._CREATE_TABLES_SQL:
+                                cur.execute(stmt)
+                            from .oneshot_jobs import create_tables as create_oneshot_jobs
+                            create_oneshot_jobs(conn)
+                            self._ensure_schema_sync(conn)
+                            conn.commit()
+                            self._initialized = True
+                            self._enabled = True
+                            logger.info("Outbound dialer tables initialized", db_path=self._db_path)
+                            return
+                        finally:
+                            conn.close()
+                    except sqlite3.OperationalError as exc:
+                        locked = getattr(exc, "sqlite_errorcode", None) in {
+                            sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED,
+                        } or "locked" in str(exc).lower()
+                        if not locked or attempt + 1 >= _SCHEMA_INIT_ATTEMPTS:
+                            raise
+                        time.sleep(_SCHEMA_INIT_RETRY_DELAY_SECONDS)
         except Exception as exc:
             logger.error("Failed to initialize outbound tables", error=str(exc), exc_info=True)
-            self._enabled = False
+            # A newer cached retry may have succeeded while failure logging
+            # yielded. Publish failure under the same readiness lock.
+            with self._lock:
+                if not self._initialized:
+                    self._enabled = False
 
     def _ensure_schema_sync(self, conn: sqlite3.Connection) -> None:
         """
@@ -394,7 +423,11 @@ class OutboundStore:
             if "provider" not in acols:
                 cur.execute("ALTER TABLE outbound_attempts ADD COLUMN provider TEXT")
         except Exception:
-            # Never fail startup due to a best-effort migration.
+            # The snapshot column is required by every new attempt INSERT.
+            # Do not cache a ready store after its atomic migration rolled back.
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(outbound_attempts)")}
+            if "agent_routing_method" not in columns:
+                raise
             logger.debug("Outbound schema migration failed (non-fatal)", exc_info=True)
 
     def _get_connection(self) -> sqlite3.Connection:
@@ -2034,4 +2067,6 @@ def get_outbound_store() -> OutboundStore:
     global _outbound_store
     if _outbound_store is None:
         _outbound_store = OutboundStore()
+    elif _outbound_store._configured_enabled and not _outbound_store._initialized:
+        _outbound_store._init_db()
     return _outbound_store
