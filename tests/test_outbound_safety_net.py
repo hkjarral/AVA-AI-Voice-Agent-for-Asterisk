@@ -321,44 +321,52 @@ async def test_consent_denied_and_timeout_use_idempotent_completion_with_retries
 
     async def controlled_sleep(_seconds):
         retry_started.set()
-        await allow_retry.wait()
+        await asyncio.wait_for(allow_retry.wait(), timeout=1.0)
 
     monkeypatch.setattr("src.engine.asyncio.sleep", controlled_sleep)
 
-    await engine._handle_outbound_amd_result(
-        "channel-1",
-        {"id": "channel-1"},
-        ["outbound_amd", "attempt-1", "HUMAN", "HUMAN-1000", "2" if consent_result == "denied" else "", consent_result],
-    )
+    try:
+        await asyncio.wait_for(engine._handle_outbound_amd_result(
+            "channel-1",
+            {"id": "channel-1"},
+            ["outbound_amd", "attempt-1", "HUMAN", "HUMAN-1000", "2" if consent_result == "denied" else "", consent_result],
+        ), timeout=1.0)
 
-    await retry_started.wait()
-    owner = engine._outbound_attempt_meta_by_attempt_id["attempt-1"]
-    assert owner["completion_lead_state"] == "canceled"
-    assert owner["completion_result"]["outcome"] == f"consent_{consent_result}"
-    assert owner["completion_hangup_pending"] is True
-    assert not owner["completion_attempt_saved"]
-    engine._handle_caller_stasis_start_hybrid.assert_not_awaited()
+        await asyncio.wait_for(retry_started.wait(), timeout=1.0)
+        owner = engine._outbound_attempt_meta_by_attempt_id["attempt-1"]
+        assert owner["completion_lead_state"] == "canceled"
+        assert owner["completion_result"]["outcome"] == f"consent_{consent_result}"
+        assert owner["completion_hangup_pending"] is True
+        assert not owner["completion_attempt_saved"]
+        engine._handle_caller_stasis_start_hybrid.assert_not_awaited()
 
-    # Retry hangup succeeds while DB is still pending -> keeps completion owner.
-    retry_task = engine._outbound_forced_hangup_tasks["channel-1"]
-    allow_retry.set()
-    await retry_task
-    assert owner["completion_hangup_pending"] is False
-    assert engine._outbound_attempt_meta_by_attempt_id["attempt-1"] is owner
+        # Retry hangup succeeds while DB is still pending -> keeps completion owner.
+        retry_task = engine._outbound_forced_hangup_tasks["channel-1"]
+        allow_retry.set()
+        await asyncio.wait_for(retry_task, timeout=1.0)
+        assert owner["completion_hangup_pending"] is False
+        assert engine._outbound_attempt_meta_by_attempt_id["attempt-1"] is owner
 
-    # DB recovers -> stale cleanup flushes pending completion idempotently.
-    engine.outbound_store.finish_attempt.side_effect = None
-    owner["completion_retry_at"] = 0
-    await engine._outbound_cleanup_stale_attempts()
-    assert not engine._outbound_attempt_meta_by_attempt_id
-    assert not engine._outbound_attempt_meta_by_channel_id
-    engine.outbound_store.set_lead_state.assert_awaited_once_with(
-        "lead-1",
-        state="canceled",
-        last_outcome=f"consent_{consent_result}",
-        only_if_active=True,
-        expected_attempt_id="attempt-1",
-    )
+        # DB recovers -> stale cleanup flushes pending completion idempotently.
+        engine.outbound_store.finish_attempt.side_effect = None
+        owner["completion_retry_at"] = 0
+        await engine._outbound_cleanup_stale_attempts()
+        assert not engine._outbound_attempt_meta_by_attempt_id
+        assert not engine._outbound_attempt_meta_by_channel_id
+        engine.outbound_store.set_lead_state.assert_awaited_once_with(
+            "lead-1",
+            state="canceled",
+            last_outcome=f"consent_{consent_result}",
+            only_if_active=True,
+            expected_attempt_id="attempt-1",
+        )
+    finally:
+        allow_retry.set()
+        owned_tasks = list(engine._outbound_forced_hangup_tasks.values())
+        for owned_task in owned_tasks:
+            owned_task.cancel()
+        if owned_tasks:
+            await asyncio.wait_for(asyncio.gather(*owned_tasks, return_exceptions=True), timeout=1.0)
 
 
 # ---------------------------------------------------------------------------
@@ -581,7 +589,7 @@ async def test_indeterminate_write_and_indeterminate_readback_retains_ownership_
 
     async def controlled_sleep(_seconds):
         retry_started.set()
-        await allow_retry.wait()
+        await asyncio.wait_for(allow_retry.wait(), timeout=1.0)
 
     monkeypatch.setattr("src.engine.asyncio.sleep", controlled_sleep)
 
@@ -593,21 +601,29 @@ async def test_indeterminate_write_and_indeterminate_readback_retains_ownership_
     engine.ari_client.set_channel_var_result.side_effect = write_result
     engine.ari_client.send_command = AsyncMock(return_value={"status": 503})
 
-    await engine._handle_outbound_answered(
-        "channel-1", {"id": "channel-1"}, ["outbound", "attempt-1"]
-    )
-    await retry_started.wait()
+    try:
+        await asyncio.wait_for(engine._handle_outbound_answered(
+            "channel-1", {"id": "channel-1"}, ["outbound", "attempt-1"]
+        ), timeout=1.0)
+        await asyncio.wait_for(retry_started.wait(), timeout=1.0)
 
-    engine.ari_client.continue_in_dialplan.assert_not_awaited()
-    assert "attempt-1" in engine._outbound_attempt_meta_by_attempt_id
-    assert "channel-1" in engine._outbound_attempt_meta_by_channel_id
-    assert "channel-1" in engine._outbound_forced_hangup_tasks
+        engine.ari_client.continue_in_dialplan.assert_not_awaited()
+        assert "attempt-1" in engine._outbound_attempt_meta_by_attempt_id
+        assert "channel-1" in engine._outbound_attempt_meta_by_channel_id
+        assert "channel-1" in engine._outbound_forced_hangup_tasks
 
-    retry_task = engine._outbound_forced_hangup_tasks["channel-1"]
-    allow_retry.set()
-    await retry_task
-    assert not engine._outbound_attempt_meta_by_attempt_id
-    assert not engine._outbound_attempt_meta_by_channel_id
+        retry_task = engine._outbound_forced_hangup_tasks["channel-1"]
+        allow_retry.set()
+        await asyncio.wait_for(retry_task, timeout=1.0)
+        assert not engine._outbound_attempt_meta_by_attempt_id
+        assert not engine._outbound_attempt_meta_by_channel_id
+    finally:
+        allow_retry.set()
+        owned_tasks = list(engine._outbound_forced_hangup_tasks.values())
+        for owned_task in owned_tasks:
+            owned_task.cancel()
+        if owned_tasks:
+            await asyncio.wait_for(asyncio.gather(*owned_tasks, return_exceptions=True), timeout=1.0)
 
 
 # ---------------------------------------------------------------------------
@@ -836,7 +852,7 @@ async def test_human_amd_return_fails_closed_when_routing_refresh_fails(failing_
 
 
 @pytest.mark.asyncio
-async def test_post_rejection_duplicate_events_are_idempotent_and_leak_no_sensitive_values():
+async def test_post_rejection_duplicates_keep_engine_logs_and_mocked_error_private():
     secret_phone = "+15558675309"
     secret_name = "Confidential Customer"
     secret_custom = {"account_secret": "tok-sensitive-999"}
@@ -1657,7 +1673,7 @@ async def test_reconciliation_elapsed_budget_rechecks_retired_owner(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_reconciliation_elapsed_budget_preserves_external_cancellation(monkeypatch):
-    monkeypatch.setattr("src.engine.OUTBOUND_SAFETY_NET_RECONCILIATION_TIMEOUT_SECONDS", 0.03, raising=False)
+    monkeypatch.setattr("src.engine.OUTBOUND_SAFETY_NET_RECONCILIATION_TIMEOUT_SECONDS", 10.0, raising=False)
     engine = _make_engine()
     entered = asyncio.Event()
     async def stall(*args):
@@ -1666,11 +1682,15 @@ async def test_reconciliation_elapsed_budget_preserves_external_cancellation(mon
     engine.ari_client.set_channel_var_result = AsyncMock(return_value=(None, 500))
     engine._read_outbound_channel_var_state = AsyncMock(side_effect=stall)
     task = asyncio.create_task(engine._apply_outbound_safety_net_var("channel-1", "AAVA_LEAD_NAME", "Synthetic", required=False))
-    await entered.wait()
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    engine.ari_client.hangup_channel.assert_not_awaited()
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=1.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=1.0)
+        engine.ari_client.hangup_channel.assert_not_awaited()
+    finally:
+        task.cancel()
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=1.0)
 
 
 @pytest.mark.asyncio
@@ -1707,3 +1727,107 @@ async def test_proxy_optional_post_404_continues_but_required_rejection_stays_cl
         )
         assert engine.ari_client.continue_in_dialplan.await_count == int(optional)
         assert engine.ari_client.hangup_channel.await_count == int(not optional)
+
+
+@pytest.mark.asyncio
+async def test_non_required_pre_amd_reconciliation_shares_one_elapsed_window(monkeypatch):
+    monkeypatch.setattr("src.engine.OUTBOUND_SAFETY_NET_RECONCILIATION_TIMEOUT_SECONDS", 0.03)
+    engine = _make_engine(campaign=_make_campaign(consent_enabled=0, voicemail_drop_enabled=0))
+    optional = {
+        "AAVA_CONSENT_ENABLED", "AAVA_CONSENT_TIMEOUT", "AAVA_CAMPAIGN_ID",
+        "AAVA_LEAD_ID", "AAVA_OUTBOUND_PHONE", "AAVA_LEAD_NAME", "AAVA_AMD_OPTS",
+    }
+    original_write = engine.ari_client.set_channel_var_result.side_effect
+    writes, reads = [], []
+
+    async def write(channel, variable, value=""):
+        if variable in optional:
+            writes.append(variable)
+            return (None, 500)
+        return await original_write(channel, variable, value)
+
+    async def stalled_read(channel, variable):
+        reads.append(variable)
+        await asyncio.Event().wait()
+
+    engine.ari_client.set_channel_var_result.side_effect = write
+    engine.ari_client.get_channel_var_response = AsyncMock(side_effect=stalled_read)
+    await asyncio.wait_for(
+        engine._handle_outbound_answered("channel-1", {"id": "channel-1"}, ["outbound", "attempt-1"]),
+        timeout=0.6,
+    )
+    assert len(writes) == 7 and set(writes) == optional
+    assert reads == ["AAVA_CONSENT_ENABLED"]
+    engine.ari_client.continue_in_dialplan.assert_awaited_once()
+    engine.ari_client.hangup_channel.assert_not_awaited()
+    assert "attempt-1" not in engine._outbound_post_answer_attempts()
+    assert "channel-1" in engine._outbound_awaiting_amd_channel_ids
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("required", [False, True])
+async def test_expired_shared_optional_window_does_not_weaken_required_gate(required):
+    import time
+    engine = _make_engine()
+    engine.ari_client.set_channel_var_result = AsyncMock(return_value=(None, 500))
+    engine._read_outbound_channel_var_state = AsyncMock(return_value=("present", "1"))
+    result = await engine._apply_outbound_safety_net_var(
+        "channel-1", "AAVA_OUTBOUND", "1", required=required,
+        shared_reconciliation_deadline=time.monotonic() - 1,
+    )
+    assert result == ("confirmed" if required else "unconfirmed")
+    assert engine._read_outbound_channel_var_state.await_count == int(required)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("oneshot", [False, True])
+@pytest.mark.parametrize("lookup_path", ["initial", "fallback"])
+async def test_only_campaign_admission_uses_campaign_runtime_recovery(oneshot, lookup_path):
+    engine = _make_admission_ownership_engine()
+    engine._save_session = Engine._save_session.__get__(engine, Engine)
+    engine._handle_caller_stasis_start_hybrid = Engine._handle_caller_stasis_start_hybrid.__get__(engine, Engine)
+    engine._outbound_attempt_meta_by_attempt_id.clear()
+    engine._outbound_attempt_meta_by_channel_id.clear()
+    reads = []
+    call_id = "a" * 32 if oneshot else "channel-1"
+    attempt = call_id if oneshot else "attempt-1"
+    values = {
+        "AAVA_OUTBOUND": "1", "AAVA_ATTEMPT_ID": attempt, "AAVA_OUTBOUND_PHONE": "97801",
+        "AAVA_CAMPAIGN_ID": "" if oneshot else "campaign-1", "AAVA_LEAD_ID": "job-1" if oneshot else "lead-1",
+        "AAVA_CUSTOM_VARS_JSON": "{}",
+    }
+    if oneshot:
+        await engine.session_store.update_oneshot(call_id, override={
+            "agent_slug": "sales", "agent_tools": [], "agent_tool_configs": {},
+            "agent_hangup_policy": {}, "greeting": "Frozen greeting", "prompt": "Frozen prompt",
+        })
+    recovery = engine.outbound_store.get_active_attempt_runtime_context
+    recovery.return_value = None if oneshot else _make_meta(phone_number="97801")
+
+    async def read(_method, _resource, params=None, **kwargs):
+        variable = (params or {}).get("variable")
+        reads.append(variable)
+        if variable == "AAVA_ATTEMPT_ID" and lookup_path == "fallback" and reads.count(variable) == 1:
+            return {"value": ""}
+        return {"value": values.get(variable, "")}
+
+    class ProfileReached(BaseException):
+        pass
+    async def stop_at_profile(*args):
+        raise ProfileReached()
+    engine.ari_client.send_command = AsyncMock(side_effect=read)
+    engine._resolve_audio_profile = AsyncMock(side_effect=stop_at_profile)
+    with pytest.raises(ProfileReached):
+        await engine._handle_caller_stasis_start_hybrid(
+            call_id, {"id": call_id, "state": "Up", "caller": {"number": "97801", "name": "Synthetic"}},
+            oneshot=oneshot,
+        )
+    session = await engine.session_store.get_by_call_id(call_id)
+    assert recovery.await_count == (0 if oneshot else 1)
+    assert session.outbound_attempt_id == attempt
+    assert session.caller_number == "97801"
+    assert "AAVA_OUTBOUND_PHONE" in reads and "AAVA_CUSTOM_VARS_JSON" in reads
+    if oneshot:
+        assert session.oneshot_attempt_id == call_id
+        assert session.provider_overrides["greeting"] == "Frozen greeting"
+        assert session.provider_overrides["prompt"] == "Frozen prompt"

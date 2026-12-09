@@ -136,10 +136,9 @@ async def test_retry404_proof_does_not_accept_payload_status_as_http_metadata(re
     client = ARIClient.__new__(ARIClient)
     client.http_url = "http://asterisk.invalid/ari"
     @asynccontextmanager
-    async def request(method, *_args, **_kwargs):
-        expected, response = next(steps)
-        assert method == expected
-        observed.append(method)
+    async def request(method, url, **options):
+        _, response = next(steps)
+        observed.append((method, url, options))
         yield response
     client.http_session = SimpleNamespace(request=request)
     engine = Engine.__new__(Engine)
@@ -147,7 +146,16 @@ async def test_retry404_proof_does_not_accept_payload_status_as_http_metadata(re
     assert await engine._apply_outbound_safety_net_var(
         "channel-1", "AAVA_LEAD_NAME", "fixture", required=required
     ) == "rejected"
-    assert observed == ["POST", "GET", "POST", "GET"]
+    url = "http://asterisk.invalid/ari/channels/channel-1/variable"
+    post_options = {"json": {"variable": "AAVA_LEAD_NAME", "value": "fixture"},
+                    "params": None, "allow_redirects": False}
+    get_options = {"json": None, "params": {"variable": "AAVA_LEAD_NAME"}}
+    # Check outside the fixture: a caught request exception cannot hide a
+    # wrong channel, variable or write value in either reconciliation round.
+    assert observed == [
+        ("POST", url, post_options), ("GET", url, get_options),
+        ("POST", url, post_options), ("GET", url, get_options),
+    ]
 
 
 @pytest.mark.asyncio

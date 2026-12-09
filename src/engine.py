@@ -2787,6 +2787,7 @@ class Engine:
         required: bool,
         verify_readback: bool = False,
         owner_retired: Optional[Callable[[], Awaitable[bool]]] = None,
+        shared_reconciliation_deadline: Optional[float] = None,
     ) -> str:
         """Apply one post-answer outbound variable with bounded reconciliation.
 
@@ -2810,6 +2811,8 @@ class Engine:
         reconciliation_deadline = (
             time.monotonic() + OUTBOUND_SAFETY_NET_RECONCILIATION_TIMEOUT_SECONDS
         )
+        if not required and shared_reconciliation_deadline is not None:
+            reconciliation_deadline = min(reconciliation_deadline, shared_reconciliation_deadline)
 
         async def _reconcile(operation, fallback):
             remaining = reconciliation_deadline - time.monotonic()
@@ -4675,6 +4678,8 @@ class Engine:
         # Classify and apply post-answer safety-net variables before the AMD
         # dialplan hop. Required vars must be confirmed (or reconciled via
         # read-back); channel disappearance (404) always fails closed.
+        optional_reconciliation_deadline: Optional[float] = None
+
         async def _apply_post_answer_var(
             variable: str,
             value: str,
@@ -4682,6 +4687,11 @@ class Engine:
             required: bool,
             verify_readback: bool = False,
         ) -> bool:
+            nonlocal optional_reconciliation_deadline
+            if not required and optional_reconciliation_deadline is None:
+                optional_reconciliation_deadline = (
+                    time.monotonic() + OUTBOUND_SAFETY_NET_RECONCILIATION_TIMEOUT_SECONDS
+                )
             outcome = await self._apply_outbound_safety_net_var(
                 channel_id,
                 variable,
@@ -4689,6 +4699,9 @@ class Engine:
                 required=required,
                 verify_readback=verify_readback,
                 owner_retired=answer_owner_retired,
+                shared_reconciliation_deadline=(
+                    optional_reconciliation_deadline if not required else None
+                ),
             )
             if outcome == "retired":
                 return False
@@ -8299,7 +8312,7 @@ class Engine:
                             outbound_meta = self._outbound_attempt_meta_by_channel_id.get(caller_channel_id)
                             if outbound_meta and not outbound_attempt_id:
                                 outbound_attempt_id = str(outbound_meta.get("attempt_id") or "").strip() or None
-                        if outbound_meta is None and outbound_attempt_id:
+                        if outbound_meta is None and outbound_attempt_id and not oneshot:
                             get_runtime_ctx = getattr(
                                 getattr(self, "outbound_store", None),
                                 "get_active_attempt_runtime_context",
@@ -8357,7 +8370,7 @@ class Engine:
                             attempt_key = outbound_channel_vars["AAVA_ATTEMPT_ID"]
                             outbound_attempt_id = attempt_key
                             outbound_meta = self._outbound_attempt_meta_by_attempt_id.get(attempt_key)
-                            if outbound_meta is None:
+                            if outbound_meta is None and not oneshot:
                                 get_runtime_ctx = getattr(
                                     getattr(self, "outbound_store", None),
                                     "get_active_attempt_runtime_context",

@@ -106,10 +106,12 @@ confirmed, AAVA refreshes channel variables before handing the channel to the
 `aava-outbound-amd` dialplan context. Every write uses tri-state ARI status
 handling (confirmed 2xx, explicit 4xx rejection, or indeterminate 5xx/transport
 loss reconciled by read-back and at most one bounded retry) without logging
-variable values. For each variable, the initial POST retains its existing ARI
-transport deadline. After that POST, all follow-up read-backs and the one retry
-POST share a single two-second elapsed budget; expiry leaves the state
-unconfirmed. HTTP `404` alone does not prove channel loss: a read-back must
+variable values. Initial POSTs retain their existing ARI transport deadlines.
+After each required variable's POST, its follow-up read-backs and the one retry
+POST share a two-second elapsed budget. Recoverable and optional writes before
+AMD instead share one two-second elapsed window, starting with the first
+non-required write; later read-backs and retry POSTs use only its remaining time.
+Expiry leaves the state unconfirmed without another read-back or retry. HTTP `404` alone does not prove channel loss: a read-back must
 confirm that the channel is missing before channel-disappearance cleanup applies.
 
 The variable tiers are:

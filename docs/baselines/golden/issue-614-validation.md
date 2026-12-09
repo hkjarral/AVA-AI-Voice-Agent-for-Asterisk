@@ -54,7 +54,7 @@ CI job or attached run output for this exact revision supports a result.
 
 - **NOT RUN (automated, result pending a recorded run):** Both privacy tests mock
   the ARI write and do not inspect ARI transport logs or persisted SQLite rows.
-  `test_post_rejection_duplicate_events_are_idempotent_and_leak_no_sensitive_values`
+  `test_post_rejection_duplicates_keep_engine_logs_and_mocked_error_private`
   checks captured Engine logs and the `error_message` argument passed to the mocked
   `finish_attempt()` for its supplied phone, name and custom-variable inputs.
   `test_explicit_4xx_non404_rejection_on_recoverable_or_optional_warns_without_values_and_continues`

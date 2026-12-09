@@ -824,7 +824,10 @@ with `outcome="error"` and one of these sanitized attempt error messages:
    ```
 
 2. Distinguish the failure class:
-   - **HTTP 404 / channel disappeared:** the far end hung up or Asterisk tore
+   - **HTTP 404 on a variable write:** a rejected POST alone does not prove
+     the channel disappeared. If read-back does not confirm channel loss, check
+     ARI and reverse-proxy routing or response handling before blaming a hangup.
+   - **Confirmed channel disappearance:** the far end hung up or Asterisk tore
      down the Local channel leg between answer and AMD handoff. Verify trunk
      signaling and `core show channels` timing in Asterisk.
    - **HTTP 4xx (`400`/`409`) or unconfirmed read-back on required variables:**
@@ -838,11 +841,12 @@ with `outcome="error"` and one of these sanitized attempt error messages:
      `CONSENT_RESULT`. Regenerate and reload the `aava-outbound-amd` dialplan
      snippet from **Call Scheduling → Setup Guide** and run
      `asterisk -rx "dialplan reload"`.
-3. Non-404 write warnings on recoverable variables (`AAVA_CAMPAIGN_ID`,
-   `AAVA_LEAD_ID`, `AAVA_OUTBOUND_PHONE`) or optional variables
-   (`AAVA_LEAD_NAME`, `AAVA_AMD_OPTS`) do not abort calls; recoverable fields
-   are hydrated from SQLite on HUMAN attach. Investigate persistent warnings to
-   rule out ARI HTTP instability.
+3. Rejected or unconfirmed write warnings on recoverable variables
+   (`AAVA_CAMPAIGN_ID`, `AAVA_LEAD_ID`, `AAVA_OUTBOUND_PHONE`) or optional
+   variables (`AAVA_LEAD_NAME`, `AAVA_AMD_OPTS`) do not abort calls unless
+   read-back confirms channel loss; recoverable fields are hydrated from SQLite
+   on HUMAN attach. Investigate persistent warnings to rule out ARI HTTP or
+   reverse-proxy instability.
 
 ---
 

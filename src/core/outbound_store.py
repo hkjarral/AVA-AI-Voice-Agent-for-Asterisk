@@ -2061,12 +2061,18 @@ class OutboundStore:
 
 
 _outbound_store: Optional[OutboundStore] = None
+_outbound_store_creation_lock = threading.Lock()
 
 
 def get_outbound_store() -> OutboundStore:
     global _outbound_store
-    if _outbound_store is None:
-        _outbound_store = OutboundStore()
-    elif _outbound_store._configured_enabled and not _outbound_store._initialized:
-        _outbound_store._init_db()
-    return _outbound_store
+    # Admin worker lookups may enter concurrently on the first request. Publish
+    # one constructed owner; cached retries retain their own readiness lock.
+    with _outbound_store_creation_lock:
+        if _outbound_store is None:
+            _outbound_store = OutboundStore()
+            return _outbound_store
+        store = _outbound_store
+    if store._configured_enabled and not store._initialized:
+        store._init_db()
+    return store

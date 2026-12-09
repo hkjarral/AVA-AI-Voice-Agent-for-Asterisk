@@ -11,6 +11,7 @@ MVP scope:
 """
 
 import audioop
+import asyncio
 import csv
 import io
 import json
@@ -76,6 +77,12 @@ def _get_outbound_store():
     except ImportError as e:
         logger.error("Failed to import outbound_store module: %s", e)
         raise HTTPException(status_code=500, detail="Outbound dialer module not available")
+
+
+async def _get_outbound_store_async():
+    # A cached schema retry can wait on another SQLite writer. Keep that work
+    # off the Admin request loop while preserving the synchronous import seam.
+    return await asyncio.to_thread(_get_outbound_store)
 
 
 def _media_dir() -> str:
@@ -660,13 +667,13 @@ def _campaign_view(row):
 
 @router.get("/campaigns")
 async def list_campaigns(include_archived: bool = Query(False)):
-    store = _get_outbound_store()
+    store = await _get_outbound_store_async()
     return [_campaign_view(row) for row in await store.list_campaigns(include_archived=bool(include_archived))]
 
 
 @router.post("/campaigns")
 async def create_campaign(req: CampaignCreateRequest):
-    store = _get_outbound_store()
+    store = await _get_outbound_store_async()
     payload = req.model_dump()
     if any(has_markers(payload.get(field)) for field in _CAMPAIGN_MEDIA):
         raise HTTPException(400, "Enter a complete media URI for a new campaign.")
@@ -684,7 +691,7 @@ async def create_campaign(req: CampaignCreateRequest):
 
 @router.get("/campaigns/{campaign_id}")
 async def get_campaign(campaign_id: str):
-    store = _get_outbound_store()
+    store = await _get_outbound_store_async()
     try:
         return _campaign_view(await store.get_campaign(campaign_id))
     except KeyError:
@@ -693,7 +700,7 @@ async def get_campaign(campaign_id: str):
 
 @router.patch("/campaigns/{campaign_id}")
 async def update_campaign(campaign_id: str, body: Dict[str, Any]):
-    store = _get_outbound_store()
+    store = await _get_outbound_store_async()
     try:
         retained = {field: body[field] for field in _CAMPAIGN_MEDIA if has_markers(body.get(field))}
         if not retained:
@@ -716,7 +723,7 @@ async def update_campaign(campaign_id: str, body: Dict[str, Any]):
 
 @router.post("/campaigns/{campaign_id}/clone")
 async def clone_campaign(campaign_id: str):
-    store = _get_outbound_store()
+    store = await _get_outbound_store_async()
     try:
         return _campaign_view(await store.clone_campaign(campaign_id))
     except KeyError:
@@ -724,7 +731,7 @@ async def clone_campaign(campaign_id: str):
 
 @router.post("/campaigns/{campaign_id}/archive")
 async def archive_campaign(campaign_id: str):
-    store = _get_outbound_store()
+    store = await _get_outbound_store_async()
     try:
         campaign = await store.get_campaign(campaign_id)
         if str(campaign.get("status") or "").strip().lower() == "running":
@@ -738,7 +745,7 @@ async def archive_campaign(campaign_id: str):
 
 @router.delete("/campaigns/{campaign_id}")
 async def delete_campaign(campaign_id: str):
-    store = _get_outbound_store()
+    store = await _get_outbound_store_async()
     try:
         await store.delete_campaign(campaign_id)
         return {"ok": True}
@@ -750,7 +757,7 @@ async def delete_campaign(campaign_id: str):
 
 @router.post("/campaigns/{campaign_id}/status")
 async def set_campaign_status(campaign_id: str, req: CampaignStatusRequest):
-    store = _get_outbound_store()
+    store = await _get_outbound_store_async()
     try:
         # Guardrails: require enabled recordings before running.
         if req.status.strip().lower() == "running":
@@ -789,7 +796,7 @@ async def set_campaign_status(campaign_id: str, req: CampaignStatusRequest):
 
 @router.get("/campaigns/{campaign_id}/stats")
 async def campaign_stats(campaign_id: str):
-    store = _get_outbound_store()
+    store = await _get_outbound_store_async()
     return await store.campaign_stats(campaign_id)
 
 
@@ -858,7 +865,7 @@ async def outbound_summary():
     """Global Call scheduling figures over campaigns currently dialing (running)."""
     from src.core.outbound_schedule import campaign_window_state
 
-    store = _get_outbound_store()
+    store = await _get_outbound_store_async()
     now = _utcnow()
     running = await store.list_running_campaigns()
     counts = await store.scheduling_counts(
@@ -886,7 +893,7 @@ async def campaign_summary(campaign_id: str):
     """Today, pace, totals and attention for one campaign on the Call scheduling page."""
     from src.core.outbound_schedule import campaign_window_state
 
-    store = _get_outbound_store()
+    store = await _get_outbound_store_async()
     try:
         campaign = await store.get_campaign(campaign_id)
     except KeyError:
@@ -940,7 +947,7 @@ async def import_leads(
     skip_existing: bool = Query(True),
     max_error_rows: int = Query(20, ge=1, le=200),
 ):
-    store = _get_outbound_store()
+    store = await _get_outbound_store_async()
     try:
         max_bytes = _lead_import_max_bytes()
         data = await file.read(max_bytes + 1)
@@ -1004,7 +1011,7 @@ async def add_manual_lead(campaign_id: str, req: ManualLeadCreateRequest):
         }
     )
 
-    store = _get_outbound_store()
+    store = await _get_outbound_store_async()
     try:
         known_agents, known_contexts = _load_known_agent_selectors()
         result = await store.import_leads_csv(
@@ -1032,7 +1039,7 @@ async def list_leads(
     last_outcome: Optional[List[str]] = Query(None),
     attention: bool = Query(False),
 ):
-    store = _get_outbound_store()
+    store = await _get_outbound_store_async()
     from src.core.credential_fields import mask_business_data
 
     result = await store.list_leads(
@@ -1045,7 +1052,7 @@ async def list_leads(
 
 @router.post("/leads/{lead_id}/cancel")
 async def cancel_lead(lead_id: str):
-    store = _get_outbound_store()
+    store = await _get_outbound_store_async()
     ok = await store.cancel_lead(lead_id)
     if not ok:
         raise HTTPException(status_code=400, detail="Lead cannot be canceled in its current state")
@@ -1053,7 +1060,7 @@ async def cancel_lead(lead_id: str):
 
 @router.post("/leads/{lead_id}/ignore")
 async def ignore_lead(lead_id: str):
-    store = _get_outbound_store()
+    store = await _get_outbound_store_async()
     ok = await store.ignore_lead(lead_id)
     if not ok:
         raise HTTPException(status_code=400, detail="Lead cannot be ignored in its current state")
@@ -1061,7 +1068,7 @@ async def ignore_lead(lead_id: str):
 
 @router.post("/leads/{lead_id}/recycle")
 async def recycle_lead(lead_id: str, req: LeadRecycleRequest):
-    store = _get_outbound_store()
+    store = await _get_outbound_store_async()
     ok = await store.recycle_lead(lead_id, mode=req.mode)
     if not ok:
         raise HTTPException(status_code=400, detail="Lead cannot be recycled in its current state")
@@ -1069,7 +1076,7 @@ async def recycle_lead(lead_id: str, req: LeadRecycleRequest):
 
 @router.delete("/leads/{lead_id}")
 async def delete_lead(lead_id: str):
-    store = _get_outbound_store()
+    store = await _get_outbound_store_async()
     try:
         await store.delete_lead(lead_id)
         return {"ok": True}
@@ -1085,13 +1092,13 @@ async def list_attempts(
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
 ):
-    store = _get_outbound_store()
+    store = await _get_outbound_store_async()
     return await store.list_attempts(campaign_id, page=page, page_size=page_size)
 
 
 @router.post("/campaigns/{campaign_id}/voicemail/upload")
 async def upload_voicemail_media(campaign_id: str, file: UploadFile = File(...)):
-    store = _get_outbound_store()
+    store = await _get_outbound_store_async()
     filename = (file.filename or "").strip() or "voicemail.ulaw"
     ext = os.path.splitext(filename)[1].lower().strip()
     if ext not in (".ulaw", ".wav"):
@@ -1156,7 +1163,7 @@ async def upload_voicemail_media(campaign_id: str, file: UploadFile = File(...))
 
 @router.post("/campaigns/{campaign_id}/consent/upload")
 async def upload_consent_media(campaign_id: str, file: UploadFile = File(...)):
-    store = _get_outbound_store()
+    store = await _get_outbound_store_async()
     filename = (file.filename or "").strip() or "consent.ulaw"
     ext = os.path.splitext(filename)[1].lower().strip()
     if ext not in (".ulaw", ".wav"):
@@ -1216,7 +1223,7 @@ async def upload_consent_media(campaign_id: str, file: UploadFile = File(...)):
 
 @router.get("/campaigns/{campaign_id}/voicemail/preview.wav")
 async def preview_voicemail_wav(campaign_id: str):
-    store = _get_outbound_store()
+    store = await _get_outbound_store_async()
     try:
         campaign = await store.get_campaign(campaign_id)
     except KeyError:
@@ -1231,7 +1238,7 @@ async def preview_voicemail_wav(campaign_id: str):
 
 @router.get("/campaigns/{campaign_id}/consent/preview.wav")
 async def preview_consent_wav(campaign_id: str):
-    store = _get_outbound_store()
+    store = await _get_outbound_store_async()
     try:
         campaign = await store.get_campaign(campaign_id)
     except KeyError:
