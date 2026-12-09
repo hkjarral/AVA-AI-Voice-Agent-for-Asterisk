@@ -407,6 +407,10 @@ CALLER_REQUEST_CASES = [
     (["Quick question: can I leave a message? Quick question: can I leave a message? Never mind."], None),
     (["Please take a message for Sam. The message is: sorry I missed you, do not leave a message on my mobile."], 0),
     (["Quick question: can I leave a message; Quick question: can I leave a message?"], 0),
+    # A correction word straight before the refusal corrects without a comma too; a dictated apology is content.
+    (["Please take a message for Sam: actually don't leave a message."], None),
+    (["Please take a message for Sam: actually do not leave a message."], None),
+    (["Please take a message for Sam. The message is: sorry I missed you, don't leave a message on my mobile."], 0),
 ]
 
 

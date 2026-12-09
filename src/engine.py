@@ -9899,9 +9899,10 @@ class Engine:
     # unless the caller corrects themselves after it ("Take a message for Sam: actually, never mind.").
     _CALLER_MESSAGE_CONTENT_LEAD_RE = re.compile(r":|\bmessage (?:is|reads|says)\b", re.IGNORECASE)
     # A self-correction is a correction word that opens a clause and comes straight before the refusal or
-    # withdrawal, so a dictated apology ("The message is: sorry I missed you, do not ...") is content.
+    # withdrawal, with or without a comma ("...: actually don't leave a message."), so a dictated apology ("The
+    # message is: sorry I missed you, do not ...") is content.
     _CALLER_MESSAGE_CORRECTION_RE = re.compile(
-        r"(?:^|[,;:.!?])\s*(?:no\s+)?(?:actually|wait|sorry)[\s,]*$", re.IGNORECASE
+        r"(?:^|[,;:.!?])\s*(?:no\s+)?(?:actually|wait|sorry)[\s,]*(?:do(?:n't|\s+not)\s+)?$", re.IGNORECASE
     )
     # Queued as a caller turn when a recovery could not save the message, so the agent tells the caller.
     MESSAGE_RECOVERY_FAILED_NOTE = (
