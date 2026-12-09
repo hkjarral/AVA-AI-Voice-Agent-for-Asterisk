@@ -411,6 +411,9 @@ CALLER_REQUEST_CASES = [
     (["Please take a message for Sam: actually don't leave a message."], None),
     (["Please take a message for Sam: actually do not leave a message."], None),
     (["Please take a message for Sam. The message is: sorry I missed you, don't leave a message on my mobile."], 0),
+    # A refusal governed by "Tell Sam that" is the earlier request's content; one after "but" still cancels.
+    (["Please take a message for Sam.", "Tell Sam that I don't want to leave a message on his mobile."], 0),
+    (["Tell Sam that I can't make it but I don't want to leave a message."], None),
 ]
 
 
