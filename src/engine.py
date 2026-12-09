@@ -9897,8 +9897,11 @@ class Engine:
     )
     # Dictated content follows a lead-in ("The message is: never mind the invoice."), so it withdraws nothing,
     # unless the caller corrects themselves after it ("Take a message for Sam: actually, never mind.").
-    _CALLER_MESSAGE_CONTENT_LEAD_RE = re.compile(
-        r"(?::|\bmessage (?:is|reads|says)\b)(?!.*\b(?:actually|wait|sorry)\b)", re.IGNORECASE | re.DOTALL
+    _CALLER_MESSAGE_CONTENT_LEAD_RE = re.compile(r":|\bmessage (?:is|reads|says)\b", re.IGNORECASE)
+    # A self-correction is a correction word that opens a clause and comes straight before the refusal or
+    # withdrawal, so a dictated apology ("The message is: sorry I missed you, do not ...") is content.
+    _CALLER_MESSAGE_CORRECTION_RE = re.compile(
+        r"(?:^|[,;:.!?])\s*(?:no\s+)?(?:actually|wait|sorry)[\s,]*$", re.IGNORECASE
     )
     # Queued as a caller turn when a recovery could not save the message, so the agent tells the caller.
     MESSAGE_RECOVERY_FAILED_NOTE = (
@@ -9925,22 +9928,29 @@ class Engine:
         body_request: Optional[int] = None
         for index in range(len(caller_turns) - 1, -1, -1):
             text = str(caller_turns[index] or "").replace("\u2019", "'")
-            for sentence in reversed(re.split(r"(?<=[.!?])\s+", text)):
+            # Each sentence keeps its own offset, so a repeated identical sentence is not placed at the last copy.
+            starts = [0] + [m.end() for m in re.finditer(r"(?<=[.!?])\s+", text)]
+            for sentence_start, sentence in reversed(list(zip(starts, re.split(r"(?<=[.!?])\s+", text)))):
                 # Reported speech excludes only its own clause: "Sam asked me to call, so please take a message".
                 # A comma before "no" or a joining word does not end the clause: "Actually, no", "..., but not anymore".
-                for clause in reversed(
-                    re.split(r"[,;](?!\s*(?:no|and|but|yet|though|although|however)\b)\s*|\s+so\s+", sentence)
-                ):
+                # Each clause keeps its own offset too: "Quick question: ...; Quick question: ..."
+                clause_split = r"[,;](?!\s*(?:no|and|but|yet|though|although|however)\b)\s*|\s+so\s+"
+                clause_starts = [0] + [m.end() for m in re.finditer(clause_split, sentence)]
+                for offset, clause in reversed(list(zip(clause_starts, re.split(clause_split, sentence)))):
                     # Words after a content lead-in in the same sentence are the message itself ("The message is:
                     # do not leave a message on my mobile."), so a request or refusal there is content; a later
                     # sentence is the caller again. A bare colon is a lead-in only after a standing request
                     # earlier in the turn or in an earlier turn ("Take a message for Sam: ..."), not in "Quick
                     # question: can I leave a message?" or after a refused, reported or withdrawn one.
-                    sentence_start = text.rfind(sentence)
-                    offset = sentence.rfind(clause)
 
                     def dictated(pos: int) -> bool:
                         prefix = sentence[: offset + pos]
+                        # The correction may also end the clause before: "...: actually, don't leave a message."
+                        if Engine._CALLER_MESSAGE_CORRECTION_RE.search(prefix) or (
+                            not Engine._CALLER_MESSAGE_CONTENT_LEAD_RE.search(clause[:pos])
+                            and Engine._CALLER_MESSAGE_CORRECTION_RE.search(sentence[:offset])
+                        ):
+                            return False
                         return any(
                             lead.group() != ":"
                             or standing_request([*caller_turns[:index], text[: sentence_start + lead.start()]])

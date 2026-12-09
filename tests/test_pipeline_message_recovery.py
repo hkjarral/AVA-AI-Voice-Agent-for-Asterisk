@@ -394,6 +394,19 @@ CALLER_REQUEST_CASES = [
     (["Sam asked me to leave a message.", "Quick question: can I leave a message for Sam?"], 1),
     (["Can I leave a message for Sam?", "Actually, never mind.", "One more thing: can I leave a message for Bob?"], 2),
     (["I don't want to leave a message. Quick question: can I leave a message for Sam?"], 0),
+    # An apology inside dictated content is content; a correction word that opens a clause still withdraws.
+    (["Please take a message for Sam. The message is: I am sorry, do not leave a message on my mobile."], 0),
+    (["Please take a message for Sam.", "The message is: I am sorry, do not leave a message on my mobile."], 0),
+    (["Please take a message for Sam: I am sorry, do not leave a message on my mobile."], 0),
+    (["Please take a message for Sam: I am sorry, actually, never mind."], None),
+    (["Please take a message for Sam. The message is: I am sorry. Never mind."], None),
+    (["Please take a message for Sam. The message is: I am sorry, call me back.", "Actually, never mind."], None),
+    # A repeated identical sentence keeps its own offset, so the first copy is not read as dictated.
+    (["Quick question: can I leave a message? Quick question: can I leave a message?"], 0),
+    (["Quick question: can I leave a message?", "Quick question: can I leave a message?"], 0),
+    (["Quick question: can I leave a message? Quick question: can I leave a message? Never mind."], None),
+    (["Please take a message for Sam. The message is: sorry I missed you, do not leave a message on my mobile."], 0),
+    (["Quick question: can I leave a message; Quick question: can I leave a message?"], 0),
 ]
 
 

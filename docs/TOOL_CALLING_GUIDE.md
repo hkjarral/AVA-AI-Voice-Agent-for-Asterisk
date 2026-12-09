@@ -1784,8 +1784,14 @@ enough: the current or an earlier caller turn must ask to leave a message
 ("Can I leave a message?", "take a message for Sam", "tell Sam that...", "let
 Sam know..."; not "let me know", not reported speech such as "Sam asked me to
 leave a message", not a refusal such as "I don't need to leave a message", and
-not withdrawn by a later "never mind", "actually, no" or "forget it/that/the
-message"; "don't forget it" is not a withdrawal, nor is a negation inside the
+not withdrawn by a later sentence or turn such as "never mind", "actually, no"
+or "forget it/that/the message"; a withdrawal in the same clause as a request
+with its own wording is a known limitation and is not recognised, so "Please
+take a message for Sam but forget the message" still saves, while "Please take
+a message for Sam. Forget the message." does not; after a content lead-in ("The
+message is:") only a correction word that opens a clause right before the
+withdrawal ("actually, never mind") withdraws, so an apology inside the message
+("The message is: sorry I missed you, ...") is content; "don't forget it" is not a withdrawal, nor is a negation inside the
 message itself such as "tell him I can't make it Friday" or "take a message for
 Sam explaining I can't make it"; a negation joined straight to the request with no
 subject of its own beyond a pronoun still refuses it, as in "I wanted to leave a
