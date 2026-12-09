@@ -9972,22 +9972,21 @@ class Engine:
                         m for m in Engine._CALLER_MESSAGE_REQUEST_RE.finditer(clause) if not dictated(m.start())
                     ]
                     # A later refused request in the clause wins over body text before it: "Tell Sam I can't make
-                    # it but I don't want to leave a message". When the earlier request phrase is still in the words after the last and/but/yet, the
-                    # refusal is that request's content, which neither refuses nor asks, so an earlier request stands:
-                    # "Please take a message for Sam.", "Tell Sam that I don't want to leave a message on his mobile."
-                    later_refusal = next(
-                        (
-                            b
-                            for b in map(words_before, requests[1:])
-                            if Engine._CALLER_MESSAGE_REFUSAL_RE.search(b)
-                            and not Engine._CALLER_MESSAGE_REPORTED_RE.search(b)
-                        ),
-                        None,
-                    )
-                    if later_refusal is not None:
-                        if Engine._CALLER_MESSAGE_REQUEST_RE.search(later_refusal):
-                            continue
+                    # it but I don't want to leave a message". A refusal whose words after the last and/but/yet still
+                    # hold the earlier request phrase is that request's content, which neither refuses nor asks, so an
+                    # earlier request stands: "Please take a message for Sam.", "Tell Sam that I don't want to leave a
+                    # message on his mobile." Every later refusal is checked, so an independent one after such
+                    # content still cancels: "...on his mobile but I don't want to leave a message."
+                    later_refusals = [
+                        b
+                        for b in map(words_before, requests[1:])
+                        if Engine._CALLER_MESSAGE_REFUSAL_RE.search(b)
+                        and not Engine._CALLER_MESSAGE_REPORTED_RE.search(b)
+                    ]
+                    if any(not Engine._CALLER_MESSAGE_REQUEST_RE.search(b) for b in later_refusals):
                         return body_request
+                    if later_refusals:
+                        continue
                     # A negation before the phrase refuses it; one after is message body ("Tell Sam I never ...")
                     # unless it governs the request ("I wanted to leave a message and now I don't need to").
                     request = requests[0] if requests else None

@@ -414,6 +414,21 @@ CALLER_REQUEST_CASES = [
     # A refusal governed by "Tell Sam that" is the earlier request's content; one after "but" still cancels.
     (["Please take a message for Sam.", "Tell Sam that I don't want to leave a message on his mobile."], 0),
     (["Tell Sam that I can't make it but I don't want to leave a message."], None),
+    # Every later refusal is examined: an independent one after a content refusal still cancels.
+    (
+        [
+            "Tell Sam I can't make it Friday.",
+            "Tell Sam that I don't want to leave a message on his mobile but I don't want to leave a message.",
+        ],
+        None,
+    ),
+    (
+        [
+            "Tell Sam I can't make it Friday. Tell Sam that I don't want to leave a message on his mobile"
+            " but I don't want to leave a message."
+        ],
+        None,
+    ),
 ]
 
 
