@@ -680,3 +680,72 @@ def test_https_keeps_default_certificate_verification(monkeypatch):
     assert status == "connection_error" and len(seen) == 1
     # None lets http.client build its default verifying context; newer Pythons pass that context in.
     assert seen[0] is None or (seen[0].verify_mode == ssl.CERT_REQUIRED and seen[0].check_hostname)
+
+
+def _choice(index, name=None, args="", finish=None):
+    fn = {"arguments": args, **({"name": name} if name else {})}
+    return {"index": index, "delta": {"tool_calls": [{"index": 0, "function": fn}]}, "finish_reason": finish}
+
+
+@pytest.mark.parametrize("extra_body", ['{"n": 2}', '{"n": 0}', '{"n": true}', '{"n": 1.0}', '{"n": "1"}', '{"n": null}', "[]"])
+def test_a_completion_count_other_than_one_sends_no_request(tmp_path, monkeypatch, extra_body):
+    sent = []
+    monkeypatch.setattr("scripts.probe_message_save_capability._open_response", lambda req, timeout: sent.append(req))
+    with pytest.raises(SystemExit) as exc:
+        main(["--base-url", "http://192.0.2.1/v1", "--model", "m", "--out", str(tmp_path / "r"), "--extra-body", extra_body])
+    assert exc.value.code == 2 and sent == [] and not (tmp_path / "r.json").exists()
+
+
+@pytest.mark.parametrize("extra_body", ['{"n": 1}', '{"temperature": 0}'])
+def test_a_completion_count_of_one_or_absent_still_runs(tmp_path, monkeypatch, extra_body):
+    checks = _run_one(tmp_path, monkeypatch, _good_replies, "--extra-body", extra_body)
+    assert checks["named_tool_choice"][0]["result"] == "exactly_one"
+
+
+_HALF = len(GOOD) // 2
+_reply_call = {"index": 0, "message": {"content": None, "tool_calls": [{"function": {"name": "decide_turn", "arguments": GOOD}}]},
+               "finish_reason": "tool_calls"}
+
+
+@pytest.mark.parametrize(
+    "choices",
+    [
+        [_reply_call, {**_reply_call, "index": 1}],
+        [{**_reply_call, "index": 1}],
+        [{**_reply_call, "index": True}],
+        [{**_reply_call, "index": "0"}],
+    ],
+)
+def test_nonstreamed_extra_or_nonzero_choices_are_invalid_response(tmp_path, monkeypatch, choices):
+    checks = _run_one(tmp_path, monkeypatch, lambda req, timeout: _Resp({"choices": choices}))
+    assert checks["named_tool_choice"][0]["result"] == "invalid_response"
+
+
+@pytest.mark.parametrize("choice", [{k: v for k, v in _reply_call.items() if k != "index"}, _reply_call])
+def test_nonstreamed_single_choice_at_index_zero_still_counts(tmp_path, monkeypatch, choice):
+    checks = _run_one(tmp_path, monkeypatch, lambda req, timeout: _Resp({"choices": [choice]}))
+    assert checks["named_tool_choice"][0]["result"] == "exactly_one"
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        # Two complete calls in two choices, both at tool index 0: pooled they read `decide_turndecide_turn`.
+        [{"choices": [_choice(0, "decide_turn", GOOD), _choice(1, "decide_turn", GOOD)]}],
+        # Name and arguments split across choices in one frame, then across frames: neither choice is valid alone.
+        [{"choices": [_choice(0, "decide_turn", GOOD[:_HALF]), _choice(1, None, GOOD[_HALF:])]}],
+        [{"choices": [_choice(0, "decide_turn", GOOD[:_HALF])]}, {"choices": [_choice(1, None, GOOD[_HALF:])]}],
+        [{"choices": [_choice(1, "decide_turn", GOOD)]}],
+        [{"choices": [_choice(False, "decide_turn", GOOD)]}],
+    ],
+)
+def test_streamed_extra_or_nonzero_choices_are_bad_chunk(chunks):
+    assert classify_stream(assemble_stream(_sse(*chunks, _finish("tool_calls")))) == "bad_chunk"
+
+
+def test_streamed_single_choice_and_empty_usage_frames_still_count():
+    usage = {"choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 5}}
+    explicit = _sse({"choices": [_choice(0, "decide_turn", GOOD[:_HALF])]}, {"choices": [_choice(0, None, GOOD[_HALF:])]},
+                    {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}, usage)
+    omitted = _sse(_tool_delta(name="decide_turn", args=GOOD), _finish("tool_calls"), usage)
+    assert classify_stream(assemble_stream(explicit)) == classify_stream(assemble_stream(omitted)) == "exactly_one"

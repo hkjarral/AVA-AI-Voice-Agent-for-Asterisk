@@ -147,10 +147,18 @@ def fields_ok(message):
     return True
 
 
+def single_choice(choice):
+    """True for the one completion the probe asks for: a choice object whose index is absent or integer 0."""
+    return isinstance(choice, dict) and type(choice.get("index", 0)) is int and choice.get("index", 0) == 0
+
+
 def first_choice(payload):
-    """(message, finish_reason) of a non-streamed reply, or None when its shape is malformed."""
+    """(message, finish_reason) of a non-streamed reply, or None when its shape is malformed.
+
+    Exactly one choice at index 0 is accepted: pooling several completions could form a call none of them made.
+    """
     choices = payload.get("choices")
-    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+    if not isinstance(choices, list) or len(choices) != 1 or not single_choice(choices[0]):
         return None
     message, finish = choices[0].get("message"), choices[0].get("finish_reason")
     if not fields_ok(message) or not isinstance(finish, _STR):
@@ -194,8 +202,9 @@ def assemble_stream(lines):
             out["error"] = "stream_error"
         # Absent fields take defaults; a field that is present with the wrong type (even falsey) is malformed.
         choices = chunk.get("choices", [])
-        if not isinstance(choices, list) or not all(
-            isinstance(c, dict) and fields_ok(c.get("delta", {})) and isinstance(c.get("finish_reason"), _STR) for c in choices
+        # One completion only: a second choice or a nonzero index (here or in another frame) would merge into one call.
+        if not isinstance(choices, list) or len(choices) > 1 or not all(
+            single_choice(c) and fields_ok(c.get("delta", {})) and isinstance(c.get("finish_reason"), _STR) for c in choices
         ):
             out["error"] = "bad_chunk"
             continue
@@ -646,6 +655,11 @@ def main(argv=None):
     parser.add_argument("--extra-body", type=json.loads, default={}, help="JSON merged into every request")
     parser.add_argument("--guard-cmd", help="Shell command run before each request; nonzero exit stops the probe")
     args = parser.parse_args(argv)
+    if not isinstance(args.extra_body, dict):
+        parser.error("--extra-body must be a JSON object")
+    n = args.extra_body.get("n", 1)
+    if type(n) is not int or n != 1:  # bool, 1.0, "1" and null are not integer 1
+        parser.error("--extra-body n must be 1 (or absent): the probe parses a single completion")
     url = urllib.parse.urlsplit(args.base_url)
     if url.scheme not in ("http", "https") or not url.hostname:
         parser.error("--base-url must be an http(s) URL")

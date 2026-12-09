@@ -156,6 +156,10 @@ present, otherwise the inline rows on `test_caller_message_request`.
   proxy settings from the environment and default certificate verification are
   unchanged. A check reports "yes" or "not refuted" only after every requested repeat has run,
   in both parallel-call cohorts; a budget- or guard-cut check is "inconclusive". Streamed
-  replies are decoded as strict UTF-8, and an invalid byte is `bad_chunk`.
+  replies are decoded as strict UTF-8, and an invalid byte is `bad_chunk`. The probe parses one
+  completion only: an `--extra-body` `n` other than integer `1` is a usage error before any request, and a
+  reply with more than one choice or a nonzero/malformed choice index is `invalid_response` (non-streamed)
+  or `bad_chunk` (streamed), never pooled into one call. An omitted index counts as `0`, and empty-choice
+  SSE usage frames are ignored.
 - `tests/qualification/message_save_receiver.py` is the reference receiver behind `RX-01`, `RX-02`
   and `LQ-02` (test and qualification use only).
