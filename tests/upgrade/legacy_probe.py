@@ -13,6 +13,7 @@ from textwrap import dedent
 
 from src.core.agent_store import EngineAgentStore
 from src.core.models import CallSession
+from src.core.session_store import SessionStore
 from src.core.transport_orchestrator import TransportOrchestrator
 from src.engine import Engine, logger
 from src.pipelines.orchestrator import PipelineOrchestrator, PipelineOrchestratorError
@@ -46,8 +47,8 @@ class Variables:
 
 class ProbeEngine(Engine):
     """Only persistence, call media IO and adapter connectivity are replaced."""
-    async def _save_session(self, session):
-        pass
+    async def _save_session(self, session, *, new=False, require_current=False):
+        await self.session_store.upsert_call(session, require_current=require_current)
 
     async def _start_connection_audio(self, *args, **kwargs):
         pass
@@ -123,7 +124,8 @@ def observe(engine, session, row):
 async def engine_for(config, db_path):
     engine = ProbeEngine.__new__(ProbeEngine)
     engine.config = config
-    engine.audio_gating_manager = engine.session_store = engine.streaming_playback_manager = None
+    engine.audio_gating_manager = engine.streaming_playback_manager = None
+    engine.session_store = SessionStore()
     engine.providers, engine.provider_factories, engine.provider_kinds = {}, {}, {}
     engine.provider_alignment_issues = {}
     engine.transport_orchestrator = TransportOrchestrator(config.dict())
@@ -179,6 +181,7 @@ async def inspect_routes(config, db_path, extra):
         engine.ari_client.values = {key: value} if key else {}
         ident = f"snapshot-{index}"
         session = CallSession(call_id=ident, caller_channel_id=ident, provider_name=config.default_provider)
+        await engine.session_store.upsert_call(session)
         await engine._resolve_audio_profile(session, ident)
         if not session.context_resolution_error:
             await choose(engine, session, ident)

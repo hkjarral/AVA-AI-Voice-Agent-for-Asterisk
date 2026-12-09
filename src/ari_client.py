@@ -782,8 +782,8 @@ class ARIClient:
                     # is still an explicit rejection that callers fail closed on.
                     try:
                         reason = await response.text()
-                    except aiohttp.ClientError as e:
-                        reason = f"<failed to read response body: {e}>"
+                    except (aiohttp.ClientError, UnicodeDecodeError, asyncio.TimeoutError):
+                        reason = "<failed to read response body>"
                     if private:
                         # Asterisk may echo submitted call variables in errors.
                         # Private one-shot payloads never enter logs or receipts.

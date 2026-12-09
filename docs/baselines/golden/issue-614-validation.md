@@ -39,7 +39,7 @@ CI job or attached run output for this exact revision supports a result.
 
 | Scenario | Call ID / evidence | Result |
 |---|---|---|
-| HUMAN (consent disabled): post-answer safety-net writes verified and routed to selected Agent | Live PBX pass required before merge; automated lifecycle covered by `test_happy_path_answer_to_amd_to_human[0]` | NOT RUN — live Asterisk call-ID pass pending |
+| HUMAN (consent disabled): post-answer safety-net writes verified and routed to selected Agent | Live PBX pass required before merge. Simulated handler coverage only: `test_happy_path_answer_to_amd_to_human[0]` verifies safety-net variables and invokes the mocked hybrid attach handler; selected-Agent connection remains pending live validation | NOT RUN — live Asterisk call-ID pass pending |
 | HUMAN (consent accepted): `AAVA_CONSENT_ENABLED="1"` read-back confirmed, DTMF `1` accepted, Agent connected | Live PBX pass required before merge. Simulated handler coverage only: `test_happy_path_answer_to_amd_to_human[1]` checks the `AAVA_CONSENT_ENABLED="1"` read-back and passes `"1"` and `"accepted"` directly to the AMD handler with AI attachment mocked; DTMF acceptance and Agent connection are not exercised and remain pending live validation | NOT RUN — live Asterisk call-ID pass pending |
 | Consent denied (`2`) and consent timeout (no DTMF): idempotent `canceled` cleanup without AI attach | Live PBX pass required before merge; automated lifecycle covered by `test_consent_denied_and_timeout_use_idempotent_completion_with_retries` | NOT RUN — live Asterisk call-ID pass pending |
 | MACHINE (voicemail drop enabled and disabled): `AAVA_VM_ENABLED` verified and voicemail policy honored | Live PBX pass required before merge; automated lifecycle covered by `test_happy_path_answer_to_amd_to_machine` | NOT RUN — live Asterisk call-ID pass pending |
@@ -54,8 +54,9 @@ CI job or attached run output for this exact revision supports a result.
 
 - **NOT RUN (automated, result pending a recorded run):** `test_post_rejection_duplicate_events_are_idempotent_and_leak_no_sensitive_values`
   and `test_explicit_4xx_non404_rejection_on_recoverable_or_optional_warns_without_values_and_continues`
-  are written to confirm that neither persisted `error_message` values nor captured warning/error
-  logs ever include phone numbers, lead names, or `custom_vars` payload contents.
+  check that the specific phone numbers, lead names, and `custom_vars` payload contents
+  supplied by those scenarios are absent from their persisted `error_message` values
+  and captured warning/error logs.
 - **NOT RUN (automated, result pending a recorded run):** Duplicate `ChannelDestroyed`, late `outbound_amd`, and stale-attempt
   watchdog runs after rejection are covered by tests asserting they do not overwrite `outcome="error"` or disturb a
   replacement attempt owner; failed hangup retains ownership until retry succeeds.
@@ -70,3 +71,8 @@ CI job or attached run output for this exact revision supports a result.
 - Pause running outbound campaigns before rollback and restore the prior
   application image; no database downgrade is required, since the prior image does not
   read the added nullable column.
+- Before re-upgrading from an older image that does not write routing snapshots,
+  pause outbound campaigns and drain all outbound calls. Attempts created by that
+  older writer have NULL snapshots even if the additive column remains after
+  rollback; the next startup does not infer their original method from current
+  lead or campaign settings, and unfinished attempts fail closed.

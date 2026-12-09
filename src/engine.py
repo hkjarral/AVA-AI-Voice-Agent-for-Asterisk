@@ -1721,6 +1721,11 @@ class Engine:
         watchdog = getattr(self, "no_input_watchdog", None)
         if watchdog is None:
             return
+        async def owner_is_current() -> bool:
+            return await Engine._media_session_is_active(self, session)
+
+        if not await owner_is_current():
+            return
         try:
             global_cfg = getattr(self.config, "no_input", None)
             if hasattr(global_cfg, "model_dump"):
@@ -1753,11 +1758,14 @@ class Engine:
                 "configured": True,
                 "is_outbound": bool(getattr(session, "is_outbound", False)),
             }
-            await self._save_session(session)
+            await self._save_session(session, require_current=True)
+            if not await owner_is_current():
+                return
             await watchdog.register(
                 session.call_id,
                 policy,
                 is_outbound=bool(getattr(session, "is_outbound", False)),
+                owner_is_current=owner_is_current,
             )
         except Exception:
             logger.error(
@@ -2696,7 +2704,7 @@ class Engine:
         Returns one of:
         - ``("present", value)`` on 2xx with a string value payload;
         - ``("missing_var", "")`` on 404 reporting the variable was not found;
-        - ``("channel_missing", "")`` on any other 404 (e.g. channel disappeared);
+        - ``("channel_missing", "")`` on 404 confirming the channel was not found;
         - ``("indeterminate", "")`` on 5xx, 3xx, other non-2xx, malformed payload,
           malformed or non-string value (numeric, null), or raised transport
           exception.
@@ -2732,7 +2740,11 @@ class Engine:
                 reason = str(resp.get("reason") or "")
                 if "provided variable was not found" in reason.lower():
                     return ("missing_var", "")
-                return ("channel_missing", "")
+                if "channel not found" in reason.lower():
+                    return ("channel_missing", "")
+                # A missing variable and a missing channel both use 404. A lost
+                # error body cannot prove that the channel disappeared.
+                return ("indeterminate", "")
             if 200 <= status_code < 300:
                 raw_val = resp.get("value")
                 if isinstance(raw_val, str):
@@ -8247,7 +8259,7 @@ class Engine:
                     except Exception:
                         pass
             session.called_number = called_number or "unknown"
-            await self._save_session(session)
+            await self._save_session(session, require_current=True)
             logger.info("Called number captured",
                        call_id=caller_channel_id,
                        called_number=session.called_number)
@@ -8409,6 +8421,11 @@ class Engine:
                     )
                     return
             
+            # Hydration may resume after teardown removed this admission owner.
+            if (session.cleanup_in_progress or session.cleanup_completed
+                    or await self.session_store.get_by_call_id(caller_channel_id) is not session):
+                return
+
             # Record call start time for duration tracking
             _call_start_times[caller_channel_id] = time.time()
             logger.debug("Recorded call start time", call_id=caller_channel_id)
@@ -8460,17 +8477,29 @@ class Engine:
                     )
                     return
 
+            if (session.cleanup_in_progress or session.cleanup_completed
+                    or await self.session_store.get_by_call_id(caller_channel_id) is not session):
+                return
+
             # P1: Resolve Audio Profile (profiles.* + contexts.* + channel var overrides)
             try:
                 await self._resolve_audio_profile(session, caller_channel_id)
             except Exception:
                 logger.debug("Audio profile resolution failed", call_id=caller_channel_id, exc_info=True)
 
+            if (session.cleanup_in_progress or session.cleanup_completed
+                    or await self.session_store.get_by_call_id(caller_channel_id) is not session):
+                return
+
             if getattr(session, "context_resolution_error", None):
                 await self._handle_provider_start_failure(session)
                 return
 
             if not await self._select_stasis_destination(session, caller_channel_id):
+                return
+
+            if (session.cleanup_in_progress or session.cleanup_completed
+                    or await self.session_store.get_by_call_id(caller_channel_id) is not session):
                 return
 
             # RCA: emit a deterministic per-call header snapshot for log-driven `agent rca`.
@@ -8481,7 +8510,7 @@ class Engine:
                     session,
                     replace_configured=True,
                 )
-                await self._save_session(session)
+                await self._save_session(session, require_current=True)
                 tp = getattr(session, "transport_profile", None)
                 tp_fmt = (
                     getattr(tp, "wire_encoding", None)
@@ -8557,6 +8586,10 @@ class Engine:
             except Exception:
                 logger.debug("Failed to emit RCA_CALL_START", call_id=caller_channel_id, exc_info=True)
             
+            if (session.cleanup_in_progress or session.cleanup_completed
+                    or await self.session_store.get_by_call_id(caller_channel_id) is not session):
+                return
+
             # Step 5: production engines use one selected transport lifecycle.
             # The explicit branches remain as compatibility for narrow fixtures
             # constructed with Engine.__new__ and are not used after start().
@@ -8569,7 +8602,7 @@ class Engine:
                     # Update session with ExternalMedia ID
                     session.external_media_id = external_media_id
                     session.status = "external_media_created"
-                    await self._save_session(session)
+                    await self._save_session(session, require_current=True)
                     logger.info("🎯 EXTERNAL MEDIA - ExternalMedia channel created, session updated", 
                                channel_id=caller_channel_id, 
                                external_media_id=external_media_id)
@@ -8582,7 +8615,7 @@ class Engine:
                             if added:
                                 attached = True
                                 session.pending_external_media_id = None
-                                await self._save_session(session)
+                                await self._save_session(session, require_current=True)
                                 logger.info(
                                     "🎯 EXTERNAL MEDIA - ExternalMedia channel added to bridge (direct attach)",
                                     external_media_id=external_media_id,
@@ -8656,7 +8689,7 @@ class Engine:
 
                 self.pending_websocket_channels.pop(media_channel_id, None)
                 session.status = "websocket_media_connected"
-                await self._save_session(session)
+                await self._save_session(session, require_current=True)
                 if (
                     await self._websocket_session_is_active(session)
                     and not session.provider_session_active
@@ -12667,7 +12700,7 @@ class Engine:
                     "talking_threshold": talking_thr,
                 }
             )
-            await self._save_session(session)
+            await self._save_session(session, require_current=True)
             if ok:
                 logger.info(
                     "Enabled TALK_DETECT for barge-in",
@@ -22565,7 +22598,7 @@ class Engine:
             # Re-evaluate per-provider VAD decision after provider change
             use_local = self._should_use_local_vad(resolved_provider)
             session.enhanced_vad_enabled = bool(self.vad_manager) and use_local
-            await self._save_session(session)
+            await self._save_session(session, require_current=True)
             logger.info(
                 "AI provider override applied from channel variable",
                 channel_id=caller_channel_id,
@@ -22741,7 +22774,7 @@ class Engine:
                 "AI_CONTEXT is deprecated; use AI_AGENT with the Agent slug",
                 compatibility="display-name-first Agent lookup remains available in v7.4",
             )
-        await self._save_session(session)
+        await self._save_session(session, require_current=True)
         logger.debug(
             "Stored context_name in session",
             call_id=session.call_id,
@@ -22768,7 +22801,7 @@ class Engine:
             )
             session.context_resolution_error = message
             session.error_message = message
-            await self._save_session(session)
+            await self._save_session(session, require_current=True)
             logger.error(
                 "Requested YAML context is shadowed by authoritative agents.db",
                 call_id=session.call_id,
@@ -22804,7 +22837,7 @@ class Engine:
             )
             session.context_resolution_error = message
             session.error_message = message
-            await self._save_session(session)
+            await self._save_session(session, require_current=True)
             logger.error(
                 "Requested Agent could not be resolved",
                 call_id=session.call_id,
@@ -22815,7 +22848,7 @@ class Engine:
             return
         # Capture the identity that actually resolved, not the dialplan alias.
         session.agent_slug = canonical_agent_slug(getattr(no_input_context, "agent_slug", None)) if no_input_context else None
-        await self._save_session(session)
+        await self._save_session(session, require_current=True)
         Engine._publish_live_status_soon(self, "agent_resolved")
         # Resolve agent-scoped tools from the generation captured when the call
         # entered Stasis. A reload racing with routing cannot move this call to
@@ -22838,7 +22871,7 @@ class Engine:
             )
             session.context_resolution_error = message
             session.error_message = message
-            await self._save_session(session)
+            await self._save_session(session, require_current=True)
             logger.error(
                 "Requested Agent has an invalid tool policy",
                 call_id=session.call_id,
@@ -22848,7 +22881,9 @@ class Engine:
                 remediation="Open the Agent in the Agents UI and save a valid tool policy",
             )
             return
-        await self._save_session(session)
+        await self._save_session(session, require_current=True)
+        if session.cleanup_in_progress or session.cleanup_completed:
+            return
         # Call through the class so lightweight compatibility stubs that invoke
         # Engine._resolve_audio_profile directly do not need to grow this helper.
         await Engine._configure_no_input_watchdog(self, session, no_input_context)
@@ -22874,7 +22909,7 @@ class Engine:
                     session.email_recipient = getattr(email_ctx, "email_recipient", None)
                     session.email_from = getattr(email_ctx, "email_from", None)
                     session.email_enabled = getattr(email_ctx, "email_enabled", None)
-                    await self._save_session(session)
+                    await self._save_session(session, require_current=True)
             except Exception:
                 logger.debug(
                     "Failed to resolve per-agent email overrides for session",
@@ -22899,7 +22934,7 @@ class Engine:
                 # later pipeline-default logic doesn't override it.
                 if effective_session_provider(normalized, previous, self.providers) != previous:
                     self._assign_session_provider(session, normalized)
-                    await self._save_session(session)
+                    await self._save_session(session, require_current=True)
                     logger.info(
                         "Context/provider selection applied to session",
                         call_id=session.call_id,
@@ -22947,7 +22982,7 @@ class Engine:
             except ConfigValidationError as exc:
                 session.context_resolution_error = f"context_resolution_failed: {exc}"
                 session.error_message = session.context_resolution_error
-                await self._save_session(session)
+                await self._save_session(session, require_current=True)
                 logger.error(
                     "Selected provider has invalid settings",
                     call_id=session.call_id, provider=provider_name, error=str(exc),
@@ -23017,7 +23052,7 @@ class Engine:
                     )
                     session.context_resolution_error = message
                     session.error_message = message
-                    await self._save_session(session)
+                    await self._save_session(session, require_current=True)
                     logger.error(
                         "Wideband AudioSocket profile rejected on incompatible Asterisk",
                         call_id=session.call_id,
@@ -23034,7 +23069,7 @@ class Engine:
             # Note: context_name already stored earlier (before provider lookup)
             # so pipeline mode gets it even if provider not found
             
-            await self._save_session(session)
+            await self._save_session(session, require_current=True)
             
             # Store per-call provider overrides (do NOT mutate global provider templates).
             try:
@@ -23045,7 +23080,7 @@ class Engine:
                 session.provider_overrides["provider_input_sample_rate_hz"] = transport.provider_input_sample_rate
                 session.provider_overrides["provider_output_encoding"] = transport.provider_output_encoding
                 session.provider_overrides["provider_output_sample_rate_hz"] = transport.provider_output_sample_rate
-                await self._save_session(session)
+                await self._save_session(session, require_current=True)
             except Exception:
                 logger.debug(
                     "Failed to store transport overrides on session",
@@ -23079,7 +23114,7 @@ class Engine:
                         session.email_recipient = getattr(context_config, "email_recipient", None)
                         session.email_from = getattr(context_config, "email_from", None)
                         session.email_enabled = getattr(context_config, "email_enabled", None)
-                        await self._save_session(session)
+                        await self._save_session(session, require_current=True)
                     except Exception as exc:
                         logger.error(
                             "Failed to store context config for provider",
@@ -23164,7 +23199,7 @@ class Engine:
             session.connection_audio_playback_id = playback_id
             session.connection_audio_media_uri = normalized_uri
             session.connection_audio_started_ts = time.time()
-            await self._save_session(session)
+            await self._save_session(session, require_current=True)
             logger.info(
                 "Connection audio started",
                 call_id=session.call_id,
@@ -23208,7 +23243,7 @@ class Engine:
             session.connection_audio_media_uri = None
             session.connection_audio_started_ts = 0.0
             try:
-                await self._save_session(session)
+                await self._save_session(session, require_current=True)
             except Exception:
                 logger.debug(
                     "Failed to persist connection audio stop",
@@ -23337,7 +23372,7 @@ class Engine:
             
             # Store that we're using bridge MOH (for cleanup)
             session.music_snoop_channel_id = f"bridge-moh:{session.bridge_id}"
-            await self._save_session(session)
+            await self._save_session(session, require_current=True)
             
             logger.info(
                 "🎵 Background music started (bridge MOH)",
@@ -24559,7 +24594,7 @@ class Engine:
                 updated = True
 
         if updated:
-            await self._save_session(session)
+            await self._save_session(session, require_current=True)
  
         if not resolution.prepared:
             resolution.prepared = True
@@ -24593,7 +24628,7 @@ class Engine:
         session.effective_route = EffectiveRoute()
         session.pipeline_resolution_error = message
         session.error_message = message
-        await self._save_session(session)
+        await self._save_session(session, require_current=True)
         logger.error(
             "Explicit pipeline selection unavailable",
             call_id=session.call_id,
@@ -25479,7 +25514,7 @@ class Engine:
             return
 
         session.provider_failure_action_started = True
-        await self._save_session(session)
+        await self._save_session(session, require_current=True)
         await self._stop_connection_audio(session, reason="provider-start-failed")
 
         # VICIdial owns the customer leg and its final disposition. Never

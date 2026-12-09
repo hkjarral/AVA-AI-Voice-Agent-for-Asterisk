@@ -77,7 +77,7 @@ async def test_connection_audio_stop_failure_retains_state_for_cleanup_retry():
     assert session.connection_audio_playback_id is None
     assert session.connection_audio_media_uri is None
     assert session.connection_audio_started_ts == 0.0
-    engine._save_session.assert_awaited_once_with(session)
+    engine._save_session.assert_awaited_once_with(session, require_current=True)
 
 
 @pytest.mark.asyncio

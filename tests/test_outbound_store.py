@@ -785,3 +785,53 @@ async def test_completion_lead_guard_respects_an_already_different_terminal_resu
     saved = (await store.list_leads(campaign["id"]))["leads"][0]
     assert saved["state"] == "failed"
     assert saved["last_outcome"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_snapshot_migration_failure_rolls_back_column_and_retries(tmp_path, monkeypatch):
+    from src.core.outbound_store import OutboundStore
+
+    monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
+    db_path = str(tmp_path / "interrupted_snapshot.db")
+    with sqlite3.connect(db_path) as conn:
+        # The pre-snapshot schema and legacy INSERT contract, with no mutation
+        # of an existing selector or attempt snapshot.
+        for statement in OutboundStore._CREATE_TABLES_SQL:
+            conn.execute(statement.replace("            agent_routing_method TEXT,\n", ""))
+        now = "2026-01-01T00:00:00+00:00"
+        conn.execute(
+            "INSERT INTO outbound_campaigns (id,name,created_at_utc,updated_at_utc) VALUES ('campaign','Fixture',?,?)",
+            (now, now),
+        )
+        conn.execute(
+            "INSERT INTO outbound_leads (id,campaign_id,phone_number,context_override,created_at_utc,updated_at_utc) "
+            "VALUES ('lead','campaign','+15550101001','default',?,?)",
+            (now, now),
+        )
+        conn.execute(
+            "INSERT INTO outbound_attempts (id,campaign_id,lead_id,started_at_utc,context) "
+            "VALUES ('attempt','campaign','lead',?,'default')",
+            (now,),
+        )
+
+    class FailedBackfillStore(OutboundStore):
+        def _get_connection(self):
+            conn = super()._get_connection()
+
+            def authorizer(action, table, column, *_):
+                if action == sqlite3.SQLITE_UPDATE and table == "outbound_attempts" and column == "agent_routing_method":
+                    return sqlite3.SQLITE_DENY
+                return sqlite3.SQLITE_OK
+
+            conn.set_authorizer(authorizer)
+            return conn
+
+    FailedBackfillStore(db_path=db_path)
+    with sqlite3.connect(db_path) as conn:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(outbound_attempts)")}
+    assert "agent_routing_method" not in columns
+
+    reopened = OutboundStore(db_path=db_path)
+    recovered = await reopened.get_active_attempt_runtime_context("attempt")
+    assert recovered["routing_method"] == "ai_agent"
+    assert recovered["routing_snapshot_missing"] is False
