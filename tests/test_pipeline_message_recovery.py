@@ -429,6 +429,11 @@ CALLER_REQUEST_CASES = [
         ],
         None,
     ),
+    # A joining word with no subject or request after it keeps the refusal's scope, whatever adverb follows.
+    (["I don't want to call and later leave a message."], None),
+    (["I don't want to call and quickly leave a message."], None),
+    (["I don't want to call and later could leave a message."], None),
+    (["I don't want to call and then would leave a message."], None),
 ]
 
 

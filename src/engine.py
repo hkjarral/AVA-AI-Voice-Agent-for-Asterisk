@@ -9872,6 +9872,11 @@ class Engine:
         r"\s+(?:do|does|did|ca|wo)\s*$",
         re.IGNORECASE,
     )
+    # Words after a joining word that make it a new clause: a pronoun subject of their own or an explicit request. Any
+    # other word before a modal may be an adverb ("later could"), so it keeps the refusal's scope.
+    _CALLER_MESSAGE_NEW_CLAUSE_RE = re.compile(
+        r"\b(?:i|we|you|he|she|they|please)\b", re.IGNORECASE
+    )
     # A bare negation that repeats the request refuses it too: "... but actually do not take a message".
     _CALLER_MESSAGE_REPEAT_RE = re.compile(
         r"^\s*(?:(?:want|need) to\s+)?(?:leave|take)\s+(?:(?:a|the|my|this|that|any)\s+)?message\b", re.IGNORECASE
@@ -9960,11 +9965,16 @@ class Engine:
 
                     # Only the words after the last joining word before a request can refuse or report it: "Sam
                     # asked me to call, but please take a message", "I can't stay long, but can I leave a message?".
-                    # A joining word with nothing of its own before the request coordinates it with the earlier
-                    # verb, so a refusal there still governs it: "I don't want to call and (then) leave a message".
+                    # A joining word starts a new clause only when the words after it have a subject, ask or refuse
+                    # ("can I", "please", "we could", "no need to"); otherwise it coordinates the request with the
+                    # earlier verb, so a refusal there governs it: "I don't want to call and (then / later) leave a
+                    # message".
                     def words_before(match: "re.Match[str]") -> str:
                         parts = re.split(r"\b(?:and|but|yet)\b", clause[: match.start()])
-                        while len(parts) > 1 and re.fullmatch(r"\s*(?:(?:then|also|just|to)\s+)*", parts[-1]):
+                        while len(parts) > 1 and not (
+                            Engine._CALLER_MESSAGE_NEW_CLAUSE_RE.search(parts[-1])
+                            or Engine._CALLER_MESSAGE_REFUSAL_RE.search(parts[-1])
+                        ):
                             parts[-2:] = [parts[-2] + parts[-1]]
                         return parts[-1]
 
