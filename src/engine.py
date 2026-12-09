@@ -9872,10 +9872,14 @@ class Engine:
         r"\s+(?:do|does|did|ca|wo)\s*$",
         re.IGNORECASE,
     )
-    # Words after a joining word that make it a new clause: a pronoun subject of their own or an explicit request. Any
-    # other word before a modal may be an adverb ("later could"), so it keeps the refusal's scope.
+    # The words after a joining word start a new clause only when they open, maybe after "then", "also" or "just",
+    # with a pronoun subject ("I'll", "we could"), a question with one ("can I", "could you") or "please". A pronoun
+    # later on or before "to" is an object ("ask you to", "want Sam to call and you to"), and any other opening word
+    # may be an adverb ("later could"), so all keep the refusal's scope.
     _CALLER_MESSAGE_NEW_CLAUSE_RE = re.compile(
-        r"\b(?:i|we|you|he|she|they|please)\b", re.IGNORECASE
+        r"[\s,]*(?:(?:then|also|just)\s+)*"
+        r"(?:(?:can|could|may|might|would|will|shall|should|do|does)\s+)?(?:i|we|you|he|she|they|please)\b(?!\s+to\b)",
+        re.IGNORECASE,
     )
     # A bare negation that repeats the request refuses it too: "... but actually do not take a message".
     _CALLER_MESSAGE_REPEAT_RE = re.compile(
@@ -9965,14 +9969,14 @@ class Engine:
 
                     # Only the words after the last joining word before a request can refuse or report it: "Sam
                     # asked me to call, but please take a message", "I can't stay long, but can I leave a message?".
-                    # A joining word starts a new clause only when the words after it have a subject, ask or refuse
-                    # ("can I", "please", "we could", "no need to"); otherwise it coordinates the request with the
-                    # earlier verb, so a refusal there governs it: "I don't want to call and (then / later) leave a
-                    # message".
+                    # A joining word starts a new clause only when the words after it open with a subject or a
+                    # request ("can I", "please", "we could") or refuse anywhere ("no need to"); otherwise it
+                    # coordinates the request with the earlier verb, so a refusal there governs it: "I don't want to
+                    # call and (then / later) leave a message", "... and ask you to take a message".
                     def words_before(match: "re.Match[str]") -> str:
                         parts = re.split(r"\b(?:and|but|yet)\b", clause[: match.start()])
                         while len(parts) > 1 and not (
-                            Engine._CALLER_MESSAGE_NEW_CLAUSE_RE.search(parts[-1])
+                            Engine._CALLER_MESSAGE_NEW_CLAUSE_RE.match(parts[-1])
                             or Engine._CALLER_MESSAGE_REFUSAL_RE.search(parts[-1])
                         ):
                             parts[-2:] = [parts[-2] + parts[-1]]

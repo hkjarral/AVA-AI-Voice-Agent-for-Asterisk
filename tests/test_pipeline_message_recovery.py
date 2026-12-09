@@ -434,6 +434,12 @@ CALLER_REQUEST_CASES = [
     (["I don't want to call and quickly leave a message."], None),
     (["I don't want to call and later could leave a message."], None),
     (["I don't want to call and then would leave a message."], None),
+    # A pronoun that does not open the words after the joining word is an object, not a new subject.
+    (["I don't want to call and ask you to take a message."], None),
+    (["I don't want to call and let you take a message."], None),
+    # A pronoun with a to-infinitive is the object of the earlier verb ("want ... you to"), not a new subject.
+    (["I don't want Sam to call and you to leave a message."], None),
+    (["I don't want to call and you to take a message."], None),
 ]
 
 
