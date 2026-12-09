@@ -37,7 +37,7 @@ except ImportError:
 
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest, Histogram, Counter, Gauge
 
-from .ari_client import ARIClient, reacting_to_channel_exit
+from .ari_client import ARIClient, ARICommandResponse, reacting_to_channel_exit
 from .core.audio_backlog import AudioBacklogQueue
 from .core.input_gain import InputGainState
 from .core.transcript_log import append_history
@@ -2711,12 +2711,7 @@ class Engine:
           exception.
         """
         try:
-            resp = await self.ari_client.send_command(
-                "GET",
-                f"channels/{channel_id}/variable",
-                params={"variable": variable},
-                tolerate_statuses=[404],
-            )
+            resp = await self.ari_client.get_channel_var_response(channel_id, variable)
         except Exception:
             logger.warning(
                 "Outbound channel variable read-back raised",
@@ -2726,36 +2721,22 @@ class Engine:
             )
             return ("indeterminate", "")
 
-        if not isinstance(resp, dict):
+        if not isinstance(resp, ARICommandResponse):
             return ("indeterminate", "")
-
-        raw_status = resp.get("status")
-        if raw_status is not None:
-            if isinstance(raw_status, bool):
-                return ("indeterminate", "")
-            try:
-                status_code = int(raw_status)
-            except (TypeError, ValueError):
-                return ("indeterminate", "")
-            if status_code == 404:
-                reason = str(resp.get("reason") or "")
-                if "provided variable was not found" in reason.lower():
-                    return ("missing_var", "")
-                if "channel not found" in reason.lower():
-                    return ("channel_missing", "")
-                # A missing variable and a missing channel both use 404. A lost
-                # error body cannot prove that the channel disappeared.
-                return ("indeterminate", "")
-            if 200 <= status_code < 300:
-                raw_val = resp.get("value")
-                if isinstance(raw_val, str):
-                    return ("present", raw_val)
-                return ("indeterminate", "")
+        status = resp.http_status
+        if isinstance(status, bool) or not isinstance(status, int):
             return ("indeterminate", "")
-
-        raw_val = resp.get("value")
-        if isinstance(raw_val, str):
-            return ("present", raw_val)
+        if status == 404:
+            reason = str(resp.reason or "").lower()
+            if "provided variable was not found" in reason:
+                return ("missing_var", "")
+            if "channel not found" in reason:
+                return ("channel_missing", "")
+            return ("indeterminate", "")
+        if 200 <= status < 300 and isinstance(resp.payload, dict):
+            value = resp.payload.get("value")
+            if isinstance(value, str):
+                return ("present", value)
         return ("indeterminate", "")
 
     async def _write_outbound_channel_var(

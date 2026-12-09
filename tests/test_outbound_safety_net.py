@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
+from src.ari_client import ARICommandResponse
 from src.core.models import CallSession
 from src.core.outbound_config import consent_gate_enabled
 from src.core.outbound_store import OutboundStore
@@ -123,6 +124,19 @@ def _make_engine(*, campaign=_UNSET, meta=_UNSET, store=None):
         play_media=AsyncMock(return_value={"id": "playback-1"}),
         play_media_on_channel_with_id=AsyncMock(side_effect=finish_owned_playback),
     )
+    async def read_response(channel_id, variable):
+        # Existing mock send_command results represent normalized HTTP receipts.
+        # Real-client tests separately exercise untrusted decoded payloads.
+        result = await engine.ari_client.send_command(
+            "GET", f"channels/{channel_id}/variable",
+            params={"variable": variable}, tolerate_statuses=[404],
+        )
+        if isinstance(result, dict) and "status" in result:
+            return ARICommandResponse(result["status"], payload=result,
+                                      reason=str(result.get("reason") or ""))
+        return ARICommandResponse(200, payload=result)
+
+    engine.ari_client.get_channel_var_response = AsyncMock(side_effect=read_response)
     engine._test_channel_vars = channel_vars
 
     if store is not None:

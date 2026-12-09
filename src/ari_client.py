@@ -65,6 +65,15 @@ _TIMING_MODULE_PREFIX = "res_timing_"
 
 
 @dataclass(frozen=True)
+class ARICommandResponse:
+    """HTTP receipt whose status/reason never come from the decoded payload."""
+
+    http_status: Optional[int]
+    payload: Any = None
+    reason: str = ""
+
+
+@dataclass(frozen=True)
 class ARIModuleInventory:
     """Immutable ARI module snapshot for one connected ARI generation.
 
@@ -763,21 +772,29 @@ class ARIClient:
         private: bool = False,
         allow_redirects: bool = True,
         response_status_only: bool = False,
-    ) -> Dict[str, Any]:
+        response_envelope: bool = False,
+    ) -> Dict[str, Any] | ARICommandResponse:
         """Send a command to the ARI HTTP endpoint.
 
         tolerate_statuses: Optional list of HTTP status codes that should not be logged as errors
         (useful for idempotent cleanup cases like 404 on DELETE of already-gone resources).
+        response_envelope: Opt in to trusted HTTP metadata separate from decoded
+        JSON. Transport failures have no HTTP status in that receipt.
         """
         url = f"{self.http_url}/{resource}"
-        
+
+        def error_result(status, reason):
+            if response_envelope:
+                return ARICommandResponse(status, reason=reason)
+            return {"status": status, "reason": reason}
+
         try:
             options = {"json": data, "params": params}
             if not allow_redirects:
                 options["allow_redirects"] = False
             async with self.http_session.request(method, url, **options) as response:
                 if 300 <= response.status < 400:
-                    return {"status": response.status, "reason": "Private ARI operation failed" if private else await response.text()}
+                    return error_result(response.status, "Private ARI operation failed" if private else await response.text())
                 if response.status >= 400:
                     # A failed body read must not hide the HTTP status: a 4xx
                     # is still an explicit rejection that callers fail closed on.
@@ -806,7 +823,7 @@ class ARIClient:
                             status=response.status,
                             reason=reason,
                         )
-                        return {"status": response.status, "reason": reason}
+                        return error_result(response.status, reason)
                     if tolerate_statuses and response.status in tolerate_statuses:
                         logger.debug(
                             "ARI command tolerated non-2xx",
@@ -818,7 +835,16 @@ class ARIClient:
                     else:
                         logger.error("ARI command failed", method=method, url=url, status=response.status, reason=reason)
                     # Return a dict regardless for callers to branch on status
-                    return {"status": response.status, "reason": reason}
+                    return error_result(response.status, reason)
+                if response_envelope:
+                    payload = None
+                    if response.status != 204:
+                        try:
+                            payload = await response.json()
+                        except (aiohttp.ClientError, UnicodeDecodeError, LookupError,
+                                json.JSONDecodeError, asyncio.TimeoutError):
+                            pass  # A malformed body cannot supply a value or HTTP status.
+                    return ARICommandResponse(response.status, payload=payload)
                 if response_status_only:
                     # Safety-net writes are classified by the HTTP envelope,
                     # never by JSON fields or decoding of a successful body.
@@ -828,6 +854,8 @@ class ARIClient:
                 return await response.json()
         except (aiohttp.ClientConnectorError, aiohttp.InvalidURL) as e:
             logger.error("ARI HTTP connection or URL failed", exc_info=not private)
+            if response_envelope:
+                return ARICommandResponse(None)
             result = {"status": 503, "reason": "Private ARI operation failed" if private else str(e)}
             # Redirect-enabled requests may have reached an earlier endpoint.
             # Only a single-hop failure proves that no POST was submitted.
@@ -836,6 +864,8 @@ class ARIClient:
             return result
         except aiohttp.ClientError as e:
             logger.error("ARI HTTP request failed", exc_info=not private)
+            if response_envelope:
+                return ARICommandResponse(None)
             return {"status": 500, "reason": "Private ARI operation failed" if private else str(e)}
 
     async def originate_channel(
@@ -1141,6 +1171,17 @@ class ARIClient:
         except Exception:
             logger.error("Failed to set channel variable", channel_id=channel_id, variable=variable, exc_info=True)
             return False
+
+    async def get_channel_var_response(
+        self, channel_id: str, variable: str,
+    ) -> ARICommandResponse:
+        """Read a variable with trusted HTTP metadata separate from its JSON."""
+        response = await self.send_command(
+            "GET", f"channels/{channel_id}/variable",
+            params={"variable": variable}, tolerate_statuses=[404],
+            response_envelope=True,
+        )
+        return response if isinstance(response, ARICommandResponse) else ARICommandResponse(None)
 
     async def set_channel_var_result(
         self,
