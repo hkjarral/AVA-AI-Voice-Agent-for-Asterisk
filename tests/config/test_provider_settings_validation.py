@@ -1,10 +1,11 @@
 """Model-dependent settings must fail before config persistence or restart."""
 import copy
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
-from src.config import load_config, validate_provider_settings
+from src.config import load_config, validate_production_config, validate_provider_settings
 from src.config.normalization import ConfigValidationError
 
 
@@ -56,3 +57,15 @@ def test_provider_error_never_contains_credentials_or_private_values():
         }})
     assert "private-key" not in str(exc.value)
     assert "private-invalid-value" not in str(exc.value)
+
+
+def test_gnani_key_satisfies_the_production_pipeline_credential_check(monkeypatch):
+    for name in ("OPENAI_API_KEY", "DEEPGRAM_API_KEY", "GOOGLE_API_KEY", "GNANI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    config = SimpleNamespace(pipelines={"desk": {"llm": "desk_llm"}})
+    _, warnings = validate_production_config(config)
+    assert any("No provider API keys configured" in warning for warning in warnings)
+
+    monkeypatch.setenv("GNANI_API_KEY", "test-only")
+    _, warnings = validate_production_config(config)
+    assert not any("No provider API keys configured" in warning for warning in warnings)
