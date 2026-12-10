@@ -43,6 +43,13 @@ it('keeps the draft and declines a stale whole-document write',async()=>{
     expect(screen.getByDisplayValue('Front desk')).toBeTruthy();
 });
 
+it('opens a modular provider draft from the modular directory', async () => {
+    render(<MemoryRouter initialEntries={['/providers?tab=modular']}><Page/></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', {name: '+ Add provider'}));
+    const dialog = await screen.findByRole('dialog', {name: 'Add Provider'});
+    expect(within(dialog).getByRole('option', {name: 'Select capability...'})).toBeInTheDocument();
+});
+
 it('retains an independent create action and a labelled dialog',async()=>{
     render(<MemoryRouter><Page/></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button',{name:'+ Add provider'}));

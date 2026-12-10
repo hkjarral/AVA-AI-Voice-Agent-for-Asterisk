@@ -321,8 +321,8 @@ const ProvidersPage: React.FC = () => {
         updateEditingProvider('new');
         form.begin({
             name: '',
-            type: 'openai_realtime',
-            capabilities: ['stt', 'llm', 'tts'],
+            type: activeTab === 'modular' ? 'modular' : 'openai_realtime',
+            capabilities: activeTab === 'modular' ? [] : ['stt', 'llm', 'tts'],
             enabled: true,
             base_url: ''
         });
