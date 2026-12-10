@@ -4,6 +4,7 @@ import {fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {createMemoryRouter, MemoryRouter, RouterProvider} from 'react-router-dom';
 import {beforeEach,expect,it,vi} from 'vitest';
 import axios from 'axios';
+import {load as parseYaml} from 'js-yaml';
 import {QueryContext, QueryStore} from '../lib/query';
 import Page from './ProvidersPage';
 import SettingsNavigationGuard from '../components/SettingsNavigationGuard';
@@ -48,6 +49,26 @@ it('opens a modular provider draft from the modular directory', async () => {
     fireEvent.click(await screen.findByRole('button', {name: '+ Add provider'}));
     const dialog = await screen.findByRole('dialog', {name: 'Add Provider'});
     expect(within(dialog).getByRole('option', {name: 'Select capability...'})).toBeInTheDocument();
+});
+
+it.each([
+    ['stt', 'deepgram', 'Deepgram Nova'],
+    ['llm', 'local', 'Local AI Server (WebSocket)'],
+])('creates modular %s providers whose type also supports full agents', async (capability, type, label) => {
+    render(<MemoryRouter initialEntries={['/providers?tab=modular']}><Page/></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', {name: '+ Add provider'}));
+    const dialog = await screen.findByRole('dialog', {name: 'Add Provider'});
+    fireEvent.change(within(dialog).getByPlaceholderText('acme_google_live'), {target: {value: 'desk'}});
+    fireEvent.change(within(dialog).getByRole('option', {name: 'Select capability...'}).closest('select')!, {target: {value: capability}});
+    fireEvent.change(within(dialog).getByRole('option', {name: label}).closest('select')!, {target: {value: type}});
+    fireEvent.click(within(dialog).getByRole('button', {name: 'Create provider'}));
+
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/config/yaml', expect.any(Object)));
+    const [, request] = vi.mocked(axios.post).mock.calls.find(([url]) => url === '/api/config/yaml')!;
+    const saved = parseYaml((request as {content: string}).content) as {providers: Record<string, unknown>};
+    expect(saved.providers[`desk_${capability}`]).toMatchObject({type, capabilities: [capability]});
+    expect(saved.providers.fixture).toEqual(mock.config.providers.fixture);
+    expect(saved.providers.desk).toBeUndefined();
 });
 
 it('retains an independent create action and a labelled dialog',async()=>{

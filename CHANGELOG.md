@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Modular provider creation uses the capability suffix when distinguishing adapters such as Deepgram STT and Local LLM from full agents. Gnani credential guides point to the available **Test Connection** control.
 - The Admin connection test for Gnani Evon sends one short chat request to its configured model. Evon does not expose a model-list endpoint.
 
 - Interrupt the message-save capability probe connected TLS, response headers and body with one socket watchdog, reject late results, and clean up each watchdog. DNS resolution and initial TCP establishment/address iteration remain outside watchdog cancellation.

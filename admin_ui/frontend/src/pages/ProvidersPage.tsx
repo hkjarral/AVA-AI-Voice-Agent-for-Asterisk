@@ -670,7 +670,7 @@ const ProvidersPage: React.FC = () => {
             throw new Error('Provider name is required.');
         }
 
-        const isFull = isFullAgentProvider(providerForm);
+        const isFull = isFullAgentProvider(providerForm, providerForm.name);
         let fullAgentKind: string | null = null;
         let finalName = (providerForm.name || '').toLowerCase();
         let capabilities = Array.isArray(providerForm.capabilities) ? providerForm.capabilities : [];
