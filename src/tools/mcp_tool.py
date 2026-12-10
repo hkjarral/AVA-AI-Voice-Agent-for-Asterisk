@@ -204,10 +204,25 @@ class MCPTool(Tool):
             return ""
         sources = [result.get("structuredContent")]
         # Servers that return JSON as a text block (common for dict-returning tools) carry the field there.
+        # The joined blocks are one document when they parse: its top-level field counts, not one from a fragment
+        # that happens to parse alone.
         try:
             sources.append(json.loads(_content_text(result)))
-        except ValueError:
-            pass
+        except (ValueError, RecursionError):
+            # Otherwise each block is parsed on its own, so a plain-text block beside a JSON one doesn't hide it.
+            # A block with a JSON opener that doesn't parse as a document of its own may hold a fragment of a
+            # larger one, so a field from another block could be nested data: then no block is spoken.
+            blocks = []
+            content = result.get("content")
+            for item in content if isinstance(content, list) else []:
+                if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str):
+                    try:
+                        blocks.append(json.loads(item["text"]))
+                    except (ValueError, RecursionError):
+                        if "{" in item["text"] or "[" in item["text"]:
+                            blocks = None
+                            break
+            sources.extend(blocks or [])
         for source in sources:
             picked = _pick_field(source, self._behavior.speak_field) if isinstance(source, dict) else None
             if isinstance(picked, str):

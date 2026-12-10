@@ -27,6 +27,8 @@ type MCPStatus = {
 
 type ServerForm = {
     id: string;
+    // ID of the server being edited; unset for a new entry.
+    originalId?: string;
     enabled: boolean;
     transport: string;
     commandExec: string;
@@ -141,6 +143,7 @@ const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
         const cmd = Array.isArray(s.command) ? s.command : [];
         setServerForm({
             id,
+            originalId: id,
             enabled: s.enabled !== false,
             transport: s.transport || 'stdio',
             commandExec: cmd[0] || '',
@@ -223,12 +226,25 @@ const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
             }
         }
 
+        // Keep fields this form doesn't edit (speak_field, share_error_text, send_call_context, url, headers),
+        // but only for the server being edited: a new entry that reuses an ID starts clean.
+        const kept = serverForm.originalId === id ? { ...(servers[id] || {}) } : {};
+        const cwd = (serverForm.cwd || '').trim() || undefined;
+        // A new command, working directory or environment (e.g. PATH) can run a different program: it must be trusted
+        // with call data again. Compare the stored values exactly as the runtime launches them, untrimmed.
+        const keptEnv: Record<string, unknown> = kept.env || {};
+        const sameEnv = Object.keys(keptEnv).length === Object.keys(envObj).length
+            && Object.entries(envObj).every(([k, v]) => keptEnv[k] === v);
+        if (JSON.stringify(kept.command) !== JSON.stringify(cmd) || (kept.cwd ?? undefined) !== cwd || !sameEnv) {
+            delete kept.send_call_context;
+        }
         const nextServers = { ...servers };
         nextServers[id] = {
+            ...kept,
             enabled: !!serverForm.enabled,
             transport: serverForm.transport || 'stdio',
             command: cmd,
-            cwd: (serverForm.cwd || '').trim() || undefined,
+            cwd,
             env: envObj,
             defaults: serverForm.defaults,
             restart: serverForm.restart,

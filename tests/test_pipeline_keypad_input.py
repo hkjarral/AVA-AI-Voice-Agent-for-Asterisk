@@ -60,14 +60,40 @@ async def test_hash_ends_entry_once_without_digits(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_pause_after_last_digit_ends_entry(monkeypatch):
-    engine, queue = await _engine(monkeypatch, {"enabled": True, "pause_sec": 0.1})
+    engine, queue = await _engine(monkeypatch, {"enabled": True, "pause_sec": 2})
+    loop = asyncio.get_running_loop()
+    scheduled = []  # (delay, handle, callback): the test fires callbacks itself, so no wall-clock race
+
+    def call_later(delay, callback, *args):
+        handle = asyncio.TimerHandle(loop.time() + 3600, callback, args, loop)
+        scheduled.append((delay, handle, callback))
+        return handle
+
+    monkeypatch.setattr(loop, "call_later", call_later)
     await _press(engine, "73")
-    await asyncio.sleep(0.05)
     await _press(engine, "9")  # restarts the pause
-    await asyncio.sleep(0.07)
+    assert [d for d, _h, _c in scheduled] == [2.0, 2.0, 2.0]
+    assert all(h.cancelled() for _d, h, _c in scheduled[:2]) and not scheduled[2][1].cancelled()
     assert queue.empty()
-    await asyncio.sleep(0.1)
+    scheduled[2][2]()  # the last pause runs out
+    for _ in range(5):  # completion runs as a task; sleep(0) because call_later is patched
+        await asyncio.sleep(0)
     assert _texts(queue) == [KEYPAD_DONE_NOTE]
+
+
+@pytest.mark.asyncio
+async def test_each_key_is_caller_activity_for_the_no_input_watchdog(monkeypatch):
+    engine, queue = await _engine(monkeypatch, {"enabled": True, "pause_sec": 5})
+    seen = []
+
+    async def note_activity(call_id, source):
+        seen.append((call_id, source))
+
+    monkeypatch.setattr(engine, "_no_input_note_activity", note_activity)
+    await _press(engine, "48")
+    assert seen == [(CALL_ID, "pipeline:keypad")] * 2
+    await _press(engine, "1", channel_id="other-channel")  # not a pipeline call: no activity
+    assert len(seen) == 2
 
 
 @pytest.mark.asyncio

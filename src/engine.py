@@ -973,6 +973,9 @@ class Engine:
         self._keypad_timers: Dict[str, asyncio.TimerHandle] = {}
         # tools.message_recovery: calls that already used their one recovery; cleared in _cleanup_call
         self._message_recovery_calls: Set[str] = set()
+        # The arguments of a call's failed recovery, so its "NOT saved" note is dropped only when that same message
+        # is saved later; cleared in _cleanup_call
+        self._message_recovery_failed_args: Dict[str, Dict[str, Any]] = {}
         # Per-call background tasks (fire-and-forget) that should be cancelled on cleanup
         self._call_bg_tasks: Dict[str, Set[asyncio.Task]] = {}
         # First-audio handoff watchdogs are tracked separately so a confirmed
@@ -9835,7 +9838,9 @@ class Engine:
     _MESSAGE_CLAIM_RE = re.compile(
         r"\b(?:message (?:has been |is )?(?:saved|noted|taken|recorded)"
         r"|(?:i've|i have) (?:saved|noted|taken|recorded|got)"
-        r"|(?:i'll|i will|i'm going to) (?:save|note|pass (?:it|that|this|on|your|the)|let \w+ know"
+        r"|(?:i'll|i will|i'm going to) (?:(?:save|note)(?: down)? (?:it|that|this|(?:your|the) message)"
+        r"|pass (?:it|that|this|on|your|the)"
+        r"|let \w+ know"
         r"|make sure \w+ (?:knows|gets|hears)))\b",
         re.IGNORECASE,
     )
@@ -9853,23 +9858,248 @@ class Engine:
         r"|let (?!me\b|us\b)\w+ know)",
         re.IGNORECASE,
     )
-    _CALLER_MESSAGE_REFUSAL_RE = re.compile(r"(?:n't|\b(?:no need|not|never mind|nevermind)\b)", re.IGNORECASE)
+    _CALLER_MESSAGE_REFUSAL_RE = re.compile(r"(?:n't|\b(?:no need|no longer|not|never|nevermind)\b)", re.IGNORECASE)
+    # A negation after the request governs the request itself when only a new clause with no subject of its own
+    # separates them: a joining word, maybe "now", then at most a pronoun, an auxiliary and an -ing verb ("... a
+    # message but not anymore", "... and now I don't need to", "... but that is not necessary", "... but I'm saying
+    # not to"). Anything else is message body ("... for Sam explaining I can't", "... for Sam but the office no
+    # longer needs the delivery"). A bare auxiliary with no pronoun ("... but actually don't") is matched by
+    # _CALLER_MESSAGE_GOVERNED_BARE_RE only when the negation ends the clause, so "but don't call his mobile" is body.
+    _CALLER_MESSAGE_GOVERNED_RE = re.compile(
+        r"^(?:\s+(?:for|to)\s+\w+)?[\s,]*\b(?:or|and|but|yet|though|although|however)\b"
+        r"(?:\s+(?:now|then|actually|really))?"
+        r"(?:\s+(?:i|we|that|it|this)\b(?:'m|'s|'re)?"
+        r"(?:\s+(?:am|is|are|was|were|do|does|did|ca|wo|have|has|had|could|would|should|will))?(?:\s+\w+ing)?)?\s*$",
+        re.IGNORECASE,
+    )
+    _CALLER_MESSAGE_GOVERNED_BARE_RE = re.compile(
+        r"^(?:\s+(?:for|to)\s+\w+)?[\s,]*\b(?:or|and|but|yet|though|although|however)\b"
+        r"(?:\s+(?:now|then|actually|really))?"
+        r"\s+(?:do|does|did|ca|wo)\s*$",
+        re.IGNORECASE,
+    )
+    # The words after a joining word start a new clause only when they open, maybe after "then", "also" or "just",
+    # with a pronoun subject ("I'll", "we could"), a question with one ("can I", "could you") or "please". A pronoun
+    # later on or before "to" is an object ("ask you to", "want Sam to call and you to"), and any other opening word
+    # may be an adverb ("later could"), so all keep the refusal's scope.
+    _CALLER_MESSAGE_NEW_CLAUSE_RE = re.compile(
+        r"[\s,]*(?:(?:then|also|just)\s+)*"
+        r"(?:(?:can|could|may|might|would|will|shall|should|do|does)\s+)?(?:i|we|you|he|she|they|please)\b(?!\s+to\b)",
+        re.IGNORECASE,
+    )
+    # A bare negation that repeats the request refuses it too: "... but actually do not take a message".
+    _CALLER_MESSAGE_REPEAT_RE = re.compile(
+        r"^\s*(?:(?:want|need) to\s+)?(?:leave|take)\s+(?:(?:a|the|my|this|that|any)\s+)?message\b", re.IGNORECASE
+    )
+    # A clause that is only an elliptical refusal refuses the request beside it: "Please take a message, I don't
+    # want to leave one.", "..., actually I don't need to.".
+    _CALLER_MESSAGE_ELLIPTICAL_REFUSAL_RE = re.compile(
+        r"^\s*(?:(?:actually|no|sorry|well)\s+)*(?:i|we)\s+(?:don't|do not|didn't|did not|no longer)\s+(?:really\s+)?"
+        r"(?:want|need)\s+to(?:\s+(?:leave|take)\s+(?:one|it))?[\s.!]*$",
+        re.IGNORECASE,
+    )
+    # Reported speech ("Sam asked me to leave a message on his voicemail") is not a request to this agent.
+    _CALLER_MESSAGE_REPORTED_RE = re.compile(r"\b(?:asked|told|wants|wanted|reminded) me to\b", re.IGNORECASE)
+    # A later caller clause that withdraws the request ("Actually, never mind.", "Forget the message."); a negation
+    # before it makes it a reminder instead ("Please don't forget it.", "Tell him not to forget that ...").
+    # "Never mind" with an object of its own is message content ("Never mind the parking pass.") unless the
+    # object is the message itself.
+    _CALLER_MESSAGE_WITHDRAWAL_RE = re.compile(
+        r"\bnever ?mind(?:\s+about)?(?:\s+(?:it|that|this|then|anyway|thanks))?[\s.!]*$"
+        r"|\bnever ?mind\b[^.!?]*\bmessage\b"
+        r"|\bforget (?:about )?(?:it|that|the message)\b(?!')|\bactually,?\s+no\b(?:\s+thanks)?[\s.!]*$",
+        re.IGNORECASE,
+    )
+    # Dictated content follows a lead-in ("The message is: never mind the invoice."), so it withdraws nothing,
+    # unless the caller corrects themselves after it ("Take a message for Sam: actually, never mind.").
+    _CALLER_MESSAGE_CONTENT_LEAD_RE = re.compile(r":|\bmessage (?:is|reads|says)\b", re.IGNORECASE)
+    # A self-correction is a correction word that opens a clause and comes straight before the refusal or
+    # withdrawal, with or without a comma ("...: actually don't leave a message."), so a dictated apology ("The
+    # message is: sorry I missed you, do not ...") is content.
+    _CALLER_MESSAGE_CORRECTION_RE = re.compile(
+        r"(?:^|[,;:.!?])\s*(?:no\s+)?(?:actually|wait|sorry)[\s,]*(?:do(?:n't|\s+not)\s+)?$", re.IGNORECASE
+    )
     # Queued as a caller turn when a recovery could not save the message, so the agent tells the caller.
     MESSAGE_RECOVERY_FAILED_NOTE = (
         "(The caller's message was NOT saved. Tell the caller it was not saved and offer to take it again.)"
     )
 
     @staticmethod
-    def _caller_message_request_index(caller_turns: List[str]) -> Optional[int]:
-        """Index of the latest caller turn that asks to leave a message (and doesn't refuse in that sentence)."""
+    def _caller_message_request_index(
+        caller_turns: List[str], _standing: Optional[Dict[Tuple[str, ...], bool]] = None
+    ) -> Optional[int]:
+        """Index of the latest caller turn that asks to leave a message, or None when there is none or a later
+        sentence refuses or withdraws it."""
+        # Whether the caller's words up to a point hold a standing request, kept for this call only so each prefix
+        # is worked out once.
+        standing = {} if _standing is None else _standing
+
+        def standing_request(turns: List[str]) -> bool:
+            key = tuple(turns)
+            if key not in standing:
+                standing[key] = Engine._caller_message_request_index(turns, standing) is not None
+            return standing[key]
+        # A request with a negation after it in its clause ("Tell Sam I never got his email") may be the body of an
+        # earlier request: the earlier one wins, and a refusal or withdrawal before it does not cancel it.
+        body_request: Optional[int] = None
         for index in range(len(caller_turns) - 1, -1, -1):
             text = str(caller_turns[index] or "").replace("\u2019", "'")
-            for sentence in re.split(r"(?<=[.!?])\s+", text):
-                if Engine._CALLER_MESSAGE_REQUEST_RE.search(sentence) and not Engine._CALLER_MESSAGE_REFUSAL_RE.search(
-                    sentence
-                ):
-                    return index
-        return None
+            # Each sentence keeps its own offset, so a repeated identical sentence is not placed at the last copy.
+            starts = [0] + [m.end() for m in re.finditer(r"(?<=[.!?])\s+", text)]
+            for sentence_start, sentence in reversed(list(zip(starts, re.split(r"(?<=[.!?])\s+", text)))):
+                # Reported speech excludes only its own clause: "Sam asked me to call, so please take a message".
+                # A comma before "no" or a joining word does not end the clause: "Actually, no", "..., but not anymore".
+                # Each clause keeps its own offset too: "Quick question: ...; Quick question: ..."
+                clause_split = r"[,;](?!\s*(?:no|or|and|but|yet|though|although|however)\b)\s*|\s+so\s+"
+                clause_starts = [0] + [m.end() for m in re.finditer(clause_split, sentence)]
+                clauses = list(zip(clause_starts, re.split(clause_split, sentence)))
+                for clause_index in range(len(clauses) - 1, -1, -1):
+                    offset, clause = clauses[clause_index]
+                    # Words after a content lead-in in the same sentence are the message itself ("The message is:
+                    # do not leave a message on my mobile."), so a request or refusal there is content; a later
+                    # sentence is the caller again. A bare colon is a lead-in only after a standing request
+                    # earlier in the turn or in an earlier turn ("Take a message for Sam: ..."), not in "Quick
+                    # question: can I leave a message?" or after a refused, reported or withdrawn one.
+
+                    def dictated(pos: int) -> bool:
+                        prefix = sentence[: offset + pos]
+                        # The correction may also end the clause before: "...: actually, don't leave a message."
+                        if Engine._CALLER_MESSAGE_CORRECTION_RE.search(prefix) or (
+                            not Engine._CALLER_MESSAGE_CONTENT_LEAD_RE.search(clause[:pos])
+                            and Engine._CALLER_MESSAGE_CORRECTION_RE.search(sentence[:offset])
+                        ):
+                            return False
+                        return any(
+                            lead.group() != ":"
+                            or standing_request([*caller_turns[:index], text[: sentence_start + lead.start()]])
+                            for lead in Engine._CALLER_MESSAGE_CONTENT_LEAD_RE.finditer(prefix)
+                        )
+
+                    # Only the words after the last joining word before a request can refuse or report it: "Sam
+                    # asked me to call, but please take a message", "I can't stay long, but can I leave a message?".
+                    # A joining word starts a new clause only when the words after it open with a subject or a
+                    # request ("can I", "please", "we could") or refuse anywhere ("no need to"); otherwise it
+                    # coordinates the request with the earlier verb, so a refusal there governs it: "I don't want to
+                    # call and (then / later) leave a message", "... and ask you to take a message".
+                    # A comma before "or" joins the same way: "I don't want to call, or leave a message".
+                    # Inherited ability can decline a new comma fragment without withdrawing an earlier
+                    # request. Complement and modal markers below are conservative structural proxies, not
+                    # proof of intent; clear imperative/prospective prohibitions keep their refusal scope.
+                    inferred_comma_refusals = set()
+
+                    def words_before(match: "re.Match[str]") -> str:
+                        prefix = clause[: match.start()]
+                        # A request in a comma-list item with no new subject still shares its earlier
+                        # governing refusal: "I don't want to call, leave a message or send an email." Walk only
+                        # comma boundaries, stopping at an explicit subject or standalone withdrawal. A negation
+                        # inside an earlier message request is its body, not the list's governing refusal.
+                        if not Engine._CALLER_MESSAGE_NEW_CLAUSE_RE.match(clause) and not clause.lower().startswith("so "):
+                            enumerated = prefix
+                            cursor = clause_index
+                            while cursor:
+                                previous_offset, previous_clause = clauses[cursor - 1]
+                                separator = sentence[previous_offset + len(previous_clause) : clauses[cursor][0]]
+                                if not separator.lstrip().startswith(",") or Engine._CALLER_MESSAGE_WITHDRAWAL_RE.search(
+                                    previous_clause
+                                ):
+                                    break
+                                enumerated = previous_clause + separator + enumerated
+                                cursor -= 1
+                                if Engine._CALLER_MESSAGE_NEW_CLAUSE_RE.match(previous_clause) or previous_clause.lower().startswith("so "):
+                                    break
+                            refusal = Engine._CALLER_MESSAGE_REFUSAL_RE.search(enumerated)
+                            earlier_request = Engine._CALLER_MESSAGE_REQUEST_RE.search(enumerated)
+                            if refusal and (not earlier_request or refusal.start() < earlier_request.start()):
+                                shared_complement = re.search(r"\bto\b", enumerated[refusal.end() :], re.IGNORECASE) is not None
+                                before_refusal = enumerated[: refusal.start()].strip()
+                                # Removing the negation exposes contracted auxiliary stems ("ca", "wo") too.
+                                modal_scope = before_refusal + " " + enumerated[refusal.end() :]
+                                prospective = re.search(r"\b(?:will|would|shall|should|wo)\b", modal_scope, re.IGNORECASE) is not None
+                                ability = re.search(r"\b(?:can|could|ca)\b", modal_scope, re.IGNORECASE) is not None
+                                personal_subjects = {"i", "we", "you", "he", "she", "they"}
+                                opening = Engine._CALLER_MESSAGE_NEW_CLAUSE_RE.match(enumerated)
+                                starts_with_subject = opening and opening.group().strip().lower() in personal_subjects
+                                finite_never = (
+                                    refusal.group().lower() == "never"
+                                    and before_refusal.lower() in personal_subjects
+                                    and not (shared_complement or prospective or ability)
+                                )
+                                # Only a bare subject's unmarked "never" clause can describe an unrelated event.
+                                # Check prospective markers on either side: "I will never" and "I never will".
+                                # Subjectless/polite imperatives and direct request-clause negation still cancel.
+                                if not finite_never:
+                                    if (
+                                        enumerated != prefix
+                                        and not Engine._CALLER_MESSAGE_REFUSAL_RE.search(prefix)
+                                        and starts_with_subject
+                                        and ability
+                                        and not (shared_complement or prospective)
+                                    ):
+                                        inferred_comma_refusals.add(match.start())
+                                    prefix = enumerated
+                        parts = re.split(r"\b(?:and|but|yet)\b|,\s*or\b", prefix)
+                        while len(parts) > 1 and not (
+                            Engine._CALLER_MESSAGE_NEW_CLAUSE_RE.match(parts[-1])
+                            or Engine._CALLER_MESSAGE_REFUSAL_RE.search(parts[-1])
+                        ):
+                            parts[-2:] = [parts[-2] + parts[-1]]
+                        return parts[-1]
+
+                    requests = [
+                        m for m in Engine._CALLER_MESSAGE_REQUEST_RE.finditer(clause) if not dictated(m.start())
+                    ]
+                    # A later refused request in the clause wins over body text before it: "Tell Sam I can't make
+                    # it but I don't want to leave a message". A refusal whose words after the last and/but/yet still
+                    # hold the earlier request phrase is that request's content, which neither refuses nor asks, so an
+                    # earlier request stands: "Please take a message for Sam.", "Tell Sam that I don't want to leave a
+                    # message on his mobile." Every later refusal is checked, so an independent one after such
+                    # content still cancels: "...on his mobile but I don't want to leave a message."
+                    later_refusals = [
+                        b
+                        for b in map(words_before, requests[1:])
+                        if Engine._CALLER_MESSAGE_REFUSAL_RE.search(b)
+                        and not Engine._CALLER_MESSAGE_REPORTED_RE.search(b)
+                    ]
+                    if any(not Engine._CALLER_MESSAGE_REQUEST_RE.search(b) for b in later_refusals):
+                        return body_request
+                    if later_refusals:
+                        continue
+                    # A negation before the phrase refuses it; one after is message body ("Tell Sam I never ...")
+                    # unless it governs the request ("I wanted to leave a message and now I don't need to").
+                    # The first request not in reported speech: "Sam asked me to leave a message but could you take
+                    # a message for him?" asks directly in its second half.
+                    request = next(
+                        (m for m in requests if not Engine._CALLER_MESSAGE_REPORTED_RE.search(words_before(m))), None
+                    )
+                    before = words_before(request) if request else ""
+                    if request:
+                        if Engine._CALLER_MESSAGE_REFUSAL_RE.search(before):
+                            if request.start() in inferred_comma_refusals:
+                                continue  # Ambiguous later fragment does not cancel an earlier standing request.
+                            return body_request  # "I don't want to leave a message"
+                        negation = Engine._CALLER_MESSAGE_REFUSAL_RE.search(clause, request.end())
+                        if not negation:
+                            return index
+                        gap = clause[request.end() : negation.start()]
+                        tail = clause[negation.end() :].strip(" .!?")
+                        if Engine._CALLER_MESSAGE_GOVERNED_RE.match(gap) or (
+                            Engine._CALLER_MESSAGE_GOVERNED_BARE_RE.match(gap)
+                            and (not tail or Engine._CALLER_MESSAGE_REPEAT_RE.match(tail))
+                        ):
+                            return body_request
+                        # "Tell him I can't make it Friday": keep scanning for an earlier request it continues.
+                        body_request = index
+                        continue
+                    if Engine._CALLER_MESSAGE_ELLIPTICAL_REFUSAL_RE.match(clause) and not dictated(0):
+                        return body_request
+                    withdrawal = Engine._CALLER_MESSAGE_WITHDRAWAL_RE.search(clause)
+                    if (
+                        withdrawal
+                        and not Engine._CALLER_MESSAGE_REFUSAL_RE.search(clause[: withdrawal.start()])
+                        and not dictated(withdrawal.start())
+                    ):
+                        return body_request
+        return body_request
 
     @staticmethod
     def _message_claim(reply_text: str) -> bool:
@@ -9941,9 +10171,11 @@ class Engine:
             timeout_sec = 8.0
         options = dict(llm_options or {})
         try:  # a tool-only answer is short; a small cap keeps a confused model from rambling
-            options["max_tokens"] = int(cfg.get("max_tokens", 160))
+            cap = int(cfg.get("max_tokens", 160))
         except (TypeError, ValueError):
-            options["max_tokens"] = 160
+            cap = 160
+        # Both keys: the adapter prefers max_completion_tokens when the pipeline sets it.
+        options["max_tokens"] = options["max_completion_tokens"] = cap
         logger.warning("Reply claimed a saved message without a tool call; requesting it", call_id=call_id, tool=tool_name)
         # Not cancelled with the call: a caller who hangs up right after "it's saved" still gets the message saved.
         return self._fire_and_forget(
@@ -9952,6 +10184,30 @@ class Engine:
                 caller_words,
             ),
             name=f"message-recovery-{call_id}",
+        )
+
+    async def _message_recovery_note_is_stale(self, call_id: str, text: str) -> bool:
+        """True for a queued "NOT saved" note whose message the tool has saved since; checked when it is dispatched.
+
+        Only a later success with the failed recovery's exact arguments proves it is the same message. Without them
+        (no tool call came back) or with a different or redacted record (one with `redacted_fields`, even if its
+        placeholders equal the failed arguments), the note stays, so under the default strict tool-history redaction it
+        is never dropped.
+        """
+        failed_args = self._message_recovery_failed_args.get(call_id)
+        if text != self.MESSAGE_RECOVERY_FAILED_NOTE or not failed_args:
+            return False
+        latest = await self.session_store.get_by_call_id(call_id)
+        # Only a call whose captured tool config has recovery on: a later global edit can't change an active call.
+        cfg = (self._tool_config_for_session(latest).get("tools") or {}).get("message_recovery") if latest else None
+        if not (isinstance(cfg, dict) and cfg.get("enabled")):
+            return False
+        tool_name = str(cfg.get("tool") or "").strip()
+        return bool(tool_name) and any(
+            isinstance(t, dict) and t.get("name") == tool_name and t.get("params") == failed_args
+            # A redacted record holds placeholders, so equality with it proves nothing about the message.
+            and not t.get("redacted_fields") and Engine._tool_record_succeeded(t)
+            for t in getattr(latest, "tool_calls", None) or []
         )
 
     @staticmethod
@@ -9977,10 +10233,12 @@ class Engine:
         be saved, a caller turn is queued so the agent says so (a no-op once the call has ended)."""
         started = time.monotonic()
 
-        async def not_saved(reason: str) -> None:
+        async def not_saved(reason: str, failed_args: Optional[Dict[str, Any]] = None) -> None:
             current = await self.session_store.get_by_call_id(call_id)
             if current is not session or getattr(session, "cleanup_in_progress", False):
                 return
+            if failed_args:
+                self._message_recovery_failed_args[call_id] = dict(failed_args)
             logger.warning("Message recovery failed; telling the caller", call_id=call_id, tool=tool_name, reason=reason)
             self._queue_pipeline_transcript(session, self.MESSAGE_RECOVERY_FAILED_NOTE, None)
 
@@ -10015,7 +10273,7 @@ class Engine:
         registry = self._tool_registry_for_session(latest)
         tool = registry.get(tool_name) if registry else None
         if tool is None:
-            await not_saved("tool_unavailable")
+            await not_saved("tool_unavailable", args)
             return None
         from src.tools.context import ToolExecutionContext
 
@@ -10066,7 +10324,7 @@ class Engine:
             elapsed_ms=int((time.monotonic() - started) * 1000),
         )
         if not (isinstance(result, dict) and self._tool_record_succeeded(result)):
-            await not_saved("tool_failed")
+            await not_saved("tool_failed", args)
         return result
 
     @staticmethod
@@ -11752,6 +12010,8 @@ class Engine:
                 if isinstance(keypad, dict) and keypad.get("enabled"):
                     pause_sec = self._keypad_pause_sec(keypad.get("pause_sec"), warn=channel_id not in self._keypad_timers)
                     self._note_caller_keypad(session, str(digit), pause_sec)
+                    # Out-of-band DTMF makes no sound, so each key is caller activity for the no-input watchdog.
+                    await self._no_input_note_activity(session.call_id, "pipeline:keypad")
 
             call_id = self._attended_transfer_agent_channel_to_call_id.get(channel_id)
             if not call_id:
@@ -12442,6 +12702,7 @@ class Engine:
                 if keypad_timer is not None:
                     keypad_timer.cancel()
                 self._message_recovery_calls.discard(call_id)
+                self._message_recovery_failed_args.pop(call_id, None)
                 try:
                     await self._disable_pipeline_talk_detect(session)
                 except Exception:
@@ -21397,9 +21658,17 @@ class Engine:
                         else:
                             await cancel_flush()
                         return
+                    # A note held back by the thresholds may have gone stale by now: recheck it just before dispatch.
+                    note = self.MESSAGE_RECOVERY_FAILED_NOTE
+                    if note in pending_segments and await self._message_recovery_note_is_stale(call_id, note):
+                        logger.info("Message recovery note dropped: the message was saved meanwhile", call_id=call_id)
+                        pending_segments[:] = [s for s in pending_segments if s != note]
                     aggregated = " ".join(pending_segments).strip()
                     if not aggregated:
                         pending_segments.clear()
+                        # Nothing is left to answer: give the watchdog back unless another turn still owns it.
+                        if not running_flush_turns:
+                            await self._no_input_note_processing(call_id, False)
                         if from_flush:
                             flush_task = None
                         else:
@@ -21475,6 +21744,9 @@ class Engine:
                         if not normalized:
                             if pending_segments and flush_task is None:
                                 await schedule_flush()
+                            continue
+                        if await self._message_recovery_note_is_stale(call_id, normalized):
+                            logger.info("Message recovery note dropped: the message was saved meanwhile", call_id=call_id)
                             continue
                         caller_transcripts += 1
                         await self._no_input_note_activity(call_id, "pipeline:transcript")
