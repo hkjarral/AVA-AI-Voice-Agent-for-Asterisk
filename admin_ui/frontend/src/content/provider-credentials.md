@@ -101,6 +101,13 @@ Checked on November 24, 2026 against the provider documentation and the AVA cred
 3. In AVA choose Kokoro **API** mode. Enter the remote service's base URL and, if required by that service, paste its key in **Kokoro API Key**. Save and apply the configuration.
 4. Test a short synthetic phrase with the selected voice through that installation's speech test. If it fails to connect, check the base URL and route from the speech service. For a rejected request, verify the server's bearer policy and voice name with its operator.
 
+## Gnani
+
+1. Create a Gnani API key for your installation in the [Gnani developer portal](https://app.gnani.ai/).
+2. Select **OpenAI-Compatible** under modular LLM. For Evon, set **Chat API Base URL** to `https://api.vachana.ai/v1` and **Model** to `evon-v3.5`.
+3. Set **Reasoning Effort** to `none` for short spoken answers. Store the key on the provider instance or use the `GNANI_API_KEY` environment reference.
+4. **Test Connection** and the saved credential check each send one short chat request and use inference quota. [Gnani chat API](https://docs.gnani.ai/api/LLM/openai-compatibility.md)
+
 ## DeepSeek
 
 1. Sign in to the DeepSeek Platform account that will pay for AVA's API usage. Open **API keys**. [DeepSeek key management](https://platform.deepseek.com/api_keys)

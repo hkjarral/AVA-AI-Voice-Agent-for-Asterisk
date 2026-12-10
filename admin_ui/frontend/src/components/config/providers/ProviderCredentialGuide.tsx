@@ -19,6 +19,7 @@ const names = new Map(Object.entries({
 const issuerByHost = new Map(Object.entries({
     'api.openai.com': 'OpenAI',
     'api.deepseek.com': 'DeepSeek',
+    'api.vachana.ai': 'Gnani',
     'api.groq.com': 'Groq',
     'api.telnyx.com': 'Telnyx',
     'api.minimax.io': 'MiniMax',

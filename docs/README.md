@@ -71,6 +71,7 @@ Current release: [8.0.0 release notes](releases/v8.0.0.md), [validation matrix](
 - **[OpenAI Realtime API Setup](Provider-OpenAI-Setup.md)** - OpenAI GA `gpt-realtime` full-agent integration
 - **[ElevenLabs Agent Setup](Provider-ElevenLabs-Setup.md)** - ElevenLabs Conversational AI with premium voices
 - **[xAI Grok Voice Agent Setup](Provider-Grok-Setup.md)** - Grok realtime full-agent provider (μ-law @ 8 kHz, server VAD, tools, and long-session guidance)
+- **[Gnani Evon setup](Provider-Gnani-Evon-Setup.md)** - Modular chat and tool calls with the existing OpenAI-compatible adapter
 - **[Telnyx AI Inference Setup](Provider-Telnyx-Setup.md)** - OpenAI-compatible LLM via Telnyx
 - **[Azure Speech Service Setup](Provider-Azure-Setup.md)** - Azure STT & TTS pipeline adapters
 - **[MiniMax LLM Setup](Provider-MiniMax-Setup.md)** - MiniMax M3 LLM via OpenAI-compatible API

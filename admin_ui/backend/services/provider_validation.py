@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 import httpx
 
 logger = logging.getLogger(__name__)
+GNANI_CHAT_BASE = "https://api.vachana.ai/v1"
 MODULAR_HTTP_KINDS = frozenset({"openai", "groq", "telnyx", "telenyx", "minimax"})
 DEFAULT_BASES = {
     "openai": "https://api.openai.com/v1",
@@ -32,7 +33,7 @@ DEFAULT_BASES = {
 # old allowlist, this never replaces a configured scheme, port or path.
 OFFICIAL_HOSTS = frozenset({
     "api.openai.com", "api.groq.com", "api.telnyx.com", "api.minimax.io",
-    "api.minimaxi.com", "openrouter.ai", "api.deepseek.com",
+    "api.minimaxi.com", "openrouter.ai", "api.deepseek.com", "api.vachana.ai",
 })
 
 
@@ -46,6 +47,7 @@ class ProbeTarget:
     base_url: str
     role: str
     kind: str
+    direct_chat: bool = False
 
 
 def provider_role(name: str, config: Mapping[str, Any]) -> str:
@@ -85,7 +87,11 @@ def probe_target(name: str, config: Mapping[str, Any]) -> ProbeTarget:
         value = config.get(f"{role}_base_url") or config.get("base_url") or f"{default}/audio/{resource}"
         base = url = str(value).strip().rstrip("/")
     validate_url_shape(base)
-    return ProbeTarget(url=url, base_url=base, role=role, kind=kind)
+    # Evon exposes Chat Completions only. Keep model discovery for other targets.
+    direct_chat = kind == "openai" and role == "llm" and httpx.URL(base) == httpx.URL(GNANI_CHAT_BASE)
+    if direct_chat:
+        url = f"{base}/chat/completions"
+    return ProbeTarget(url=url, base_url=base, role=role, kind=kind, direct_chat=direct_chat)
 
 
 def validate_url_shape(url: str) -> None:
@@ -196,13 +202,33 @@ async def test_modular_provider(
         # The total budget also bounds a server that continually dribbles data
         # inside HTTPX's per-read timeout. DNS has its own three-second budget.
         async with asyncio.timeout(20.0), httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
-            response = await client.get(target.url, headers=headers)
+            if target.direct_chat:
+                chat_model = str(config.get("chat_model") or config.get("model") or "").strip()
+                if not chat_model:
+                    raise ProviderValidationError("Select the Gnani chat model before testing")
+                response = await client.post(target.url, headers=headers, json={
+                    "model": chat_model, "messages": [{"role": "user", "content": "Reply with OK."}],
+                    "reasoning_effort": "none", "max_tokens": 16,
+                })
+            else:
+                response = await client.get(target.url, headers=headers)
             status = response.status_code
             if 300 <= status < 400:
                 raise ProviderValidationError(f"Provider returned HTTP {status}; redirects are disabled")
             if status in {401, 403}:
                 raise ProviderValidationError(f"Provider rejected authentication (HTTP {status})")
-            if target.role != "llm":
+            if target.direct_chat:
+                if status != 200:
+                    raise ProviderValidationError(f"Gnani chat completion failed (HTTP {status})")
+                try:
+                    content = response.json()["choices"][0]["message"]["content"]
+                except (ValueError, KeyError, IndexError, TypeError):
+                    content = None
+                if not isinstance(content, str) or not content.strip():
+                    raise ProviderValidationError("Gnani returned no chat reply")
+                level = "inference"
+                message = "Gnani chat completion verified"
+            elif target.role != "llm":
                 if status not in {200, 405}:
                     raise ProviderValidationError(f"Speech endpoint probe failed (HTTP {status})")
                 level = "reachability"
