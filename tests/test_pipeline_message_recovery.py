@@ -534,6 +534,11 @@ def _saved(params=ARGS, status="success"):
         (Engine.MESSAGE_RECOVERY_FAILED_NOTE, ARGS, [_saved()], True),  # the failed message itself was saved
         (Engine.MESSAGE_RECOVERY_FAILED_NOTE, ARGS, [_saved(OTHER)], False),  # a different message was saved
         (Engine.MESSAGE_RECOVERY_FAILED_NOTE, ARGS, [_saved({**ARGS, "message": "[REDACTED]"})], False),
+        # A failed message that is literally the placeholder still doesn't match a redacted record of another one.
+        (
+            Engine.MESSAGE_RECOVERY_FAILED_NOTE, {"message": "***REDACTED***"},
+            [{**_saved({"message": "***REDACTED***"}), "redacted_fields": ["message"]}], False,
+        ),
         (Engine.MESSAGE_RECOVERY_FAILED_NOTE, None, [_saved()], False),  # no tool call came back: nothing to match
         (Engine.MESSAGE_RECOVERY_FAILED_NOTE, ARGS, [_saved(status="error")], False),
         (Engine.MESSAGE_RECOVERY_FAILED_NOTE, ARGS, [], False),
@@ -890,25 +895,28 @@ async def test_the_stale_note_hook_follows_the_calls_captured_setting(monkeypatc
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "saved_args, redaction, dropped",
+    "failed_args, saved_args, redaction, dropped",
     [
-        (SAVED, "off", True),  # the failed message itself was saved
-        ({"message": "Please bring the spare keys."}, "off", False),  # a different message was saved
-        (SAVED, "strict", False),  # the record hides the message, so it can't be shown to be the same one
+        (SAVED, SAVED, "off", True),  # the failed message itself was saved
+        (SAVED, {"message": "Please bring the spare keys."}, "off", False),  # a different message was saved
+        (SAVED, SAVED, "strict", False),  # the record hides the message, so it can't be shown to be the same one
+        # A failed message equal to the placeholder must not match a different message's redacted record.
+        ({"message": "***REDACTED***"}, {"message": "Please bring the spare keys."}, "strict", False),
     ],
 )
 async def test_a_failed_recovery_note_survives_a_different_save_while_it_waits(
-    monkeypatch, saved_args, redaction, dropped
+    monkeypatch, failed_args, saved_args, redaction, dropped
 ):
     llm = _TranscriptLLM()
-    call_id = f"call-ab-{redaction}-{dropped}"  # cleanup skips a call id it has already cleaned up
+    # Cleanup skips a call id it has already cleaned up, so each case gets its own.
+    call_id = f"call-ab-{redaction}-{dropped}-{len(failed_args['message'])}-{len(saved_args['message'])}"
     engine, session, _stt, tool = await _start_runner(
         monkeypatch, llm, call_id=call_id, aggregation_min_words=1000, aggregation_min_chars=10000,
         aggregation_timeout_sec=0.3,
     )
     tool.execute = AsyncMock(return_value={"status": "error", "message": "failed"})
     # A: the forced recovery runs the tool, which fails, so the note is queued.
-    recover = AsyncMock(return_value=[_call(args=SAVED)])
+    recover = AsyncMock(return_value=[_call(args=failed_args)])
     assert (await engine._run_message_recovery(call_id, session, recover, TOOL, ASK, {}, {}, 1.0))["status"] == "error"
     engine._queue_pipeline_transcript(session, "Hello?", None)
     await asyncio.sleep(0.05)

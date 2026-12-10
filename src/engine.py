@@ -10132,8 +10132,9 @@ class Engine:
         """True for a queued "NOT saved" note whose message the tool has saved since; checked when it is dispatched.
 
         Only a later success with the failed recovery's exact arguments proves it is the same message. Without them
-        (no tool call came back) or with a different or redacted record, the note stays, so under the default strict
-        tool-history redaction it is never dropped.
+        (no tool call came back) or with a different or redacted record (one with `redacted_fields`, even if its
+        placeholders equal the failed arguments), the note stays, so under the default strict tool-history redaction it
+        is never dropped.
         """
         failed_args = self._message_recovery_failed_args.get(call_id)
         if text != self.MESSAGE_RECOVERY_FAILED_NOTE or not failed_args:
@@ -10146,7 +10147,8 @@ class Engine:
         tool_name = str(cfg.get("tool") or "").strip()
         return bool(tool_name) and any(
             isinstance(t, dict) and t.get("name") == tool_name and t.get("params") == failed_args
-            and Engine._tool_record_succeeded(t)
+            # A redacted record holds placeholders, so equality with it proves nothing about the message.
+            and not t.get("redacted_fields") and Engine._tool_record_succeeded(t)
             for t in getattr(latest, "tool_calls", None) or []
         )
 
