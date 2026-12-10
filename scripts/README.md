@@ -24,6 +24,10 @@ This document summarizes the utilities under `scripts/` and when to use them.
   - Deployment sanity test to check ARI + RTP wiring.
   - Usage: `python3 scripts/test_externalmedia_deployment.py`
 
+- `scripts/probe_message_save_capability.py`
+  - Records what one exact OpenAI-compatible endpoint/model supports for the #996 decision gate (named/required tool choice, parallel-call suppression, strict schemas, JSON Schema `response_format`, streamed single-call parsing) and feature-off first-token latency. Small request budget; the API key is read from an environment variable and never written out.
+  - Usage: `MY_KEY=... python3 scripts/probe_message_save_capability.py --base-url http://127.0.0.1:<port>/v1 --model <model> --model-label <label> --api-key-env MY_KEY --out /tmp/probe`
+
 ## Log Capture & Analysis
 
 - `scripts/capture_test_logs.py`
