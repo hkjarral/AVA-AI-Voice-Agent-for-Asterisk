@@ -90,7 +90,7 @@ def probe_target(name: str, config: Mapping[str, Any]) -> ProbeTarget:
     # Evon exposes Chat Completions only. Keep model discovery for other targets.
     direct_chat = kind == "openai" and role == "llm" and httpx.URL(base) == httpx.URL(GNANI_CHAT_BASE)
     if direct_chat:
-        url = f"{base}/chat/completions"
+        url = f"{GNANI_CHAT_BASE}/chat/completions"
     return ProbeTarget(url=url, base_url=base, role=role, kind=kind, direct_chat=direct_chat)
 
 
