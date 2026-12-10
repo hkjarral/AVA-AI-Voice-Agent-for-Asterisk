@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Keep caller refusals scoped across comma-enumerated actions during message recovery, while preserving independent explicit requests.
+- Keep caller refusals scoped across comma-enumerated actions during message recovery, while preserving independent explicit and earlier standing requests after unrelated negation; modal and complement checks are case-insensitive.
 - Interrupt the message-save capability probe connected TLS, response headers and body with one socket watchdog, reject late results, and clean up each watchdog. DNS resolution and initial TCP establishment/address iteration remain outside watchdog cancellation.
 - Make the message-save capability probe refuse every HTTP redirect (any 3xx is recorded as rejected and no redirect target is contacted), report a check as inconclusive until every requested repeat has run (including both parallel-call cohorts), and decode streamed replies as strict UTF-8 so an invalid byte is recorded as `bad_chunk`.
 - Keep the message-save capability probe to a single completion: an `--extra-body` that is not a JSON object, or whose `n` is not integer `1`, is refused before any request, and a reply with several choices or a nonzero or malformed choice index is recorded as `invalid_response` (non-streamed) or `bad_chunk` (streamed) instead of being merged into one tool call.

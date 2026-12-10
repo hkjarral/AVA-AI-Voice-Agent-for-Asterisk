@@ -483,6 +483,19 @@ CALLER_REQUEST_CASES = [
     # Refusal scope does not depend on an Oxford comma before the final coordinator.
     (["I don't want to call, leave a message or send an email."], None),
     (["I don't want to call, leave a message and send an email."], None),
+    # An unrelated prior negation does not refuse an independent or earlier standing request.
+    (["I never got the email, take a message for Sam or Bob."], 0),
+    (["I never got the email, take a message for Sam and Bob."], 0),
+    (["Can I leave a message?", "I can't stay, leave a message or call him"], 0),
+    # An inverted question is not a bare subject's incidental factual negation.
+    (["Can I never call, leave a message, or send an email?"], None),
+    # Prospective markers on either side of never and imperative refusals still cancel standing requests.
+    (["I never will call, leave a message, or send an email."], None),
+    (["Can I leave a message?", "Never call, leave a message, or send an email."], None),
+    (["Can I leave a message?", "I will never call, leave a message, or send an email."], None),
+    (["Can I leave a message?", "I never will call, leave a message, or send an email."], None),
+    (["Can I leave a message?", "I won't call, text, or leave a message."], None),
+    (["I never WILL call, leave a message, or send an email."], None),
 ]
 
 

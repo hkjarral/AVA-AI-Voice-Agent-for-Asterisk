@@ -9982,6 +9982,11 @@ class Engine:
                     # coordinates the request with the earlier verb, so a refusal there governs it: "I don't want to
                     # call and (then / later) leave a message", "... and ask you to take a message".
                     # A comma before "or" joins the same way: "I don't want to call, or leave a message".
+                    # Inherited ability can decline a new comma fragment without withdrawing an earlier
+                    # request. Complement and modal markers below are conservative structural proxies, not
+                    # proof of intent; clear imperative/prospective prohibitions keep their refusal scope.
+                    inferred_comma_refusals = set()
+
                     def words_before(match: "re.Match[str]") -> str:
                         prefix = clause[: match.start()]
                         # A request in a comma-list item with no new subject still shares its earlier
@@ -10005,7 +10010,33 @@ class Engine:
                             refusal = Engine._CALLER_MESSAGE_REFUSAL_RE.search(enumerated)
                             earlier_request = Engine._CALLER_MESSAGE_REQUEST_RE.search(enumerated)
                             if refusal and (not earlier_request or refusal.start() < earlier_request.start()):
-                                prefix = enumerated
+                                shared_complement = re.search(r"\bto\b", enumerated[refusal.end() :], re.IGNORECASE) is not None
+                                before_refusal = enumerated[: refusal.start()].strip()
+                                # Removing the negation exposes contracted auxiliary stems ("ca", "wo") too.
+                                modal_scope = before_refusal + " " + enumerated[refusal.end() :]
+                                prospective = re.search(r"\b(?:will|would|shall|should|wo)\b", modal_scope, re.IGNORECASE) is not None
+                                ability = re.search(r"\b(?:can|could|ca)\b", modal_scope, re.IGNORECASE) is not None
+                                personal_subjects = {"i", "we", "you", "he", "she", "they"}
+                                opening = Engine._CALLER_MESSAGE_NEW_CLAUSE_RE.match(enumerated)
+                                starts_with_subject = opening and opening.group().strip().lower() in personal_subjects
+                                finite_never = (
+                                    refusal.group().lower() == "never"
+                                    and before_refusal.lower() in personal_subjects
+                                    and not (shared_complement or prospective or ability)
+                                )
+                                # Only a bare subject's unmarked "never" clause can describe an unrelated event.
+                                # Check prospective markers on either side: "I will never" and "I never will".
+                                # Subjectless/polite imperatives and direct request-clause negation still cancel.
+                                if not finite_never:
+                                    if (
+                                        enumerated != prefix
+                                        and not Engine._CALLER_MESSAGE_REFUSAL_RE.search(prefix)
+                                        and starts_with_subject
+                                        and ability
+                                        and not (shared_complement or prospective)
+                                    ):
+                                        inferred_comma_refusals.add(match.start())
+                                    prefix = enumerated
                         parts = re.split(r"\b(?:and|but|yet)\b|,\s*or\b", prefix)
                         while len(parts) > 1 and not (
                             Engine._CALLER_MESSAGE_NEW_CLAUSE_RE.match(parts[-1])
@@ -10043,6 +10074,8 @@ class Engine:
                     before = words_before(request) if request else ""
                     if request:
                         if Engine._CALLER_MESSAGE_REFUSAL_RE.search(before):
+                            if request.start() in inferred_comma_refusals:
+                                continue  # Ambiguous later fragment does not cancel an earlier standing request.
                             return body_request  # "I don't want to leave a message"
                         negation = Engine._CALLER_MESSAGE_REFUSAL_RE.search(clause, request.end())
                         if not negation:
