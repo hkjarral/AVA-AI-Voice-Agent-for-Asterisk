@@ -3086,8 +3086,11 @@ class Engine:
     async def _complete_outbound_attempt(
         self, channel_id: str, attempt_id: str, meta: Optional[Dict[str, Any]],
         *, result: Dict[str, Any], lead_state: str,
+        preserve_lead: bool = False,
     ) -> None:
         owner = self._remember_outbound_completion(channel_id, attempt_id, meta, result=result, lead_state=lead_state)
+        if preserve_lead:
+            owner["completion_lead_saved"] = True
         seen_outbound = getattr(self, "_seen_outbound_channels", None)
         if seen_outbound is not None:
             seen_outbound.add(channel_id)
@@ -5293,26 +5296,38 @@ class Engine:
                 )
                 return
 
-        # HUMAN path: attach to existing inbound pipeline (reuse normal call handling).
         if channel_id and hasattr(self, "_seen_caller_stasis_channels"):
             self._seen_caller_stasis_channels.add(channel_id)
-        if lead_id:
-            try:
-                await self.outbound_store.set_lead_state(
-                    lead_id,
-                    state="in_progress",
-                    last_outcome="answered_human",
-                    only_if_active=True,
-                )
-            except Exception:
-                logger.warning(
-                    "Failed to persist in_progress lead state before HUMAN attach",
-                    channel_id=channel_id,
-                    attempt_id=attempt_id,
-                    lead_id=lead_id,
-                    exc_info=True,
-                )
 
+        # Commit admission against the same current lead/attempt generation.
+        # A successful operator cancel during routing refresh must stop attach.
+        try:
+            admission = await self.outbound_store.admit_human_attempt(lead_id, attempt_id)
+        except Exception:
+            if await amd_owner_retired() or self._outbound_attempt_meta_by_channel_id.get(channel_id) is not meta:
+                return
+            await self._reject_outbound_answered_attempt(
+                channel_id, attempt_id, meta,
+                "outbound HUMAN admission could not be confirmed",
+                gate_result=gate_result,
+            )
+            return
+        if await amd_owner_retired() or self._outbound_attempt_meta_by_channel_id.get(channel_id) is not meta:
+            return
+        if admission in {"canceled", "retired"}:
+            await self._complete_outbound_attempt(
+                channel_id, attempt_id, meta,
+                result={"outcome": "canceled", "error_message": "outbound HUMAN admission was canceled or superseded", **gate_result},
+                lead_state="canceled", preserve_lead=True,
+            )
+            return
+        if admission != "admitted":
+            await self._reject_outbound_answered_attempt(
+                channel_id, attempt_id, meta,
+                "outbound HUMAN admission could not be confirmed",
+                gate_result=gate_result,
+            )
+            return
         # Override caller metadata so call history shows the dialed number and uses the lead name (if present).
         phone = str(meta.get("phone_number") or "")
         lead_name = str(meta.get("lead_name") or "").strip()

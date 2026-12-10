@@ -149,6 +149,7 @@ def _make_engine(*, campaign=_UNSET, meta=_UNSET, store=None):
             set_attempt_gate_result=AsyncMock(),
             get_campaign=AsyncMock(return_value=resolved_campaign),
             get_active_attempt_runtime_context=AsyncMock(return_value=None),
+            admit_human_attempt=AsyncMock(return_value="admitted"),
             finish_attempt=AsyncMock(),
         )
 
@@ -274,11 +275,8 @@ async def test_happy_path_answer_to_amd_to_human(consent_enabled):
 
     engine._handle_caller_stasis_start_hybrid.assert_awaited_once()
     engine.ari_client.hangup_channel.assert_not_awaited()
-    engine.outbound_store.set_lead_state.assert_any_await(
-        "lead-1",
-        state="in_progress",
-        last_outcome="answered_human",
-        only_if_active=True,
+    engine.outbound_store.admit_human_attempt.assert_awaited_once_with(
+        "lead-1", "attempt-1",
     )
 
 

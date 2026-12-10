@@ -844,9 +844,12 @@ with `outcome="error"` and one of these sanitized attempt error messages:
 3. Rejected or unconfirmed write warnings on recoverable variables
    (`AAVA_CAMPAIGN_ID`, `AAVA_LEAD_ID`, `AAVA_OUTBOUND_PHONE`) or optional
    variables (`AAVA_LEAD_NAME`, `AAVA_AMD_OPTS`) do not abort calls unless
-   read-back confirms channel loss; recoverable fields are hydrated from SQLite
-   on HUMAN attach. Investigate persistent warnings to rule out ARI HTTP or
-   reverse-proxy instability.
+   read-back confirms channel loss. Missing recoverable fields can be hydrated from
+   attempt state or SQLite on HUMAN attach when attach-time variable reads
+   complete. If one of these reads raises, including malformed JSON in a
+   successful ARI response, the existing attach handler can skip that fallback
+   and continue AI attach without those fields. Investigate persistent warnings
+   and verify ARI or reverse-proxy response formatting and stability.
 
 ---
 

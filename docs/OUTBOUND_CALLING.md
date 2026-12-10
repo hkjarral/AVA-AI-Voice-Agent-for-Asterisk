@@ -114,6 +114,8 @@ non-required write; later read-backs and retry POSTs use only its remaining time
 Expiry leaves the state unconfirmed without another read-back or retry. HTTP `404` alone does not prove channel loss: a read-back must
 confirm that the channel is missing before channel-disappearance cleanup applies.
 
+HUMAN admission also requires an atomic match to the current unfinished attempt and active, unleased lead. If cancellation or replacement wins, the engine stops the old call without attaching AI or rewriting the canceled/replacement lead. An unavailable admission store fails closed. Classified writes and read-back logs omit response bodies and exception details. Read-back error text stays internal for channel-loss classification.
+
 The variable tiers are:
 
 - **Required** (must confirm or reconcile; fails closed with `outcome="error"`,
@@ -129,7 +131,10 @@ The variable tiers are:
 - **Recoverable** (warns with variable name and HTTP status only on rejected or
   unconfirmed writes; aborts fail-closed only on confirmed channel disappearance):
   - `AAVA_CAMPAIGN_ID`, `AAVA_LEAD_ID`, and `AAVA_OUTBOUND_PHONE`. Missing
-    values are hydrated from in-memory attempt metadata or SQLite on HUMAN attach.
+    values can be hydrated from in-memory attempt metadata or SQLite on HUMAN attach
+    when attach-time variable reads complete. If one of these reads raises (for
+    example, malformed JSON in a successful ARI response), the existing attach
+    handler skips that fallback; AI attach can continue without those fields.
 - **Optional** (warns without raw values on rejected or unconfirmed writes;
   aborts fail-closed only on confirmed channel disappearance):
   - `AAVA_LEAD_NAME`, `AAVA_AMD_OPTS`, and `AAVA_CONSENT_ENABLED="0"` /

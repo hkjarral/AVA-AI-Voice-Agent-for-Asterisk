@@ -177,3 +177,146 @@ async def test_receipt_read_preserves_retired_owner_after_await():
         owner_retired=retired,
     ) == "retired"
     assert retired.await_count == 2
+
+
+# These controls inspect synthetic ARI/Engine logs and outcomes, not SQLite rows.
+def capture_ari_logs(monkeypatch):
+    import traceback
+    import src.ari_client as module
+    import src.engine as engine_module
+    from src.logging_config import sanitize_secrets
+    records = []
+    def capture(event, **fields):
+        if fields.get("exc_info"):
+            fields["exception"] = traceback.format_exc()
+        records.append(sanitize_secrets(None, "error", {"event": event, **fields}))
+    logger = SimpleNamespace(error=capture, warning=capture, info=capture, debug=capture)
+    monkeypatch.setattr(module, "logger", logger)
+    monkeypatch.setattr(engine_module, "logger", logger)
+    return records
+
+
+@pytest.mark.asyncio
+async def test_actual_retry_logs_do_not_echo_synthetic_name(monkeypatch):
+    from tests.test_outbound_safety_net import _make_meta
+    secret = "Riverton Canary Name"
+    records = capture_ari_logs(monkeypatch)
+    engine = _make_engine(meta=_make_meta(lead_name=secret))
+    values, target_requests = {}, []
+    client = ARIClient.__new__(ARIClient)
+    client.http_url = "http://asterisk.invalid/ari"
+    @asynccontextmanager
+    async def request(method, url, **options):
+        variable = (options.get("json") or options.get("params") or {}).get("variable")
+        if variable == "AAVA_LEAD_NAME":
+            target_requests.append(method)
+            if method == "GET":
+                response = Response(404, {"message": "Provided variable was not found", "echo": secret})
+            elif target_requests == ["POST"]:
+                response = Response(500, {"message": "temporary write failure"})
+            else:
+                response = Response(400, {"message": "invalid " + secret})
+        elif method == "POST":
+            values[variable] = options["json"]["value"]
+            response = Response(204, None)
+        else:
+            response = Response(200, {"value": values.get(variable, "")})
+        yield response
+    client.http_session = SimpleNamespace(request=request)
+    engine.ari_client.set_channel_var = client.set_channel_var
+    engine.ari_client.set_channel_var_result = client.set_channel_var_result
+    engine.ari_client.get_channel_var_response = client.get_channel_var_response
+    await engine._handle_outbound_answered("channel-1", {"id": "channel-1"}, ["outbound", "attempt-1"])
+    assert target_requests == ["POST", "GET", "POST"]
+    assert secret not in json.dumps(records, default=str)
+    assert {400, 404, 500} <= {r.get("status") for r in records if "status" in r}
+    engine.ari_client.continue_in_dialplan.assert_awaited_once()
+    engine.ari_client.hangup_channel.assert_not_awaited()
+    engine.outbound_store.finish_attempt.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "message", "expected"), [
+    (404, "Channel not found", "channel_missing"),
+    (404, "Provided variable was not found", "missing_var"),
+    (404, "proxy route missing", "indeterminate"),
+    (500, "upstream read failure", "indeterminate"),
+])
+async def test_envelope_read_logs_omit_body_but_preserve_classification(monkeypatch, status, message, expected):
+    secret = "Riverton Canary Name"
+    records = capture_ari_logs(monkeypatch)
+    client = http_client(Response(status, {"message": message, "echo": secret}))
+    receipt = await client.get_channel_var_response("channel-1", "AAVA_LEAD_NAME")
+    assert receipt.http_status == status and secret in receipt.reason
+    engine = Engine.__new__(Engine)
+    engine.ari_client = client
+    assert await engine._read_outbound_channel_var_state("channel-1", "AAVA_LEAD_NAME") == (expected, "")
+    assert secret not in json.dumps(records, default=str)
+    assert any(record.get("status") == status for record in records)
+
+
+@pytest.mark.asyncio
+async def test_envelope_redirect_never_decodes_body_and_legacy_shape_stays(monkeypatch):
+    from unittest.mock import AsyncMock
+    response = Response(302, None)
+    response.text = AsyncMock(return_value="synthetic redirect body")
+    client = http_client(response)
+    receipt = await client.get_channel_var_response("channel-1", "AAVA_LEAD_NAME")
+    assert receipt.http_status == 302 and receipt.reason == "" and receipt.payload is None
+    response.text.assert_not_awaited()
+    assert await client.send_command("GET", "channels/channel-1/variable") == {"status": 302, "reason": "synthetic redirect body"}
+    response.text.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_envelope_client_error_logs_omit_exception_details(monkeypatch):
+    import aiohttp
+    secret = "Riverton Canary Name"
+    records = capture_ari_logs(monkeypatch)
+    client = ARIClient.__new__(ARIClient)
+    client.http_url = "http://asterisk.invalid/ari"
+    @asynccontextmanager
+    async def request(*args, **kwargs):
+        raise aiohttp.ClientError(secret)
+        yield
+    client.http_session = SimpleNamespace(request=request)
+    receipt = await client.get_channel_var_response("channel-1", "AAVA_LEAD_NAME")
+    assert receipt.http_status is None
+    assert secret not in json.dumps(records, default=str)
+    assert records and all(not r.get("exc_info") for r in records)
+
+
+@pytest.mark.asyncio
+async def test_classified_write_exception_logs_omit_submitted_name(monkeypatch):
+    secret = "Riverton Canary Name"
+    records = capture_ari_logs(monkeypatch)
+    client = ARIClient.__new__(ARIClient)
+    client.http_url = "http://asterisk.invalid/ari"
+    @asynccontextmanager
+    async def request(*args, **kwargs):
+        raise asyncio.TimeoutError(secret)
+        yield
+    client.http_session = SimpleNamespace(request=request)
+    assert await client.set_channel_var_result("channel-1", "AAVA_LEAD_NAME", secret) == (None, None)
+    assert secret not in json.dumps(records, default=str)
+    assert records and all(not r.get("exc_info") for r in records)
+
+
+@pytest.mark.asyncio
+async def test_envelope_native_timeout_has_no_body_traceback_and_legacy_reraises(monkeypatch):
+    secret = "Riverton Canary Name"
+    records = capture_ari_logs(monkeypatch)
+    client = ARIClient.__new__(ARIClient)
+    client.http_url = "http://asterisk.invalid/ari"
+    @asynccontextmanager
+    async def request(*args, **kwargs):
+        raise asyncio.TimeoutError(secret)
+        yield
+    client.http_session = SimpleNamespace(request=request)
+    engine = Engine.__new__(Engine)
+    engine.ari_client = client
+    assert await engine._read_outbound_channel_var_state("channel-1", "AAVA_LEAD_NAME") == ("indeterminate", "")
+    assert secret not in json.dumps(records, default=str)
+    assert records and all(not r.get("exc_info") for r in records)
+    with pytest.raises(asyncio.TimeoutError):
+        await client.send_command("GET", "channels/channel-1/variable")

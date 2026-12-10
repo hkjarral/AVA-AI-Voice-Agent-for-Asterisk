@@ -52,7 +52,7 @@ CI job or attached run output for this exact revision supports a result.
 
 ## Privacy and failure evidence
 
-- **NOT RUN (automated, result pending a recorded run):** Both privacy tests mock
+- **NOT RUN (automated, result pending a recorded run):** The two Engine-level privacy tests listed here mock
   the ARI write and do not inspect ARI transport logs or persisted SQLite rows.
   `test_post_rejection_duplicates_keep_engine_logs_and_mocked_error_private`
   checks captured Engine logs and the `error_message` argument passed to the mocked

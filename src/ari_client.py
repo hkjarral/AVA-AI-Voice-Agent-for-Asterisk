@@ -794,6 +794,10 @@ class ARIClient:
                 options["allow_redirects"] = False
             async with self.http_session.request(method, url, **options) as response:
                 if 300 <= response.status < 400:
+                    if response_envelope:
+                        # Variable reconciliation treats redirects as unknown;
+                        # their bodies cannot prove a value or channel loss.
+                        return ARICommandResponse(response.status)
                     return error_result(response.status, "Private ARI operation failed" if private else await response.text())
                 if response.status >= 400:
                     # A failed body read must not hide the HTTP status: a 4xx
@@ -806,6 +810,9 @@ class ARIClient:
                         # Asterisk may echo submitted call variables in errors.
                         # Private one-shot payloads never enter logs or receipts.
                         reason = "Private ARI operation failed"
+                    # Keep raw error text only in the typed receipt for
+                    # channel/variable classification, never in read-back logs.
+                    log_reason = "<response body omitted>" if response_envelope else reason
                     # Common benign case: reading a missing channel variable.
                     # Asterisk returns 404 with: {"message":"Provided variable was not found"}
                     # This is expected when probing optional vars (e.g., AI_CONTEXT/AAVA_*). Treat as debug.
@@ -821,7 +828,7 @@ class ARIClient:
                             method=method,
                             url=url,
                             status=response.status,
-                            reason=reason,
+                            reason=log_reason,
                         )
                         return error_result(response.status, reason)
                     if tolerate_statuses and response.status in tolerate_statuses:
@@ -830,10 +837,10 @@ class ARIClient:
                             method=method,
                             url=url,
                             status=response.status,
-                            reason=reason,
+                            reason=log_reason,
                         )
                     else:
-                        logger.error("ARI command failed", method=method, url=url, status=response.status, reason=reason)
+                        logger.error("ARI command failed", method=method, url=url, status=response.status, reason=log_reason)
                     # Return a dict regardless for callers to branch on status
                     return error_result(response.status, reason)
                 if response_envelope:
@@ -853,7 +860,7 @@ class ARIClient:
                     return {"status": response.status}
                 return await response.json()
         except (aiohttp.ClientConnectorError, aiohttp.InvalidURL) as e:
-            logger.error("ARI HTTP connection or URL failed", exc_info=not private)
+            logger.error("ARI HTTP connection or URL failed", exc_info=not (private or response_envelope))
             if response_envelope:
                 return ARICommandResponse(None)
             result = {"status": 503, "reason": "Private ARI operation failed" if private else str(e)}
@@ -863,10 +870,15 @@ class ARIClient:
                 result["request_started"] = False
             return result
         except aiohttp.ClientError as e:
-            logger.error("ARI HTTP request failed", exc_info=not private)
+            logger.error("ARI HTTP request failed", exc_info=not (private or response_envelope))
             if response_envelope:
                 return ARICommandResponse(None)
             return {"status": 500, "reason": "Private ARI operation failed" if private else str(e)}
+        except asyncio.TimeoutError:
+            if not response_envelope:
+                raise
+            logger.error("ARI HTTP variable read timed out")
+            return ARICommandResponse(None)
 
     async def originate_channel(
         self,
@@ -1205,13 +1217,14 @@ class ARIClient:
                 data={"variable": variable, "value": value},
                 allow_redirects=False,
                 response_status_only=True,
+                private=True,
             )
         except Exception:
             logger.error(
                 "Failed to set channel variable",
                 channel_id=channel_id,
                 variable=variable,
-                exc_info=True,
+                exc_info=False,
             )
             return (None, None)
 

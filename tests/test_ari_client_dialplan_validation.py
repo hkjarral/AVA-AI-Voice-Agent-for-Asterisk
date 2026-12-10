@@ -127,6 +127,7 @@ async def test_set_channel_var_result_returns_tri_state_outcome_and_status(respo
         data={"variable": "AAVA_OUTBOUND", "value": "1"},
         allow_redirects=False,
         response_status_only=True,
+        private=True,
     )
 
 

@@ -1027,6 +1027,59 @@ class OutboundStore:
 
         return await self._run(_sync)
 
+    async def admit_human_attempt(self, lead_id: str, attempt_id: str) -> str:
+        """Atomically admit the current active attempt, or explain its retirement."""
+        if not self._enabled:
+            raise RuntimeError("OutboundStore unavailable for HUMAN admission")
+
+        def _sync():
+            with self._lock:
+                conn = self._get_connection()
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                    row = conn.execute(
+                        """
+                        SELECT l.state, l.leased_until_utc, l.last_attempt_at_utc,
+                               a.started_at_utc, a.ended_at_utc,
+                               a.id AS attempt_id,
+                               (SELECT latest.id FROM outbound_attempts latest
+                                WHERE latest.lead_id=l.id
+                                ORDER BY latest.started_at_utc DESC, latest.rowid DESC LIMIT 1) AS latest_attempt_id
+                        FROM outbound_leads l
+                        LEFT JOIN outbound_attempts a ON a.id=? AND a.lead_id=l.id AND a.campaign_id=l.campaign_id
+                        WHERE l.id=?
+                        """,
+                        (attempt_id, lead_id),
+                    ).fetchone()
+                    current = (
+                        row is not None
+                        and row["attempt_id"] == attempt_id
+                        and row["latest_attempt_id"] == attempt_id
+                        and row["ended_at_utc"] is None
+                        and row["last_attempt_at_utc"] == row["started_at_utc"]
+                    )
+                    if not current:
+                        return "retired"
+                    if row["state"] == "canceled":
+                        return "canceled"
+                    if row["state"] not in {"dialing", "amd_pending", "in_progress"} or row["leased_until_utc"] is not None:
+                        return "retired"
+                    changed = conn.execute(
+                        """
+                        UPDATE outbound_leads
+                        SET state='in_progress', last_outcome='answered_human',
+                            leased_until_utc=NULL, updated_at_utc=?
+                        WHERE id=?
+                        """,
+                        (_utcnow_iso(), lead_id),
+                    )
+                    conn.commit()
+                    return "admitted" if changed.rowcount == 1 else "retired"
+                finally:
+                    conn.close()
+
+        return await self._run(_sync)
+
     async def set_lead_state(
         self,
         lead_id: str,

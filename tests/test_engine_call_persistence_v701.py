@@ -110,6 +110,11 @@ async def test_outbound_amd_human_path_marks_caller_before_attach(monkeypatch):
         async def set_lead_state(self, *args, **kwargs):
             return None
 
+        async def admit_human_attempt(self, lead_id, attempt_id):
+            assert (lead_id, attempt_id) == ("lead-123", "attempt-123")
+            assert channel_id in engine._seen_caller_stasis_channels
+            return "admitted"
+
     class _FakeAriClient:
         async def set_channel_var(self, *args, **kwargs):
             return True
