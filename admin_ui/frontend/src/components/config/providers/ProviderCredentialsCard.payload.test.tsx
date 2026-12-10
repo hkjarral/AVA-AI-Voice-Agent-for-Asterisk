@@ -23,7 +23,8 @@ it('submits a credential only to the selected provider endpoint and field', asyn
 it.each([
     ['openai', 'llm', 'https://api.deepseek.com/v1', 'DeepSeek'],
     ['openai', 'llm', 'https://api.openai.com/v1', 'OpenAI'],
-    ['openai', 'llm', 'https://api.vachana.ai/v1', 'Gnani'],
+    ['openai', 'llm', 'https://api.vachana.ai/v1/', 'Gnani'],
+    ['openai', 'llm', 'https://api.vachana.ai/custom/v1', 'your inference endpoint'],
     ['openai', 'llm', 'https://inference.example.com/v1', 'your inference endpoint'],
     ['openai', 'llm', 'https://inference.example.com/api.deepseek.com', 'your inference endpoint'],
     ['minimax', 'llm', 'https://api.minimax.io/v1', 'MiniMax'],

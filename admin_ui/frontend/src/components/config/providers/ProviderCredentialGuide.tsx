@@ -19,7 +19,6 @@ const names = new Map(Object.entries({
 const issuerByHost = new Map(Object.entries({
     'api.openai.com': 'OpenAI',
     'api.deepseek.com': 'DeepSeek',
-    'api.vachana.ai': 'Gnani',
     'api.groq.com': 'Groq',
     'api.telnyx.com': 'Telnyx',
     'api.minimax.io': 'MiniMax',
@@ -33,6 +32,7 @@ export function endpointCredentialProcedure(address: unknown) {
     try {
         const url = new URL(String(address));
         if (!['https:', 'wss:'].includes(url.protocol)) return 'your inference endpoint';
+        if (url.href.replace(/\/+$/, '') === 'https://api.vachana.ai/v1') return 'Gnani';
         return issuerByHost.get(url.host) ?? 'your inference endpoint';
     } catch {
         return 'your inference endpoint';
