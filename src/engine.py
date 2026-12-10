@@ -630,6 +630,8 @@ class Engine:
         # ------------------------------------------------------------------
         self.outbound_store = get_outbound_store()
         self._outbound_scheduler_task: Optional[asyncio.Task] = None
+        self._outbound_maintenance_task: Optional[asyncio.Task] = None
+        self._outbound_store_recovery_task: Optional[asyncio.Task] = None
         self._vicidial_action_retry_task: Optional[asyncio.Task] = None
         self._retention_cleanup_task: Optional[asyncio.Task] = None
         # Warm/probe task for a local default provider (breaks the readiness
@@ -1431,6 +1433,7 @@ class Engine:
                 except Exception:
                     logger.debug("Outbound cleanup failed", exc_info=True)
                 self._outbound_scheduler_task = asyncio.create_task(self._outbound_scheduler_loop())
+            self._start_outbound_maintenance()
         except Exception:
             logger.debug("Failed to start outbound scheduler task", exc_info=True)
         try:
@@ -2829,9 +2832,9 @@ class Engine:
                 ("indeterminate", ""),
             )
 
-        async def _readback_after_accepted_write():
-            # Asterisk versions with asynchronous variable writes can return
-            # 2xx before the new value is visible. Poll only a live channel's
+        async def _readback_until_visible():
+            # Asynchronous variable writes can become visible after a 2xx
+            # or lost retry response. Poll only a live channel's
             # missing/stale value, using the existing reconciliation deadline.
             while True:
                 state, observed = await _readback()
@@ -2853,7 +2856,7 @@ class Engine:
         if write_ok is True:
             if not verify_readback:
                 return "confirmed"
-            state, observed = await _readback_after_accepted_write()
+            state, observed = await _readback_until_visible()
             if state == "retired" or await _retired():
                 return "retired"
             if state == "present" and observed == expected_value:
@@ -2945,7 +2948,7 @@ class Engine:
             return "retired"
         if retry_ok is True:
             if verify_readback:
-                r_state, r_observed = await _readback_after_accepted_write()
+                r_state, r_observed = await _readback_until_visible()
                 if r_state == "retired" or await _retired():
                     return "retired"
                 if r_state == "present" and r_observed == expected_value:
@@ -3004,8 +3007,10 @@ class Engine:
             )
             return "rejected"
 
-        r_state, r_observed = await _readback()
-        if await _retired():
+        r_state, r_observed = await (
+            _readback_until_visible() if verify_readback else _readback()
+        )
+        if r_state == "retired" or await _retired():
             return "retired"
         if r_state == "present" and r_observed == expected_value:
             logger.warning(
@@ -3981,6 +3986,79 @@ class Engine:
         except Exception:
             logger.error("VICIdial action retry worker crashed", exc_info=True)
 
+    def _start_outbound_maintenance(self) -> asyncio.Task:
+        task = getattr(self, "_outbound_maintenance_task", None)
+        if task is None or task.done():
+            task = self._fire_and_forget(self._outbound_maintenance_loop(), name="outbound-maintenance")
+            self._outbound_maintenance_task = task
+        return task
+
+    async def _stop_outbound_maintenance(self) -> None:
+        task = getattr(self, "_outbound_maintenance_task", None)
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        # Cancelling the maintenance waiter cannot cancel a running SQLite
+        # thread. Keep its owner until the bounded initialization finishes.
+        worker = getattr(self, "_outbound_store_recovery_task", None)
+        if worker is not None:
+            await asyncio.shield(asyncio.gather(worker, return_exceptions=True))
+        self._outbound_maintenance_task = None
+
+    async def _retry_outbound_store_initialization(self) -> bool:
+        store = self.outbound_store
+        if not getattr(store, "_configured_enabled", False):
+            return False
+        if getattr(store, "_initialized", False):
+            return True
+        worker = getattr(self, "_outbound_store_recovery_task", None)
+        if worker is None or worker.done():
+            worker = self._fire_and_forget(
+                asyncio.to_thread(store._init_db), name="outbound-store-recovery",
+            )
+            self._outbound_store_recovery_task = worker
+        await asyncio.shield(worker)
+        return self.outbound_store is store and bool(getattr(store, "_initialized", False))
+
+    async def _outbound_maintenance_loop(self) -> None:
+        retry_delay = 1.0
+        while True:
+            try:
+                store = self.outbound_store
+                if not getattr(store, "_configured_enabled", False):
+                    await asyncio.sleep(30.0)
+                    continue
+                if not await self._retry_outbound_store_initialization():
+                    await asyncio.sleep(retry_delay)
+                    retry_delay = min(retry_delay * 2.0, 30.0)
+                    continue
+                retry_delay = 1.0
+                await self._reconcile_outbound_action_claims()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("Outbound maintenance pass failed", exc_info=True)
+            await asyncio.sleep(1.0)
+
+    def _outbound_session_completion(self, session: CallSession) -> Tuple[Dict[str, Any], str]:
+        outcome = "answered_human"
+        error = getattr(session, "error_message", None)
+        if (error or getattr(session, "call_outcome", None) == "error"
+                or getattr(session, "voicemail_handoff_outcome", None) in {"pending", "indeterminate"}):
+            outcome = "error"
+        elif self._session_was_transferred(session):
+            outcome = "transferred"
+        elif getattr(session, "call_outcome", None) == "no_input_timeout":
+            outcome = "no_input_timeout"
+        attempt_id = str(getattr(session, "outbound_attempt_id", "") or "")
+        amd = getattr(self, "_outbound_attempt_amd", {}).get(attempt_id) or {}
+        return {
+            "outcome": outcome, "amd_status": amd.get("amd_status"),
+            "amd_cause": amd.get("amd_cause"), "consent_dtmf": amd.get("consent_dtmf"),
+            "consent_result": amd.get("consent_result"), "context": getattr(session, "context_name", None),
+            "provider": getattr(session, "provider_name", None), "error_message": error,
+        }, "failed" if outcome == "error" else "completed"
+
     async def _outbound_scheduler_loop(self) -> None:
         """Background control-plane: lease leads and originate outbound calls."""
         logger.info("Outbound scheduler started")
@@ -4482,8 +4560,6 @@ class Engine:
             now = time.time()
             stale_after = _outbound_attempt_stale_seconds()
 
-            if now >= float(getattr(self, "_outbound_next_durable_cleanup_ts", 0)):
-                await self._reconcile_outbound_action_claims()
             # Copy values to avoid mutation during iteration.
             metas = list(self._outbound_attempt_meta_by_attempt_id.values())
             for meta in metas:
@@ -5125,13 +5201,35 @@ class Engine:
             pass
         await self._settle_outbound_action_claim(record)
 
-    async def _reconcile_outbound_action_claims(self) -> None:
+    async def _reconcile_outbound_action_claims(self, *, limit: int = 8, probe_budget_seconds: float = 2.0) -> None:
+        if getattr(self, "_outbound_reconciliation_busy", False):
+            return
+        self._outbound_reconciliation_busy = True
+        try:
+            await self._run_outbound_action_reconciliation(limit=limit, probe_budget_seconds=probe_budget_seconds)
+        finally:
+            self._outbound_reconciliation_busy = False
+
+    async def _run_outbound_action_reconciliation(self, *, limit: int, probe_budget_seconds: float) -> None:
         get_owners = getattr(self.outbound_store, "list_attempt_action_owners", None)
         if not callable(get_owners):
             return
-        rows = await get_owners()
+        batch_limit = max(1, min(int(limit), 8))
+        cursor = getattr(self, "_outbound_action_recovery_cursor", None)
+        rows = await get_owners(limit=batch_limit, after_attempt_id=cursor)
+        if not rows and cursor:
+            self._outbound_action_recovery_cursor = None
+            rows = await get_owners(limit=batch_limit, after_attempt_id=None)
+        if not rows:
+            self._outbound_action_recovery_cursor = None
+            return
+        deadline = time.monotonic() + max(0.0, min(float(probe_budget_seconds), 2.0))
         boot = self._outbound_action_boot() + ":"
         for row in rows:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            self._outbound_action_recovery_cursor = str(row.get("attempt_id") or "")
             token, attempt_id = row.get("action_owner"), str(row.get("attempt_id") or "")
             if not isinstance(token, str):
                 continue
@@ -5141,7 +5239,7 @@ class Engine:
                     continue
                 try:
                     state, _ = await asyncio.wait_for(
-                        self._read_outbound_channel_var_state(channel_id, "AAVA_ATTEMPT_ID"), timeout=2.0,
+                        self._read_outbound_channel_var_state(channel_id, "AAVA_ATTEMPT_ID"), timeout=remaining,
                     )
                 except Exception:
                     continue
@@ -5739,6 +5837,8 @@ class Engine:
                 task.cancel()
         except Exception:
             pass
+
+        await self._stop_outbound_maintenance()
 
         # Stop background loop tasks (warm/probe, retention) so they don't run
         # after shutdown begins.
@@ -14201,6 +14301,8 @@ class Engine:
         if getattr(session, "routing_method", None) == "system_phone":
             return  # The gate records one minimal system-call row, including refused attempts.
         history_call_id = getattr(session, "history_call_id", None) or call_id
+        outbound_result, outbound_lead_state = self._outbound_session_completion(session)
+        outbound_outcome = outbound_result["outcome"]
         try:
             from src.core.call_history import MAX_CALL_TURNS, CallRecord, get_call_history_store_async
             
@@ -14350,15 +14452,7 @@ class Engine:
                         lead_id = str(getattr(session, "outbound_lead_id") or "")
                         if attempt_id:
                             amd = self._outbound_attempt_amd.get(attempt_id) if hasattr(self, "_outbound_attempt_amd") else None
-                            # Normalize final outcome (MVP: answered vs error)
-                            final_outcome = "answered_human"
-                            if (session.error_message or getattr(session, "voicemail_handoff_outcome", None)
-                                    in {"pending", "indeterminate"}):
-                                final_outcome = "error"
-                            elif self._session_was_transferred(session):
-                                final_outcome = "transferred"
-                            elif str(getattr(session, "call_outcome", "") or "") == "no_input_timeout":
-                                final_outcome = "no_input_timeout"
+                            final_outcome = outbound_outcome
 
                             action_owner = getattr(session, "_outbound_action_owner", None)
                             if action_owner:
@@ -14371,12 +14465,8 @@ class Engine:
                                     return
                                 completion = self._remember_outbound_completion(
                                     call_id, attempt_id, expected_meta,
-                                    result={"outcome": final_outcome, "amd_status": (amd or {}).get("amd_status"),
-                                        "amd_cause": (amd or {}).get("amd_cause"), "consent_dtmf": (amd or {}).get("consent_dtmf"),
-                                        "consent_result": (amd or {}).get("consent_result"), "context": getattr(session, "context_name", None),
-                                        "provider": getattr(session, "provider_name", None), "call_history_call_id": persisted_record_id,
-                                        "error_message": session.error_message},
-                                    lead_state="completed" if final_outcome != "error" else "failed",
+                                    result={**outbound_result, "call_history_call_id": persisted_record_id},
+                                    lead_state=outbound_lead_state,
                                 )
                                 completion["completion_hangup_pending"] = False
                                 await self._persist_outbound_completion(completion)
@@ -14428,8 +14518,8 @@ class Engine:
                 # needs truthful terminal persistence before Session retirement.
                 completion = self._remember_outbound_completion(
                     call_id, attempt_id, expected,
-                    result={"outcome": "error", "error_message": "outbound call history finalization unavailable"},
-                    lead_state="failed",
+                    result=outbound_result,
+                    lead_state=outbound_lead_state,
                 )
                 completion["completion_hangup_pending"] = False
                 await self._persist_outbound_completion(completion)

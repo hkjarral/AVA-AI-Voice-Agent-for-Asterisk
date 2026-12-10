@@ -1113,14 +1113,22 @@ class OutboundStore:
                     conn.close()
         await self._run(_sync)
 
-    async def list_attempt_action_owners(self) -> List[Dict[str, Any]]:
+    async def list_attempt_action_owners(
+        self, *, limit: int = 100, after_attempt_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         if not self._enabled:
             raise RuntimeError("OutboundStore unavailable for action recovery")
+        page_limit = max(1, min(100, int(limit)))
+        cursor = str(after_attempt_id or "")
         def _sync():
             with self._lock:
                 conn = self._get_connection()
                 try:
-                    return [dict(row) for row in conn.execute("SELECT id AS attempt_id, ari_channel_id AS channel_id, action_owner FROM outbound_attempts WHERE action_owner IS NOT NULL")]
+                    return [dict(row) for row in conn.execute(
+                        "SELECT id AS attempt_id, ari_channel_id AS channel_id, action_owner "
+                        "FROM outbound_attempts WHERE action_owner IS NOT NULL AND id>? "
+                        "ORDER BY id ASC LIMIT ?", (cursor, page_limit),
+                    )]
                 finally:
                     conn.close()
         return await self._run(_sync)
@@ -1650,6 +1658,11 @@ class OutboundStore:
                             leased_until_utc=NULL,
                             updated_at_utc=?
                         WHERE id=? AND state NOT IN ('in_progress','amd_pending')
+                          AND NOT EXISTS (
+                              SELECT 1 FROM outbound_attempts a
+                              WHERE a.lead_id=outbound_leads.id AND a.ended_at_utc IS NULL
+                                AND a.action_owner IS NOT NULL
+                          )
                         """,
                         (now, lead_id),
                     )
@@ -1676,6 +1689,14 @@ class OutboundStore:
             with self._lock:
                 conn = self._get_connection()
                 try:
+                    conn.execute("BEGIN IMMEDIATE")
+                    claimed = conn.execute(
+                        "SELECT 1 FROM outbound_attempts WHERE lead_id=? "
+                        "AND ended_at_utc IS NULL AND action_owner IS NOT NULL LIMIT 1",
+                        (lead_id,),
+                    ).fetchone()
+                    if claimed is not None:
+                        return False
                     m = (mode or "redial").strip().lower()
                     if m == "reset":
                         # Reset completely: delete attempts and reset lead counters/state.
@@ -2034,7 +2055,7 @@ class OutboundStore:
                 conn = self._get_connection()
                 try:
                     changed = conn.execute(
-                        "UPDATE outbound_attempts SET ari_channel_id=? WHERE id=? AND action_owner IS NULL",
+                        "UPDATE outbound_attempts SET ari_channel_id=? WHERE id=? AND action_owner IS NULL AND ended_at_utc IS NULL",
                         (channel_id, attempt_id),
                     )
                     conn.commit()

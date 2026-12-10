@@ -1,5 +1,7 @@
 """Atomic HUMAN admission preserves operator cancellation and replacement attempts."""
 import asyncio
+import sys
+from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -7,6 +9,11 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+
+# Match repository-root cross-layer tests without relying on CI's PYTHONPATH.
+BACKEND_ROOT = Path(__file__).resolve().parents[1] / "admin_ui" / "backend"
+if str(BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(BACKEND_ROOT))
 
 from src.core.models import CallSession
 from src.core.outbound_store import OutboundStore

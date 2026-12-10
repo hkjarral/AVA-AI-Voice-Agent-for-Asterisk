@@ -1,11 +1,18 @@
-"""Behavior-only recovery regressions; no new claim API required by these tests."""
+"""Recovery, action ownership and operator ordering regressions."""
 import json
+import sys
+from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+# Match repository-root cross-layer tests without relying on CI's PYTHONPATH.
+BACKEND_ROOT = Path(__file__).resolve().parents[1] / "admin_ui" / "backend"
+if str(BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(BACKEND_ROOT))
+
 from api import outbound
 from src.core.call_history import CallHistoryStore
 from src.core.outbound_store import OutboundStore
@@ -253,7 +260,7 @@ async def test_claimed_human_history_failure_retains_terminal_duty(tmp_path, mon
     await e.session_store.remove_call('channel-1')
     if terminal_failure:
         current = e._outbound_attempt_meta_by_attempt_id[aid]
-        assert current['completion_result']['outcome'] == 'error'
+        assert current['completion_result']['outcome'] == 'answered_human'
         assert current['action_owner'] == session._outbound_action_owner
         assert await store.list_attempt_action_owners()
         await e._settle_outbound_action_claim(current['_action_claim'])
@@ -262,8 +269,8 @@ async def test_claimed_human_history_failure_retains_terminal_duty(tmp_path, mon
         current['completion_retry_at'] = 0
         await e._outbound_cleanup_stale_attempts()
     row = (await store.list_attempts(c['id']))['attempts'][0]
-    assert row['outcome'] == 'error' and row['ended_at_utc'] and row['call_history_call_id'] is None
-    assert row['error_message'] == 'outbound call history finalization unavailable'
+    assert row['outcome'] == 'answered_human' and row['ended_at_utc'] and row['call_history_call_id'] is None
+    assert row['error_message'] is None
     assert not await store.list_attempt_action_owners()
     assert not e._outbound_attempt_meta_by_attempt_id
 

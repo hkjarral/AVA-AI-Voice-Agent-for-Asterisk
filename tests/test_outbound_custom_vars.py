@@ -483,6 +483,8 @@ async def test_oversized_custom_vars_fail_before_ari_originate():
 
     engine.ari_client.originate_channel.assert_not_awaited()
     engine.outbound_store.finish_attempt.assert_awaited_once()
+    assert engine.outbound_store.finish_attempt.await_args.args == ("attempt-1",)
+    assert engine.outbound_store.finish_attempt.await_args.kwargs["only_if_unfinished"] is True
     engine.outbound_store.set_lead_state.assert_awaited_once_with(
         "lead-1",
         state="failed",
@@ -531,6 +533,8 @@ async def test_corrupt_campaign_flag_finishes_attempt_before_ari_originate(field
 
     engine.ari_client.originate_channel.assert_not_awaited()
     engine.outbound_store.finish_attempt.assert_awaited_once()
+    assert engine.outbound_store.finish_attempt.await_args.args == ("attempt-1",)
+    assert engine.outbound_store.finish_attempt.await_args.kwargs["only_if_unfinished"] is True
     kwargs = engine.outbound_store.finish_attempt.await_args.kwargs
     assert kwargs["outcome"] == "error"
     assert "Invalid campaign configuration" in kwargs["error_message"]

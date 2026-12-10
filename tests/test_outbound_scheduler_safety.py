@@ -170,6 +170,9 @@ async def test_outbound_amd_handoff_retains_ownership_when_indeterminate(
         ["outbound", "attempt-1"],
     )
 
+    engine.ari_client.continue_in_dialplan.assert_awaited_once_with(
+        "channel-1", context="aava-outbound-amd", extension="s", priority=1,
+    )
     assert ("channel-1" in engine._outbound_awaiting_amd_channel_ids) is guard_retained
     engine.ari_client.send_command.assert_not_awaited()
     if guard_retained:

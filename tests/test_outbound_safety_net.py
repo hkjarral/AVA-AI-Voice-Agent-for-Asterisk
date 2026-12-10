@@ -250,7 +250,9 @@ async def test_happy_path_answer_to_amd_to_human(consent_enabled):
         "channel-1", {"id": "channel-1"}, ["outbound", "attempt-1"]
     )
 
-    engine.ari_client.continue_in_dialplan.assert_awaited_once()
+    engine.ari_client.continue_in_dialplan.assert_awaited_once_with(
+        "channel-1", context="aava-outbound-amd", extension="s", priority=1,
+    )
     assert "channel-1" in engine._outbound_awaiting_amd_channel_ids
     assert engine._test_channel_vars["AAVA_OUTBOUND"] == "1"
     assert engine._test_channel_vars["AAVA_ATTEMPT_ID"] == "attempt-1"
@@ -294,7 +296,9 @@ async def test_happy_path_answer_to_amd_to_machine(vm_enabled):
         "channel-1", {"id": "channel-1"}, ["outbound", "attempt-1"]
     )
     assert engine._test_channel_vars["AAVA_VM_ENABLED"] == str(vm_enabled)
-    engine.ari_client.continue_in_dialplan.assert_awaited_once()
+    engine.ari_client.continue_in_dialplan.assert_awaited_once_with(
+        "channel-1", context="aava-outbound-amd", extension="s", priority=1,
+    )
 
     await engine._handle_outbound_amd_result(
         "channel-1",

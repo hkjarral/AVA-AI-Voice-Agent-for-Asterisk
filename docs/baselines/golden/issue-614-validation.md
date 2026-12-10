@@ -79,8 +79,10 @@ CI job or attached run output for this exact revision supports a result.
   and its one-time backfill of unfinished attempts, plus nullable
   `outbound_attempts.action_owner` (see Candidate). Both columns are required before
   the store is ready. No Asterisk dialplan change is required.
-- Pause running outbound campaigns and drain all outbound calls, including ringing
-  calls and calls in AMD, before restoring the prior application image. Pausing alone
+- Coordinate Engine and Admin Store versions across every process sharing the
+  outbound database before campaigns resume. Pause campaigns and drain all outbound
+  calls on every Engine, including ringing calls and calls in AMD, before restoring
+  the prior images. Do not resume a mixed-version Engine/Admin deployment. Pausing alone
   does not finish in-flight calls; the prior engine cannot recover attempt metadata
   for a call returning from AMD after it restarts. No database downgrade is required,
   since the prior image does not read the added nullable columns or honor action claims.
