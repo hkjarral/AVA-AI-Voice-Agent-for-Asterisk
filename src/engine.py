@@ -9952,7 +9952,9 @@ class Engine:
                 # Each clause keeps its own offset too: "Quick question: ...; Quick question: ..."
                 clause_split = r"[,;](?!\s*(?:no|or|and|but|yet|though|although|however)\b)\s*|\s+so\s+"
                 clause_starts = [0] + [m.end() for m in re.finditer(clause_split, sentence)]
-                for offset, clause in reversed(list(zip(clause_starts, re.split(clause_split, sentence)))):
+                clauses = list(zip(clause_starts, re.split(clause_split, sentence)))
+                for clause_index in range(len(clauses) - 1, -1, -1):
+                    offset, clause = clauses[clause_index]
                     # Words after a content lead-in in the same sentence are the message itself ("The message is:
                     # do not leave a message on my mobile."), so a request or refusal there is content; a later
                     # sentence is the caller again. A bare colon is a lead-in only after a standing request
@@ -9981,7 +9983,30 @@ class Engine:
                     # call and (then / later) leave a message", "... and ask you to take a message".
                     # A comma before "or" joins the same way: "I don't want to call, or leave a message".
                     def words_before(match: "re.Match[str]") -> str:
-                        parts = re.split(r"\b(?:and|but|yet)\b|,\s*or\b", clause[: match.start()])
+                        prefix = clause[: match.start()]
+                        # A request in a comma-list item with no new subject still shares its earlier
+                        # governing refusal: "I don't want to call, leave a message or send an email." Walk only
+                        # comma boundaries, stopping at an explicit subject or standalone withdrawal. A negation
+                        # inside an earlier message request is its body, not the list's governing refusal.
+                        if not Engine._CALLER_MESSAGE_NEW_CLAUSE_RE.match(clause) and not clause.lower().startswith("so "):
+                            enumerated = prefix
+                            cursor = clause_index
+                            while cursor:
+                                previous_offset, previous_clause = clauses[cursor - 1]
+                                separator = sentence[previous_offset + len(previous_clause) : clauses[cursor][0]]
+                                if not separator.lstrip().startswith(",") or Engine._CALLER_MESSAGE_WITHDRAWAL_RE.search(
+                                    previous_clause
+                                ):
+                                    break
+                                enumerated = previous_clause + separator + enumerated
+                                cursor -= 1
+                                if Engine._CALLER_MESSAGE_NEW_CLAUSE_RE.match(previous_clause) or previous_clause.lower().startswith("so "):
+                                    break
+                            refusal = Engine._CALLER_MESSAGE_REFUSAL_RE.search(enumerated)
+                            earlier_request = Engine._CALLER_MESSAGE_REQUEST_RE.search(enumerated)
+                            if refusal and (not earlier_request or refusal.start() < earlier_request.start()):
+                                prefix = enumerated
+                        parts = re.split(r"\b(?:and|but|yet)\b|,\s*or\b", prefix)
                         while len(parts) > 1 and not (
                             Engine._CALLER_MESSAGE_NEW_CLAUSE_RE.match(parts[-1])
                             or Engine._CALLER_MESSAGE_REFUSAL_RE.search(parts[-1])

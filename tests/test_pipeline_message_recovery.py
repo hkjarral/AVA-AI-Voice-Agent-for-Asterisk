@@ -464,6 +464,25 @@ CALLER_REQUEST_CASES = [
     (["Sam asked me to leave a message but could you take a message for him?"], 0),
     (["Sam asked me to leave a message."], None),
     (["Sam asked me to leave a message but I don't want to leave one."], None),
+    # Bare comma-list verbs keep the initial refusal; an explicit new request still asks.
+    (["I don't want to call, leave a message, or send an email."], None),
+    (["I don\u2019t want to call, leave a message, or send an email."], None),
+    (["Can I leave a message?", "I don't want to call, leave a message, or send an email."], None),
+    (["I want to call, leave a message, or send an email."], 0),
+    (["I don't want to call, but can I leave a message?"], 0),
+    (["I don't want to call, send an email, or leave a message."], None),
+    (["I can't stay long, take a message for Sam."], None),
+    # A fragment without a new subject stays in the refused list; an explicit new clause does not.
+    (["I don't want to call, later leave a message, or send an email."], None),
+    (["I don't want to call, to leave a message, or send an email."], None),
+    (["I can't stay long, please send an email, or leave a message."], 0),
+    (["I can't stay long, I can send an email, or leave a message."], 0),
+    (["I can't stay long, can I send an email, or leave a message?"], 0),
+    (["I don't want to call, so send an email, or leave a message."], 0),
+    (["I don't want to call, so send an email, call, or leave a message."], 0),
+    # Refusal scope does not depend on an Oxford comma before the final coordinator.
+    (["I don't want to call, leave a message or send an email."], None),
+    (["I don't want to call, leave a message and send an email."], None),
 ]
 
 
