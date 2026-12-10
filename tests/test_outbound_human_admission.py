@@ -43,6 +43,14 @@ async def test_api_cancel_during_verified_routing_stops_human_attach(tmp_path, m
     campaign, lead, attempt = await dialed(store)
     meta = await store.get_active_attempt_runtime_context(attempt)
     engine = _make_engine(store=store, meta=meta)
+    async def adopt(channel_id, channel):
+        owner = engine._outbound_attempt_meta_by_attempt_id[attempt]
+        adopted = CallSession(channel_id, channel_id, is_outbound=True, outbound_attempt_id=attempt,
+                              outbound_campaign_id=campaign["id"], outbound_lead_id=lead)
+        adopted._outbound_action_owner = owner["action_owner"]
+        adopted._outbound_attempt_owner = owner
+        await engine.session_store.upsert_call(adopted)
+    engine._handle_caller_stasis_start_hybrid.side_effect = adopt
     operator_store = OutboundStore(str(tmp_path / "calls.db"))
     app = FastAPI()
     app.include_router(outbound.router)
@@ -79,6 +87,9 @@ async def test_api_cancel_during_verified_routing_stops_human_attach(tmp_path, m
         monkeypatch.setattr("src.core.call_history.get_call_history_store_async", AsyncMock(return_value=history))
         session = CallSession("channel-1", "channel-1", is_outbound=True, outbound_attempt_id=attempt,
                               outbound_campaign_id=campaign["id"], outbound_lead_id=lead)
+        owner = engine._outbound_attempt_meta_by_attempt_id[attempt]
+        session._outbound_action_owner = owner.get("action_owner")
+        session._outbound_attempt_owner = owner
         await engine._persist_call_history(session, session.call_id)
         assert (await read_lead(store, campaign))["state"] == "completed"
         assert (await history.get_by_call_id(session.call_id)) is not None
@@ -152,9 +163,9 @@ async def test_unavailable_store_fails_closed_and_retains_retryable_completion(t
     monkeypatch.setattr(store, "_get_connection", connection)
     original_admit = store.admit_human_attempt
     writer = sqlite3.connect(path)
-    async def locked_admission(*args):
+    async def locked_admission(*args, **kwargs):
         writer.execute("BEGIN IMMEDIATE")
-        return await original_admit(*args)
+        return await original_admit(*args, **kwargs)
     monkeypatch.setattr(store, "admit_human_attempt", locked_admission)
     try:
         await engine._handle_outbound_amd_result("channel-1", {}, ["outbound_amd", attempt, "HUMAN"])
@@ -192,11 +203,12 @@ async def test_admission_await_keeps_seen_marker_and_rechecks_owner(tmp_path, mo
     engine = _make_engine(store=store, meta=meta)
     original = store.admit_human_attempt
     replacement = {"attempt_id": "replacement", "channel_id": "channel-1"}
-    async def admit(*args):
+    async def admit(*args, **kwargs):
         assert "channel-1" in engine._seen_caller_stasis_channels
-        result = await original(*args)
+        result = await original(*args, **kwargs)
         if retirement == "completed":
-            await engine._complete_outbound_attempt("channel-1", attempt, meta, result={"outcome": "canceled"}, lead_state="canceled")
+            completion = engine._remember_outbound_completion("channel-1", attempt, meta, result={"outcome": "canceled"}, lead_state="canceled")
+            completion["completion_hangup_pending"] = False
         elif retirement == "replacement_channel":
             engine._outbound_attempt_meta_by_channel_id["channel-1"] = replacement
         else:

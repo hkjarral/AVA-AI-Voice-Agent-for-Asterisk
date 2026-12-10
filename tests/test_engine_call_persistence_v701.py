@@ -83,6 +83,7 @@ async def test_cleanup_non_aava_channel_does_not_persist_abandoned_record(monkey
 async def test_outbound_amd_human_path_marks_caller_before_attach(monkeypatch):
     """Outbound human-call returns with Stasis args but still represents an AAVA caller channel."""
     engine = Engine.__new__(Engine)
+    engine.session_store = SessionStore()
     channel_id = "PJSIP-outbound-human-001"
     engine._outbound_awaiting_amd_channel_ids = {channel_id}
     engine._outbound_attempt_meta_by_attempt_id = {
@@ -99,6 +100,8 @@ async def test_outbound_amd_human_path_marks_caller_before_attach(monkeypatch):
     engine._outbound_attempt_amd = {}
     engine._seen_caller_stasis_channels = set()
     handled = []
+    claimed_tokens = []
+    released_tokens = []
 
     class _FakeOutboundStore:
         async def get_campaign(self, campaign_id):
@@ -110,10 +113,18 @@ async def test_outbound_amd_human_path_marks_caller_before_attach(monkeypatch):
         async def set_lead_state(self, *args, **kwargs):
             return None
 
-        async def admit_human_attempt(self, lead_id, attempt_id):
+        async def admit_human_attempt(self, lead_id, attempt_id, *, action_owner, channel_id):
             assert (lead_id, attempt_id) == ("lead-123", "attempt-123")
             assert channel_id in engine._seen_caller_stasis_channels
+            assert channel_id == engine._outbound_attempt_meta_by_attempt_id[attempt_id]["channel_id"]
+            assert isinstance(action_owner, str) and len(action_owner) == 65
+            claimed_tokens.append(action_owner)
             return "admitted"
+
+        async def release_attempt_action(self, attempt_id, action_owner):
+            assert attempt_id == "attempt-123"
+            assert action_owner in claimed_tokens
+            released_tokens.append(action_owner)
 
     class _FakeAriClient:
         async def set_channel_var(self, *args, **kwargs):
@@ -142,11 +153,15 @@ async def test_outbound_amd_human_path_marks_caller_before_attach(monkeypatch):
     assert handled[0][1]["caller"] == {"name": "Test Lead", "number": "15551234567"}
     assert channel_id in engine._seen_caller_stasis_channels
 
+    assert len(claimed_tokens) == 1
+    assert released_tokens == claimed_tokens
+
 
 @pytest.mark.asyncio
 async def test_outbound_amd_machine_path_does_not_mark_caller(monkeypatch):
     """Machine/voicemail outbound AMD results are finalized outside Call History."""
     engine = Engine.__new__(Engine)
+    engine.session_store = SessionStore()
     channel_id = "PJSIP-outbound-machine-001"
     engine._outbound_awaiting_amd_channel_ids = {channel_id}
     engine._outbound_attempt_meta_by_attempt_id = {
@@ -164,8 +179,25 @@ async def test_outbound_amd_machine_path_does_not_mark_caller(monkeypatch):
     engine._seen_caller_stasis_channels = set()
     finished = []
     hung_up = []
+    claimed_tokens = []
 
     class _FakeOutboundStore:
+        def __init__(self):
+            self.action_owner = None
+
+        async def claim_machine_attempt(self, lead_id, attempt_id, action_owner, *, channel_id):
+            assert (lead_id, attempt_id) == ("lead-456", "attempt-456")
+            assert channel_id == "PJSIP-outbound-machine-001"
+            assert self.action_owner is None
+            self.action_owner = action_owner
+            claimed_tokens.append(action_owner)
+            return "claimed"
+
+        async def release_attempt_action(self, attempt_id, action_owner):
+            assert attempt_id == "attempt-456"
+            if self.action_owner == action_owner:
+                self.action_owner = None
+
         async def set_attempt_gate_result(self, *args, **kwargs):
             return None
 
@@ -173,7 +205,12 @@ async def test_outbound_amd_machine_path_does_not_mark_caller(monkeypatch):
             return {"voicemail_drop_enabled": 1, "voicemail_drop_media_uri": "sound:fixture"}
 
         async def finish_attempt(self, attempt_id, **kwargs):
+            assert attempt_id == "attempt-456"
+            assert kwargs["expected_action_owner"] == self.action_owner
+            assert self.action_owner is not None
             finished.append((attempt_id, kwargs))
+            self.action_owner = None
+            return "committed"
 
         async def set_lead_state(self, *args, **kwargs):
             return None
@@ -184,6 +221,7 @@ async def test_outbound_amd_machine_path_does_not_mark_caller(monkeypatch):
 
         async def hangup_channel(self, channel_id):
             hung_up.append(channel_id)
+            return True
 
     engine.outbound_store = _FakeOutboundStore()
     engine.ari_client = _FakeAriClient()
@@ -202,6 +240,11 @@ async def test_outbound_amd_machine_path_does_not_mark_caller(monkeypatch):
     assert channel_id not in engine._seen_caller_stasis_channels
     assert finished[0][1]["outcome"] == "voicemail_dropped"
     assert hung_up == [channel_id]
+
+    assert len(claimed_tokens) == 1
+    assert len(finished) == 1
+    assert finished[0][1]["expected_action_owner"] == claimed_tokens[0]
+    assert engine.outbound_store.action_owner is None
 
 
 @pytest.mark.asyncio

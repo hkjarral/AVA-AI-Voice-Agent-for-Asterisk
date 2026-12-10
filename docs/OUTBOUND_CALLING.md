@@ -114,7 +114,14 @@ non-required write; later read-backs and retry POSTs use only its remaining time
 Expiry leaves the state unconfirmed without another read-back or retry. HTTP `404` alone does not prove channel loss: a read-back must
 confirm that the channel is missing before channel-disappearance cleanup applies.
 
-HUMAN admission also requires an atomic match to the current unfinished attempt and active, unleased lead. If cancellation or replacement wins, the engine stops the old call without attaching AI or rewriting the canceled/replacement lead. An unavailable admission store fails closed. Classified writes and read-back logs omit response bodies and exception details. Read-back error text stays internal for channel-loss classification.
+HUMAN attachment and MACHINE actions require an atomic claim of the current unfinished attempt and active, unleased lead. If cancellation or replacement wins first, the engine stops the old call without attaching AI, playing voicemail or rewriting the canceled/replacement lead. Once an action claim commits, operator cancellation is refused and stale cleanup protects the claim within its database transaction. An unavailable admission store fails closed.
+
+The claim records the actual channel and transfers to the registered session or terminal-persistence owner. Restart recovery never replays an uncertain claimed action. A claim belonging to another Engine boot remains protected while its channel is live or its existence is uncertain; cleanup requires independently confirmed absence of that exact claimed channel and a transactional token/channel match. Ambiguous live ownership may require an operator hangup or drain; cleanup still requires independently confirmed absence of the claimed channel before reclaiming capacity. Classified writes and read-back logs omit response bodies and exception details. Read-back error text stays internal for channel-loss classification.
+
+Deploy claim-aware Engine and Admin Store code together. When Engines share an
+outbound database, pause campaigns and drain outbound calls on every Engine
+before changing versions. Older processes do not honor action claims, so an active
+mixed-version rollout does not provide this cancellation and cleanup coordination.
 
 The variable tiers are:
 
@@ -131,10 +138,12 @@ The variable tiers are:
 - **Recoverable** (warns with variable name and HTTP status only on rejected or
   unconfirmed writes; aborts fail-closed only on confirmed channel disappearance):
   - `AAVA_CAMPAIGN_ID`, `AAVA_LEAD_ID`, and `AAVA_OUTBOUND_PHONE`. Missing
-    values can be hydrated from in-memory attempt metadata or SQLite on HUMAN attach
-    when attach-time variable reads complete. If one of these reads raises (for
-    example, malformed JSON in a successful ARI response), the existing attach
-    handler skips that fallback; AI attach can continue without those fields.
+    values and the attempt ID are seeded from the current local action owner
+    before registering a claimed HUMAN session, even if the outbound-flag GET
+    fails. Other outbound attach paths can hydrate missing values from attempt
+    metadata or SQLite when attach-time variable reads complete. If a read raises
+    (for example, malformed JSON in a successful ARI response), that later fallback
+    can be skipped; attach can continue without fields that were not seeded.
 - **Optional** (warns without raw values on rejected or unconfirmed writes;
   aborts fail-closed only on confirmed channel disappearance):
   - `AAVA_LEAD_NAME`, `AAVA_AMD_OPTS`, and `AAVA_CONSENT_ENABLED="0"` /
@@ -149,8 +158,9 @@ routing writes before HUMAN attach, and routes `continueInDialplan` rejections,
 with forced-hangup retries.
 
 The additive `outbound_attempts.agent_routing_method` snapshot migration and
-unfinished-attempt backfill must succeed before the store is ready and leads can
-be leased. Transient SQLite initialization locks receive bounded retries. If
+unfinished-attempt backfill, plus the nullable `outbound_attempts.action_owner`
+column, must succeed before the store is ready and leads can be leased.
+Transient SQLite initialization locks receive bounded retries. If
 initialization still fails, outbound storage remains unavailable; a later store
 lookup can retry initialization on the same cached configured store.
 

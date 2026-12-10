@@ -20,6 +20,13 @@ CI job or attached run output for this exact revision supports a result.
   has a `context_override`, otherwise the campaign's, normalized to `ai_agent` or
   `ai_context`. Attempts still missing a snapshot fail closed
   (`routing_snapshot_missing`) on restart recovery and hybrid attach.
+- **Action ownership migration:** nullable `outbound_attempts.action_owner`, required
+  before the store becomes ready. An atomic claim binds the current attempt to its
+  actual channel before HUMAN attachment or MACHINE action. Claims are cleared with
+  terminal persistence; live or uncertain foreign claims are not reclaimed by age or
+  boot-token difference. Recovery requires confirmed claimed-channel absence and a
+  transactional token/channel match; an operator drain must establish that channel
+  absence rather than independently authorize clearing a claim.
 - **Configuration migration:** none (existing `aava-outbound-amd` dialplan contract preserved)
 - **Live target:** pending Asterisk 20 live call-ID pass (e.g., `voiprnd` or contributor lab)
 
@@ -68,12 +75,15 @@ CI job or attached run output for this exact revision supports a result.
 
 - `ARIClient.set_channel_var() -> bool` retains its existing signature and return
   contract for unrelated callers (`TALK_DETECT`, VICIdial `AI_AGENT` override).
-- One additive SQLite migration: the nullable `outbound_attempts.agent_routing_method`
-  column and its one-time backfill of unfinished attempts (see Candidate). No Asterisk
-  dialplan change is required.
-- Pause running outbound campaigns before rollback and restore the prior
-  application image; no database downgrade is required, since the prior image does not
-  read the added nullable column.
+- Additive SQLite migrations: nullable `outbound_attempts.agent_routing_method`
+  and its one-time backfill of unfinished attempts, plus nullable
+  `outbound_attempts.action_owner` (see Candidate). Both columns are required before
+  the store is ready. No Asterisk dialplan change is required.
+- Pause running outbound campaigns and drain all outbound calls, including ringing
+  calls and calls in AMD, before restoring the prior application image. Pausing alone
+  does not finish in-flight calls; the prior engine cannot recover attempt metadata
+  for a call returning from AMD after it restarts. No database downgrade is required,
+  since the prior image does not read the added nullable columns or honor action claims.
 - Before re-upgrading from an older image that does not write routing snapshots,
   pause outbound campaigns and drain all outbound calls. Attempts created by that
   older writer have NULL snapshots even if the additive column remains after

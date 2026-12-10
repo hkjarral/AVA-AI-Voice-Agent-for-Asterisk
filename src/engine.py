@@ -2717,7 +2717,7 @@ class Engine:
                 "Outbound channel variable read-back raised",
                 channel_id=channel_id,
                 variable=variable,
-                exc_info=True,
+                exc_info=False,
             )
             return ("indeterminate", "")
 
@@ -2730,7 +2730,7 @@ class Engine:
             reason = str(resp.reason or "").lower()
             if "provided variable was not found" in reason:
                 return ("missing_var", "")
-            if "channel not found" in reason:
+            if "channel not found" in reason or "provided channel was not found" in reason:
                 return ("channel_missing", "")
             return ("indeterminate", "")
         if 200 <= status < 300 and isinstance(resp.payload, dict):
@@ -2829,11 +2829,32 @@ class Engine:
                 ("indeterminate", ""),
             )
 
+        async def _readback_after_accepted_write():
+            # Asterisk versions with asynchronous variable writes can return
+            # 2xx before the new value is visible. Poll only a live channel's
+            # missing/stale value, using the existing reconciliation deadline.
+            while True:
+                state, observed = await _readback()
+                if state not in {"missing_var", "present"} or (
+                    state == "present" and observed == expected_value
+                ):
+                    return state, observed
+                if await _retired():
+                    return "retired", ""
+                remaining = reconciliation_deadline - time.monotonic()
+                if remaining <= 0:
+                    return state, observed
+                await asyncio.sleep(min(0.05, remaining))
+                if await _retired():
+                    return "retired", ""
+                if time.monotonic() >= reconciliation_deadline:
+                    return state, observed
+
         if write_ok is True:
             if not verify_readback:
                 return "confirmed"
-            state, observed = await _readback()
-            if await _retired():
+            state, observed = await _readback_after_accepted_write()
+            if state == "retired" or await _retired():
                 return "retired"
             if state == "present" and observed == expected_value:
                 return "confirmed"
@@ -2924,8 +2945,8 @@ class Engine:
             return "retired"
         if retry_ok is True:
             if verify_readback:
-                r_state, r_observed = await _readback()
-                if await _retired():
+                r_state, r_observed = await _readback_after_accepted_write()
+                if r_state == "retired" or await _retired():
                     return "retired"
                 if r_state == "present" and r_observed == expected_value:
                     logger.warning(
@@ -3038,7 +3059,8 @@ class Engine:
         return owner
 
     def _release_outbound_completion(self, owner: Dict[str, Any]) -> None:
-        if not (owner.get("completion_attempt_saved") and owner.get("completion_lead_saved")) or owner.get("completion_hangup_pending"):
+        complete = owner.get("completion_attempt_saved") and owner.get("completion_lead_saved")
+        if not (complete or owner.get("completion_retired")) or owner.get("completion_hangup_pending"):
             return
         attempt_id = str(owner.get("attempt_id") or "")
         channel_id = str(owner.get("channel_id") or "")
@@ -3061,9 +3083,29 @@ class Engine:
         owner["completion_busy"] = True
         try:
             if not owner["completion_attempt_saved"]:
-                await self.outbound_store.finish_attempt(
+                pending_claim = owner.get("_action_claim")
+                if pending_claim is not None and pending_claim.get("worker") is not None:
+                    try:
+                        outcome = await asyncio.shield(pending_claim["worker"])
+                    except Exception:
+                        context = await self.outbound_store.get_active_attempt_runtime_context(attempt_id)
+                        outcome = "claimed" if context and context.get("action_owner") == pending_claim["token"] else None
+                    if outcome in {"admitted", "claimed"}:
+                        owner["action_owner"] = pending_claim["token"]
+                finished = await self.outbound_store.finish_attempt(
                     attempt_id, **owner["completion_result"], only_if_unfinished=True,
+                    **({"expected_action_owner": owner["action_owner"]} if owner.get("action_owner") else {}),
+                    **({"expected_action_channel": owner["_action_channel_proof"]} if owner.get("_action_channel_proof") else {}),
                 )
+                if not still_owned():
+                    return
+                if finished in {"missing", "terminal_conflict", "not_owner"}:
+                    owner["completion_retired"] = True
+                    if finished == "not_owner":
+                        owner["completion_hangup_pending"] = False
+                    return
+                if finished not in {"committed", "already_committed"}:
+                    raise RuntimeError("Outbound terminal persistence could not be confirmed")
                 owner["completion_attempt_saved"] = True
             if not still_owned():
                 return
@@ -3097,18 +3139,19 @@ class Engine:
         try:
             await self._persist_outbound_completion(owner)
         finally:
-            try:
-                accepted = bool(await self.ari_client.hangup_channel(channel_id))
-            except asyncio.CancelledError:
-                if self._outbound_attempt_meta_by_channel_id.get(channel_id) is owner:
+            if not (owner.get("completion_retired") and not owner.get("completion_hangup_pending")):
+                try:
+                    accepted = bool(await self.ari_client.hangup_channel(channel_id))
+                except asyncio.CancelledError:
+                    if self._outbound_attempt_meta_by_channel_id.get(channel_id) is owner:
+                        self._schedule_outbound_forced_hangup_retry(attempt_id=attempt_id, channel_id=channel_id)
+                    raise
+                except Exception:
+                    accepted = False
+                if accepted:
+                    self._release_outbound_rejection_ownership(attempt_id=attempt_id, channel_id=channel_id, expected_meta=owner)
+                elif self._outbound_attempt_meta_by_channel_id.get(channel_id) is owner:
                     self._schedule_outbound_forced_hangup_retry(attempt_id=attempt_id, channel_id=channel_id)
-                raise
-            except Exception:
-                accepted = False
-            if accepted:
-                self._release_outbound_rejection_ownership(attempt_id=attempt_id, channel_id=channel_id, expected_meta=owner)
-            elif self._outbound_attempt_meta_by_channel_id.get(channel_id) is owner:
-                self._schedule_outbound_forced_hangup_retry(attempt_id=attempt_id, channel_id=channel_id)
 
     async def _reject_outbound_answered_attempt(
         self, channel_id: str, attempt_id: str, meta: Optional[Dict[str, Any]],
@@ -4135,6 +4178,9 @@ class Engine:
             return u
 
         async def _reject_before_originate(error_message: str, log_message: str) -> None:
+            target = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+            if target and (target.get("_action_claim") or target.get("action_owner") or "completion_result" in target):
+                return
             logger.warning(
                 log_message,
                 campaign_id=campaign_id,
@@ -4142,16 +4188,25 @@ class Engine:
                 attempt_id=attempt_id,
                 error=error_message,
             )
-            await self.outbound_store.finish_attempt(
+            finished = await self.outbound_store.finish_attempt(
                 attempt_id,
                 outcome="error",
                 error_message=error_message,
+                only_if_unfinished=True,
             )
+            if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is not target or finished == "not_owner":
+                return
+            if finished not in {"committed", "already_committed"}:
+                if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is target:
+                    self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
+                return
             try:
                 await self.outbound_store.set_lead_state(
                     lead_id,
                     state="failed",
                     last_outcome="error",
+                    only_if_active=True,
+                    expected_attempt_id=attempt_id,
                 )
             except Exception:
                 logger.error(
@@ -4161,7 +4216,8 @@ class Engine:
                     attempt_id=attempt_id,
                     exc_info=True,
                 )
-            self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
+            if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is target:
+                self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
 
         try:
             voicemail_enabled = voicemail_drop_enabled(campaign.get("voicemail_drop_enabled"))
@@ -4252,6 +4308,9 @@ class Engine:
                 channel_vars[f"__{key}"] = channel_vars[key]
 
         endpoint = await self._outbound_choose_endpoint(dial_phone)
+        current_meta = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+        if current_meta is not meta or (current_meta and (current_meta.get("_action_claim") or current_meta.get("action_owner") or "completion_result" in current_meta)):
+            return
         app_args = f"outbound,{attempt_id},{campaign_id},{lead_id}"
 
         logger.info(
@@ -4273,29 +4332,51 @@ class Engine:
             channel_vars=channel_vars,
         )
 
+        current_meta = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+        if current_meta is not meta or (current_meta and (current_meta.get("_action_claim") or current_meta.get("action_owner") or "completion_result" in current_meta)):
+            return
         if isinstance(resp, dict) and resp.get("status") and int(resp.get("status")) >= 400:
             reason = str(resp.get("reason") or "originate failed")
             logger.warning("Outbound originate failed", attempt_id=attempt_id, status=resp.get("status"), reason=reason)
-            await self.outbound_store.finish_attempt(attempt_id, outcome="error", error_message=reason)
+            finished = await self.outbound_store.finish_attempt(attempt_id, outcome="error", error_message=reason, only_if_unfinished=True)
+            if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is not meta or finished == "not_owner":
+                return
+            if finished not in {"committed", "already_committed"}:
+                if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is meta:
+                    self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
+                return
             try:
-                await self.outbound_store.set_lead_state(lead_id, state="failed", last_outcome="error")
+                await self.outbound_store.set_lead_state(lead_id, state="failed", last_outcome="error", only_if_active=True, expected_attempt_id=attempt_id)
             except Exception:
                 pass
-            self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
+            if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is meta:
+                self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
             return
 
         channel_id = resp.get("id") if isinstance(resp, dict) else None
         if not channel_id:
-            await self.outbound_store.finish_attempt(attempt_id, outcome="error", error_message="originate returned no channel id")
+            finished = await self.outbound_store.finish_attempt(attempt_id, outcome="error", error_message="originate returned no channel id", only_if_unfinished=True)
+            if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is not meta or finished == "not_owner":
+                return
+            if finished not in {"committed", "already_committed"}:
+                if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is meta:
+                    self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
+                return
             try:
-                await self.outbound_store.set_lead_state(lead_id, state="failed", last_outcome="error")
+                await self.outbound_store.set_lead_state(lead_id, state="failed", last_outcome="error", only_if_active=True, expected_attempt_id=attempt_id)
             except Exception:
                 pass
-            self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
+            if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is meta:
+                self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
             return
 
-        await self.outbound_store.set_attempt_channel(attempt_id, str(channel_id))
-        meta = self._outbound_attempt_meta_by_attempt_id.get(attempt_id) or {}
+        channel_saved = await self.outbound_store.set_attempt_channel(attempt_id, str(channel_id))
+        if channel_saved is False:
+            return
+        current_meta = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+        if current_meta is not meta or (current_meta and (current_meta.get("_action_claim") or current_meta.get("action_owner") or "completion_result" in current_meta)):
+            return
+        meta = current_meta or {}
         meta["channel_id"] = str(channel_id)
         meta["originated_at_ts"] = time.time()
         self._outbound_attempt_meta_by_attempt_id[attempt_id] = meta
@@ -4401,12 +4482,21 @@ class Engine:
             now = time.time()
             stale_after = _outbound_attempt_stale_seconds()
 
+            if now >= float(getattr(self, "_outbound_next_durable_cleanup_ts", 0)):
+                await self._reconcile_outbound_action_claims()
             # Copy values to avoid mutation during iteration.
             metas = list(self._outbound_attempt_meta_by_attempt_id.values())
             for meta in metas:
                 if "completion_result" in meta:
                     await self._persist_outbound_completion(meta)
                     continue
+                action_record = meta.get("_action_claim")
+                if action_record is not None:
+                    await self._settle_outbound_action_claim(action_record)
+                    if meta.get("_action_claim") is action_record:
+                        continue
+                elif meta.get("action_owner"):
+                    continue  # Durable cleanup handles foreign-boot uncertainty.
                 if meta.get("fail_closed_rejected"):
                     # The forced-hangup retry owns this terminal answered call.
                     # Do not let the no-answer watchdog overwrite its outcome.
@@ -4574,6 +4664,8 @@ class Engine:
             else:
                 await self._persist_outbound_completion(meta)
             return
+        if meta.get("_action_claim") or meta.get("action_owner"):
+            return
         if meta.get("custom_vars_valid") is False:
             await self._reject_outbound_answered_attempt(
                 channel_id,
@@ -4618,7 +4710,9 @@ class Engine:
             return True
 
         try:
-            await self.outbound_store.set_attempt_channel(attempt_id, channel_id)
+            channel_saved = await self.outbound_store.set_attempt_channel(attempt_id, channel_id)
+            if channel_saved is False:
+                return
         except Exception:
             logger.warning(
                 "Failed to persist answered outbound channel correlation",
@@ -4947,7 +5041,158 @@ class Engine:
             "continueInDialplan failed",
         )
 
+    def _outbound_action_boot(self) -> str:
+        boot = getattr(self, "_outbound_action_boot_id", None)
+        if boot is None:
+            boot = uuid.uuid4().hex
+            self._outbound_action_boot_id = boot
+        return boot
+
+    async def _claim_outbound_action(self, meta, channel_id, *, human, action_claim):
+        prior = meta.get("_action_claim")
+        if prior is not None:
+            await self._settle_outbound_action_claim(prior)
+            if meta.get("_action_claim") is prior:
+                return "busy"
+        token = self._outbound_action_boot() + ":" + uuid.uuid4().hex
+        record = {"token": token, "attempt_id": str(meta.get("attempt_id") or ""),
+                  "channel_id": channel_id, "meta": meta, "handler_active": True,
+                  "worker": None, "release_task": None, "release_pending": False}
+        # Register pending ownership before submitting the worker; a sweep cannot
+        # mistake a newly committed claim for an orphan after its awaited scan.
+        meta["_action_claim"] = record
+        action_claim["record"] = record
+        if human:
+            operation = self.outbound_store.admit_human_attempt(
+                str(meta.get("lead_id") or ""), record["attempt_id"], action_owner=token, channel_id=channel_id,
+            )
+        else:
+            operation = self.outbound_store.claim_machine_attempt(
+                str(meta.get("lead_id") or ""), record["attempt_id"], token, channel_id=channel_id,
+            )
+        record["worker"] = asyncio.create_task(operation)
+        outcome = await asyncio.shield(record["worker"])
+        if outcome in {"admitted", "claimed"}:
+            meta["action_owner"] = token
+        return outcome
+
+    async def _settle_outbound_action_claim(self, record) -> None:
+        worker = record.get("worker")
+        if worker is not None and not worker.done():
+            if not record.get("release_task") or record["release_task"].done():
+                record["release_task"] = self._fire_and_forget(
+                    self._release_outbound_action_after_worker(record), name="outbound-action-release",
+                )
+            return
+        release_task = record.get("release_task")
+        if release_task and not release_task.done() and release_task is not asyncio.current_task():
+            return
+        if record.get("handler_active"):
+            return
+        attempt_id, token = record["attempt_id"], record["token"]
+        current = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+        if current is not None and current.get("_action_claim") is record and "completion_result" in current:
+            return  # Terminal persistence owns the claim until its commit.
+        session = await self.session_store.get_by_channel_id(record["channel_id"])
+        if session is not None and getattr(session, "_outbound_action_owner", None) == token:
+            return  # Includes teardown awaiting its normal history commit.
+        if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is not current:
+            return  # Re-evaluate a changed memory owner on the next sweep.
+        try:
+            await self.outbound_store.release_attempt_action(attempt_id, token)
+        except asyncio.CancelledError:
+            record["release_pending"] = True
+            if not release_task or release_task.done():
+                record["release_task"] = self._fire_and_forget(
+                    self._release_outbound_action_after_worker(record), name="outbound-action-release",
+                )
+            raise
+        except Exception:
+            record["release_pending"] = True
+            return  # The existing cleanup loop retries; never abandon a DB claim.
+        record["release_pending"] = False
+        for owner in (record["meta"], current):
+            if owner is not None and owner.get("_action_claim") is record:
+                owner.pop("_action_claim", None)
+                if owner.get("action_owner") == token:
+                    owner.pop("action_owner", None)
+
+    async def _release_outbound_action_after_worker(self, record) -> None:
+        try:
+            if record.get("worker") is not None:
+                await asyncio.shield(record["worker"])
+        except Exception:
+            pass
+        await self._settle_outbound_action_claim(record)
+
+    async def _reconcile_outbound_action_claims(self) -> None:
+        get_owners = getattr(self.outbound_store, "list_attempt_action_owners", None)
+        if not callable(get_owners):
+            return
+        rows = await get_owners()
+        boot = self._outbound_action_boot() + ":"
+        for row in rows:
+            token, attempt_id = row.get("action_owner"), str(row.get("attempt_id") or "")
+            if not isinstance(token, str):
+                continue
+            if not token.startswith(boot):
+                channel_id = str(row.get("channel_id") or "")
+                if not channel_id:
+                    continue
+                try:
+                    state, _ = await asyncio.wait_for(
+                        self._read_outbound_channel_var_state(channel_id, "AAVA_ATTEMPT_ID"), timeout=2.0,
+                    )
+                except Exception:
+                    continue
+                if state != "channel_missing":
+                    continue  # Unknown/live peer ownership requires verified drain, never replay.
+                current = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+                if current is not None and current.get("action_owner") != token:
+                    continue
+                if current is None:
+                    current = await self.outbound_store.get_active_attempt_runtime_context(attempt_id)
+                if (not current or current.get("action_owner") != token
+                        or str(current.get("channel_id") or "") != channel_id):
+                    continue
+                owner = self._remember_outbound_completion(
+                    channel_id, attempt_id, current,
+                    result={"outcome": "error", "error_message": "outbound claimed channel no longer exists"},
+                    lead_state="failed",
+                )
+                owner["_action_channel_proof"] = channel_id
+                owner["completion_hangup_pending"] = False
+                await self._persist_outbound_completion(owner)
+                continue
+            current = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+            record = (current or {}).get("_action_claim")
+            if record is not None and record.get("token") == token:
+                await self._settle_outbound_action_claim(record)
+                continue
+            session = await self.session_store.get_by_channel_id(str(row.get("channel_id") or ""))
+            if session is not None and getattr(session, "_outbound_action_owner", None) == token:
+                continue
+            # A new token is registered before its worker. Re-read after every
+            # await instead of trusting the DB/memory snapshot captured earlier.
+            latest = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+            latest_record = (latest or {}).get("_action_claim")
+            if latest_record is not None and latest_record.get("token") == token:
+                continue
+            await self.outbound_store.release_attempt_action(attempt_id, token)
+            if latest is not None and latest.get("action_owner") == token:
+                latest.pop("action_owner", None)
+
     async def _handle_outbound_amd_result(self, channel_id: str, channel: Dict[str, Any], args: List[Any]) -> None:
+        action_claim: Dict[str, Any] = {}
+        try:
+            await self._run_outbound_amd_result(channel_id, channel, args, action_claim=action_claim)
+        finally:
+            record = action_claim.get("record")
+            if record is not None:
+                record["handler_active"] = False
+                await self._settle_outbound_action_claim(record)
+
+    async def _run_outbound_amd_result(self, channel_id: str, channel: Dict[str, Any], args: List[Any], *, action_claim: Dict[str, Any]) -> None:
         """
         Handle AMD result path (dialplan returns channel to Stasis with args).
 
@@ -5035,6 +5280,15 @@ class Engine:
                 gate_result=gate_result,
             )
             return
+        existing_action = meta.get("_action_claim")
+        if existing_action is not None:
+            await self._settle_outbound_action_claim(existing_action)
+            if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is not meta:
+                return
+            if meta.get("_action_claim") is existing_action:
+                return
+        if meta.get("action_owner"):
+            return  # A durable peer/session owner cannot be remapped or audited by this callback.
         if meta.get("custom_vars_valid") is False:
             await self._reject_outbound_answered_attempt(
                 channel_id,
@@ -5158,6 +5412,26 @@ class Engine:
                 )
                 return
 
+            try:
+                admission = await self._claim_outbound_action(meta, channel_id, human=False, action_claim=action_claim)
+            except Exception:
+                if await amd_owner_retired():
+                    return
+                await self._reject_outbound_answered_attempt(channel_id, attempt_id, meta,
+                    "outbound MACHINE action could not be confirmed", gate_result=cached_gate)
+                return
+            if await amd_owner_retired() or self._outbound_attempt_meta_by_channel_id.get(channel_id) is not meta:
+                return
+            if admission == "busy":
+                return
+            if admission in {"canceled", "retired"}:
+                await self._complete_outbound_attempt(channel_id, attempt_id, meta,
+                    result={"outcome": "canceled", **cached_gate}, lead_state="canceled", preserve_lead=True)
+                return
+            if admission != "claimed":
+                await self._reject_outbound_answered_attempt(channel_id, attempt_id, meta,
+                    "outbound MACHINE action was uncertain after restart", gate_result=cached_gate)
+                return
             if vm_enabled:
                 try:
                     confirmed = await self._play_outbound_voicemail(channel_id, media_uri)
@@ -5177,6 +5451,8 @@ class Engine:
                     )
                     return
 
+            if await amd_owner_retired() or self._outbound_attempt_meta_by_channel_id.get(channel_id) is not meta:
+                return
             await self._complete_outbound_attempt(
                 channel_id, attempt_id, meta,
                 result={
@@ -5302,7 +5578,7 @@ class Engine:
         # Commit admission against the same current lead/attempt generation.
         # A successful operator cancel during routing refresh must stop attach.
         try:
-            admission = await self.outbound_store.admit_human_attempt(lead_id, attempt_id)
+            admission = await self._claim_outbound_action(meta, channel_id, human=True, action_claim=action_claim)
         except Exception:
             if await amd_owner_retired() or self._outbound_attempt_meta_by_channel_id.get(channel_id) is not meta:
                 return
@@ -5313,6 +5589,8 @@ class Engine:
             )
             return
         if await amd_owner_retired() or self._outbound_attempt_meta_by_channel_id.get(channel_id) is not meta:
+            return
+        if admission == "busy":
             return
         if admission in {"canceled", "retired"}:
             await self._complete_outbound_attempt(
@@ -8091,6 +8369,13 @@ class Engine:
                     caller_name=None if oneshot else caller_info.get('name'),
                     caller_number=None if oneshot else caller_info.get('number'))
 
+        claimed_meta = None if oneshot else self._outbound_attempt_meta_by_channel_id.get(caller_channel_id)
+        claimed_record = (claimed_meta or {}).get("_action_claim")
+        claimed_token = (claimed_meta or {}).get("action_owner")
+        authoritative_claim = bool(claimed_token and claimed_record
+            and claimed_record.get("token") == claimed_token
+            and claimed_record.get("channel_id") == caller_channel_id
+            and self._outbound_attempt_meta_by_attempt_id.get(str(claimed_meta.get("attempt_id") or "")) is claimed_meta)
         # Outbound calls are already answered (StasisStart arrives on answer); skip answer() to avoid noisy 409s.
         is_outbound = False
         try:
@@ -8105,6 +8390,12 @@ class Engine:
         except Exception:
             is_outbound = False
         
+        if authoritative_claim:
+            if (self._outbound_attempt_meta_by_channel_id.get(caller_channel_id) is not claimed_meta
+                    or self._outbound_attempt_meta_by_attempt_id.get(str(claimed_meta.get("attempt_id") or "")) is not claimed_meta):
+                return
+            is_outbound = True
+
         # Check if call is already in progress
         answered = channel.get("state") == "Up"
         existing_session = await self.session_store.get_by_call_id(caller_channel_id)
@@ -8230,6 +8521,17 @@ class Engine:
             if answered:
                 session.stage_events.mark("caller_answered", source="asterisk")
             session.tool_runtime_generation = getattr(self, "_tool_generation", None)
+            if is_outbound and not oneshot:
+                authoritative = self._outbound_attempt_meta_by_channel_id.get(caller_channel_id)
+                if authoritative and "completion_result" not in authoritative:
+                    self._apply_outbound_session_metadata(session, {
+                        "AAVA_ATTEMPT_ID": str(authoritative.get("attempt_id") or ""),
+                        "AAVA_CAMPAIGN_ID": str(authoritative.get("campaign_id") or ""),
+                        "AAVA_LEAD_ID": str(authoritative.get("lead_id") or ""),
+                        "AAVA_OUTBOUND_PHONE": str(authoritative.get("phone_number") or ""),
+                    })
+                    session._outbound_action_owner = authoritative.get("action_owner")
+                    session._outbound_attempt_owner = authoritative
             state = await self.session_store.oneshot(caller_channel_id) if oneshot else None
             frozen_oneshot = state.get("override") if state else None
             if oneshot and not frozen_oneshot:
@@ -14058,7 +14360,28 @@ class Engine:
                             elif str(getattr(session, "call_outcome", "") or "") == "no_input_timeout":
                                 final_outcome = "no_input_timeout"
 
-                            await self.outbound_store.finish_attempt(
+                            action_owner = getattr(session, "_outbound_action_owner", None)
+                            if action_owner:
+                                expected_meta = getattr(session, "_outbound_attempt_owner", None)
+                                current_meta = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+                                if current_meta is not expected_meta:
+                                    if (current_meta and current_meta.get("action_owner") == action_owner
+                                            and "completion_result" in current_meta):
+                                        await self._persist_outbound_completion(current_meta)
+                                    return
+                                completion = self._remember_outbound_completion(
+                                    call_id, attempt_id, expected_meta,
+                                    result={"outcome": final_outcome, "amd_status": (amd or {}).get("amd_status"),
+                                        "amd_cause": (amd or {}).get("amd_cause"), "consent_dtmf": (amd or {}).get("consent_dtmf"),
+                                        "consent_result": (amd or {}).get("consent_result"), "context": getattr(session, "context_name", None),
+                                        "provider": getattr(session, "provider_name", None), "call_history_call_id": persisted_record_id,
+                                        "error_message": session.error_message},
+                                    lead_state="completed" if final_outcome != "error" else "failed",
+                                )
+                                completion["completion_hangup_pending"] = False
+                                await self._persist_outbound_completion(completion)
+                                return
+                            finished = await self.outbound_store.finish_attempt(
                                 attempt_id,
                                 outcome=final_outcome,
                                 amd_status=(amd or {}).get("amd_status"),
@@ -14070,6 +14393,8 @@ class Engine:
                                 call_history_call_id=persisted_record_id,
                                 error_message=session.error_message,
                             )
+                            if finished in {"missing", "terminal_conflict", "not_owner"}:
+                                return
                             if lead_id:
                                 try:
                                     await self.outbound_store.set_lead_state(
@@ -14092,6 +14417,22 @@ class Engine:
             logger.debug("Call history module not available", call_id=call_id)
         except Exception as e:
             logger.debug("Failed to persist call history", call_id=call_id, error=str(e))
+
+        finally:
+            token = getattr(session, "_outbound_action_owner", None)
+            expected = getattr(session, "_outbound_attempt_owner", None)
+            attempt_id = str(getattr(session, "outbound_attempt_id", "") or "")
+            current = self._outbound_attempt_meta_by_attempt_id.get(attempt_id) if token else None
+            if token and expected is not None and current is expected and "completion_result" not in current:
+                # History persistence is best effort; the claimed attempt still
+                # needs truthful terminal persistence before Session retirement.
+                completion = self._remember_outbound_completion(
+                    call_id, attempt_id, expected,
+                    result={"outcome": "error", "error_message": "outbound call history finalization unavailable"},
+                    lead_state="failed",
+                )
+                completion["completion_hangup_pending"] = False
+                await self._persist_outbound_completion(completion)
 
     async def _audiosocket_handle_uuid(self, conn_id: str, uuid_str: str) -> bool:
         """Bind inbound AudioSocket connection to the caller channel via UUID."""

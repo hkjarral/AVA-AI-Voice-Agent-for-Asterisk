@@ -45,7 +45,7 @@ def _engine(*, readback, custom_vars=None):
             }
         ),
         get_active_attempt_runtime_context=AsyncMock(return_value=None),
-        finish_attempt=AsyncMock(),
+        finish_attempt=AsyncMock(return_value="committed"),
     )
     return engine
 
@@ -463,7 +463,7 @@ async def test_oversized_custom_vars_fail_before_ari_originate():
     engine._outbound_build_amd_opts = Mock(return_value="")
     engine.ari_client = SimpleNamespace(originate_channel=AsyncMock())
     engine.outbound_store = SimpleNamespace(
-        finish_attempt=AsyncMock(),
+        finish_attempt=AsyncMock(return_value="committed"),
         set_lead_state=AsyncMock(),
     )
     lead = {
@@ -487,6 +487,8 @@ async def test_oversized_custom_vars_fail_before_ari_originate():
         "lead-1",
         state="failed",
         last_outcome="error",
+        only_if_active=True,
+        expected_attempt_id="attempt-1",
     )
     assert "attempt-1" not in engine._outbound_attempt_meta_by_attempt_id
 
@@ -514,7 +516,7 @@ async def test_corrupt_campaign_flag_finishes_attempt_before_ari_originate(field
     engine._outbound_build_amd_opts = Mock(return_value="")
     engine.ari_client = SimpleNamespace(originate_channel=AsyncMock())
     engine.outbound_store = SimpleNamespace(
-        finish_attempt=AsyncMock(),
+        finish_attempt=AsyncMock(return_value="committed"),
         set_lead_state=AsyncMock(),
     )
     lead = {"id": "lead-1", "phone_number": "+15551234567", "custom_vars": {}}
@@ -536,5 +538,7 @@ async def test_corrupt_campaign_flag_finishes_attempt_before_ari_originate(field
         "lead-1",
         state="failed",
         last_outcome="error",
+        only_if_active=True,
+        expected_attempt_id="attempt-1",
     )
     assert "attempt-1" not in engine._outbound_attempt_meta_by_attempt_id

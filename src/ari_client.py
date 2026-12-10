@@ -1191,7 +1191,7 @@ class ARIClient:
         response = await self.send_command(
             "GET", f"channels/{channel_id}/variable",
             params={"variable": variable}, tolerate_statuses=[404],
-            response_envelope=True,
+            allow_redirects=False, response_envelope=True,
         )
         return response if isinstance(response, ARICommandResponse) else ARICommandResponse(None)
 

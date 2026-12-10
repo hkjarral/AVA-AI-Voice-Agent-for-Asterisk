@@ -76,6 +76,8 @@ def test_global_disable_removes_completion_routes(tool):
 
 async def setup_engine():
     engine = Engine.__new__(Engine)
+    engine._outbound_attempt_meta_by_attempt_id = {}
+    engine._outbound_attempt_meta_by_channel_id = {}
     engine.session_store = SessionStore()
     session = CallSession(call_id="caller", caller_channel_id="caller")
     session.tool_runtime_config = config()

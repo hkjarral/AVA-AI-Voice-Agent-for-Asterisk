@@ -150,7 +150,10 @@ def _make_engine(*, campaign=_UNSET, meta=_UNSET, store=None):
             get_campaign=AsyncMock(return_value=resolved_campaign),
             get_active_attempt_runtime_context=AsyncMock(return_value=None),
             admit_human_attempt=AsyncMock(return_value="admitted"),
-            finish_attempt=AsyncMock(),
+            claim_machine_attempt=AsyncMock(return_value="claimed"),
+            release_attempt_action=AsyncMock(),
+            list_attempt_action_owners=AsyncMock(return_value=[]),
+            finish_attempt=AsyncMock(return_value="committed"),
         )
 
     engine._handle_caller_stasis_start_hybrid = AsyncMock()
@@ -275,9 +278,11 @@ async def test_happy_path_answer_to_amd_to_human(consent_enabled):
 
     engine._handle_caller_stasis_start_hybrid.assert_awaited_once()
     engine.ari_client.hangup_channel.assert_not_awaited()
-    engine.outbound_store.admit_human_attempt.assert_awaited_once_with(
-        "lead-1", "attempt-1",
-    )
+    engine.outbound_store.admit_human_attempt.assert_awaited_once()
+    assert engine.outbound_store.admit_human_attempt.await_args.args == ("lead-1", "attempt-1")
+    assert engine.outbound_store.admit_human_attempt.await_args.kwargs["channel_id"] == "channel-1"
+    assert engine.outbound_store.admit_human_attempt.await_args.kwargs["action_owner"]
+
 
 
 @pytest.mark.asyncio

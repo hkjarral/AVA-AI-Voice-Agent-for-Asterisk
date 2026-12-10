@@ -568,6 +568,8 @@ async def test_session_creation_stamps_a_monotonic_call_start(monkeypatch):
     clock.mono = 4321.5
     monkeypatch.setattr(engine_module, "time", clock)
     engine = Engine.__new__(Engine)
+    engine._outbound_attempt_meta_by_attempt_id = {}
+    engine._outbound_attempt_meta_by_channel_id = {}
     engine.config = SimpleNamespace(
         default_provider="google_live",
         audio_transport="audiosocket",

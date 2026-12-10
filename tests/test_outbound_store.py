@@ -101,6 +101,8 @@ async def test_outbound_store_recovers_active_attempt_lead_context(tmp_path, mon
 
     recovered = await store.get_active_attempt_runtime_context(attempt_id)
 
+    from datetime import datetime
+    started = (await store.list_attempts(campaign["id"]))["attempts"][0]["started_at_utc"]
     assert recovered == {
         "attempt_id": attempt_id,
         "campaign_id": campaign["id"],
@@ -114,6 +116,8 @@ async def test_outbound_store_recovers_active_attempt_lead_context(tmp_path, mon
         "custom_vars": {"task": "confirm"},
         "routing_method": "ai_agent",
         "routing_snapshot_missing": False,
+        "action_owner": None,
+        "created_at_ts": datetime.fromisoformat(started).timestamp(),
     }
 
     with sqlite3.connect(db_path) as conn:

@@ -149,7 +149,8 @@ async def test_retry404_proof_does_not_accept_payload_status_as_http_metadata(re
     url = "http://asterisk.invalid/ari/channels/channel-1/variable"
     post_options = {"json": {"variable": "AAVA_LEAD_NAME", "value": "fixture"},
                     "params": None, "allow_redirects": False}
-    get_options = {"json": None, "params": {"variable": "AAVA_LEAD_NAME"}}
+    get_options = {"json": None, "params": {"variable": "AAVA_LEAD_NAME"},
+                   "allow_redirects": False}
     # Check outside the fixture: a caught request exception cannot hide a
     # wrong channel, variable or write value in either reconciliation round.
     assert observed == [

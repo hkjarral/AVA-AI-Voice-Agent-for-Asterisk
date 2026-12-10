@@ -45,7 +45,7 @@ def _outbound_handoff_engine(outcome, presence):
                 "consent_enabled": 0,
             }
         ),
-        finish_attempt=AsyncMock(),
+        finish_attempt=AsyncMock(return_value="committed"),
     )
     return engine
 

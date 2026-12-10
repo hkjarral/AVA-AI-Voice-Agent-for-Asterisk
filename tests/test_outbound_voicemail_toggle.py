@@ -21,6 +21,13 @@ def _make_engine(store, meta):
     engine = Engine.__new__(Engine)
     engine.config = SimpleNamespace(asterisk=SimpleNamespace(app_name="fixture"))
     engine.outbound_store = store
+    from src.core.session_store import SessionStore
+    engine.session_store = SessionStore()
+    if isinstance(store, SimpleNamespace):
+        store.claim_machine_attempt = AsyncMock(return_value="claimed")
+        store.release_attempt_action = AsyncMock()
+        store.list_attempt_action_owners = AsyncMock(return_value=[])
+        store.finish_attempt.return_value = "committed"
     engine._outbound_extension_identity = "1000"
     engine._outbound_pbx_type = "generic"
     engine._outbound_amd_context = "fixture-amd"
@@ -93,8 +100,8 @@ async def test_saved_checkbox_api_sqlite_start_restart_and_amd(tmp_path, monkeyp
             response = await api.post(f"/outbound/campaigns/{campaign_id}/status", json={"status": status})
             assert response.status_code == 200, response.text
     lead = (await store.lease_pending_leads(campaign_id, limit=1))[0]
-    assert await store.mark_lead_dialing(lead["id"])
     attempt_id = await store.create_attempt(campaign_id, lead["id"], context="default")
+    assert await store.mark_lead_dialing(lead["id"], attempt_id=attempt_id)
     meta = await store.get_active_attempt_runtime_context(attempt_id)
     engine = _make_engine(store, meta)
     await engine._outbound_originate_attempt(campaign, lead, attempt_id)
@@ -467,6 +474,7 @@ async def test_completion_owner_serializes_duplicate_destroyed_and_scheduler_eve
     async def finish(*_args, **_kwargs):
         entered.set()
         await release.wait()
+        return "committed"
     engine.outbound_store.finish_attempt.side_effect = finish
     retry = asyncio.create_task(engine._outbound_cleanup_stale_attempts())
     await entered.wait()
@@ -667,8 +675,9 @@ async def test_stale_destroyed_continuation_cannot_overwrite_completed_sqlite_re
     engine._outbound_attempt_meta_by_channel_id["answered"] = meta
     entered, release = asyncio.Event(), asyncio.Event()
     async def session_lookup(_channel):
-        entered.set()
-        await release.wait()
+        if not entered.is_set():
+            entered.set()
+            await release.wait()
         return None
     engine.session_store = SimpleNamespace(get_by_channel_id=session_lookup)
     destroyed = asyncio.create_task(engine._handle_outbound_channel_destroyed({"channel": {"id": "answered"}, "cause_txt": "Unknown"}))
@@ -695,6 +704,7 @@ async def test_generic_destroyed_write_await_keeps_exact_replacement_owner():
     async def finish(*_args, **_kwargs):
         entered.set()
         await release.wait()
+        return "committed"
     engine.outbound_store.finish_attempt.side_effect = finish
     task = asyncio.create_task(engine._handle_outbound_channel_destroyed({"channel": {"id": "answered"}, "cause_txt": "Unknown"}))
     await entered.wait()
@@ -719,8 +729,9 @@ async def test_stale_watchdog_snapshot_cannot_replace_terminal_or_new_owner():
     engine._outbound_awaiting_amd_channel_ids.clear()
     entered, release = asyncio.Event(), asyncio.Event()
     async def lookup(_channel):
-        entered.set()
-        await release.wait()
+        if not entered.is_set():
+            entered.set()
+            await release.wait()
         return None
     engine.session_store = SimpleNamespace(get_by_channel_id=lookup)
     engine.ari_client.send_command = AsyncMock(return_value={"status": 404})
@@ -751,6 +762,7 @@ async def test_late_answer_preserves_busy_completion_owner_without_reentering_am
     async def finish(*_args, **_kwargs):
         entered.set()
         await release.wait()
+        return "committed"
     engine.outbound_store.finish_attempt.side_effect = finish
     terminal = asyncio.create_task(engine._handle_outbound_amd_result("answered", {}, ["outbound_amd", "attempt", "MACHINE"]))
     await asyncio.wait_for(entered.wait(), timeout=1.0)
@@ -924,6 +936,7 @@ async def test_late_unknown_channel_preserves_completion_busy_and_write_acknowle
     async def finish(*_args, **_kwargs):
         entered.set()
         await release.wait()
+        return "committed"
     engine.outbound_store.finish_attempt.side_effect = finish
     watchdog = asyncio.create_task(engine._outbound_cleanup_stale_attempts())
     await asyncio.wait_for(entered.wait(), timeout=1.0)

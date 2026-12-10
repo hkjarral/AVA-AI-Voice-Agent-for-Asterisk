@@ -256,6 +256,7 @@ class OutboundStore:
             consent_result TEXT,
             context TEXT,
             agent_routing_method TEXT,
+            action_owner TEXT,
             provider TEXT,
             call_history_call_id TEXT,
             error_message TEXT
@@ -420,13 +421,15 @@ class OutboundStore:
                     raise
                 else:
                     cur.execute("RELEASE SAVEPOINT outbound_attempt_routing_snapshot")
+            if "action_owner" not in acols:
+                cur.execute("ALTER TABLE outbound_attempts ADD COLUMN action_owner TEXT")
             if "provider" not in acols:
                 cur.execute("ALTER TABLE outbound_attempts ADD COLUMN provider TEXT")
         except Exception:
             # The snapshot column is required by every new attempt INSERT.
             # Do not cache a ready store after its atomic migration rolled back.
             columns = {row[1] for row in conn.execute("PRAGMA table_info(outbound_attempts)")}
-            if "agent_routing_method" not in columns:
+            if not {"agent_routing_method", "action_owner"}.issubset(columns):
                 raise
             logger.debug("Outbound schema migration failed (non-fatal)", exc_info=True)
 
@@ -829,12 +832,14 @@ class OutboundStore:
                         leads_repaired += int(cur.rowcount or 0)
                     rows = conn.execute(
                         """
-                        SELECT id, lead_id, started_at_utc
+                        SELECT id, lead_id, started_at_utc, action_owner
                         FROM outbound_attempts
                         WHERE ended_at_utc IS NULL
                         """
                     ).fetchall()
                     for r in rows:
+                        if r["action_owner"] is not None:
+                            continue
                         if str(r["id"]) in excluded:
                             continue
                         started_raw = str(r["started_at_utc"] or "")
@@ -852,10 +857,10 @@ class OutboundStore:
                         conn.execute(
                             """
                             UPDATE outbound_attempts
-                            SET ended_at_utc = ?,
+                            SET ended_at_utc = ?, action_owner=NULL,
                                 outcome = COALESCE(outcome, 'error'),
                                 error_message = COALESCE(error_message, 'stale attempt cleanup (engine restart or pre-answer failure)')
-                            WHERE id = ? AND ended_at_utc IS NULL
+                            WHERE id = ? AND ended_at_utc IS NULL AND action_owner IS NULL
                             """,
                             (now, attempt_id),
                         )
@@ -1027,11 +1032,25 @@ class OutboundStore:
 
         return await self._run(_sync)
 
-    async def admit_human_attempt(self, lead_id: str, attempt_id: str) -> str:
-        """Atomically admit the current active attempt, or explain its retirement."""
-        if not self._enabled:
-            raise RuntimeError("OutboundStore unavailable for HUMAN admission")
+    async def admit_human_attempt(
+        self, lead_id: str, attempt_id: str, *, action_owner: Optional[str] = None, channel_id: Optional[str] = None,
+    ) -> str:
+        return await self._claim_attempt_action(lead_id, attempt_id, action_owner, channel_id, human=True)
 
+    async def claim_machine_attempt(self, lead_id: str, attempt_id: str, action_owner: str, *, channel_id: str) -> str:
+        return await self._claim_attempt_action(lead_id, attempt_id, action_owner, channel_id, human=False)
+
+    async def _claim_attempt_action(
+        self, lead_id: str, attempt_id: str, action_owner: Optional[str], channel_id: Optional[str], *, human: bool,
+    ) -> str:
+        """Commit one current-generation action before releasing the DB lock."""
+        if not self._enabled:
+            raise RuntimeError("OutboundStore unavailable for action admission")
+        if action_owner is not None and not re.fullmatch(r"[0-9a-f]{32}:[0-9a-f]{32}", action_owner):
+            raise ValueError("Invalid outbound action owner")
+
+        if action_owner and not str(channel_id or "").strip():
+            raise ValueError("Outbound action requires its actual channel")
         def _sync():
             with self._lock:
                 conn = self._get_connection()
@@ -1040,7 +1059,7 @@ class OutboundStore:
                     row = conn.execute(
                         """
                         SELECT l.state, l.leased_until_utc, l.last_attempt_at_utc,
-                               a.started_at_utc, a.ended_at_utc,
+                               a.started_at_utc, a.ended_at_utc, a.action_owner,
                                a.id AS attempt_id,
                                (SELECT latest.id FROM outbound_attempts latest
                                 WHERE latest.lead_id=l.id
@@ -1048,37 +1067,64 @@ class OutboundStore:
                         FROM outbound_leads l
                         LEFT JOIN outbound_attempts a ON a.id=? AND a.lead_id=l.id AND a.campaign_id=l.campaign_id
                         WHERE l.id=?
-                        """,
-                        (attempt_id, lead_id),
+                        """, (attempt_id, lead_id),
                     ).fetchone()
-                    current = (
-                        row is not None
-                        and row["attempt_id"] == attempt_id
-                        and row["latest_attempt_id"] == attempt_id
-                        and row["ended_at_utc"] is None
-                        and row["last_attempt_at_utc"] == row["started_at_utc"]
-                    )
-                    if not current:
+                    if (row is None or row["attempt_id"] != attempt_id
+                            or row["latest_attempt_id"] != attempt_id or row["ended_at_utc"] is not None
+                            or row["last_attempt_at_utc"] != row["started_at_utc"]):
                         return "retired"
+                    prior_owner = row["action_owner"]
+                    if prior_owner:
+                        # Another boot may still be live on a peer Engine. Never take over.
+                        return "busy"
                     if row["state"] == "canceled":
                         return "canceled"
-                    if row["state"] not in {"dialing", "amd_pending", "in_progress"} or row["leased_until_utc"] is not None:
+                    allowed = {"dialing", "amd_pending", "in_progress"} if human else {"dialing", "amd_pending"}
+                    if row["state"] not in allowed or row["leased_until_utc"] is not None:
                         return "retired"
-                    changed = conn.execute(
-                        """
-                        UPDATE outbound_leads
-                        SET state='in_progress', last_outcome='answered_human',
-                            leased_until_utc=NULL, updated_at_utc=?
-                        WHERE id=?
-                        """,
-                        (_utcnow_iso(), lead_id),
-                    )
+                    if action_owner:
+                        changed = conn.execute(
+                            "UPDATE outbound_attempts SET action_owner=?, ari_channel_id=? WHERE id=? AND ended_at_utc IS NULL AND action_owner IS NULL",
+                            (action_owner, channel_id, attempt_id),
+                        )
+                        if changed.rowcount != 1:
+                            return "retired"
+                    if human:
+                        conn.execute(
+                            "UPDATE outbound_leads SET state='in_progress', last_outcome='answered_human', leased_until_utc=NULL, updated_at_utc=? WHERE id=?",
+                            (_utcnow_iso(), lead_id),
+                        )
                     conn.commit()
-                    return "admitted" if changed.rowcount == 1 else "retired"
+                    return "admitted" if human else "claimed"
                 finally:
                     conn.close()
-
         return await self._run(_sync)
+
+    async def release_attempt_action(self, attempt_id: str, action_owner: str) -> None:
+        if not self._enabled:
+            raise RuntimeError("OutboundStore unavailable for action release")
+        def _sync():
+            with self._lock:
+                conn = self._get_connection()
+                try:
+                    conn.execute("UPDATE outbound_attempts SET action_owner=NULL WHERE id=? AND action_owner=?", (attempt_id, action_owner))
+                    conn.commit()
+                finally:
+                    conn.close()
+        await self._run(_sync)
+
+    async def list_attempt_action_owners(self) -> List[Dict[str, Any]]:
+        if not self._enabled:
+            raise RuntimeError("OutboundStore unavailable for action recovery")
+        def _sync():
+            with self._lock:
+                conn = self._get_connection()
+                try:
+                    return [dict(row) for row in conn.execute("SELECT id AS attempt_id, ari_channel_id AS channel_id, action_owner FROM outbound_attempts WHERE action_owner IS NOT NULL")]
+                finally:
+                    conn.close()
+        return await self._run(_sync)
+
 
     async def set_lead_state(
         self,
@@ -1568,6 +1614,11 @@ class OutboundStore:
                         UPDATE outbound_leads
                         SET state='canceled', updated_at_utc=?
                         WHERE id=? AND state IN ('pending','leased','dialing','amd_pending')
+                          AND NOT EXISTS (
+                              SELECT 1 FROM outbound_attempts a
+                              WHERE a.lead_id=outbound_leads.id AND a.ended_at_utc IS NULL AND a.action_owner IS NOT NULL
+                                AND a.rowid=(SELECT rowid FROM outbound_attempts WHERE lead_id=outbound_leads.id ORDER BY started_at_utc DESC,rowid DESC LIMIT 1)
+                          )
                         """,
                         (now, lead_id),
                     )
@@ -1915,6 +1966,7 @@ class OutboundStore:
                         """
                         SELECT
                             a.id AS attempt_id,
+                            a.started_at_utc, a.action_owner,
                             a.campaign_id,
                             a.lead_id,
                             a.context,
@@ -1936,6 +1988,13 @@ class OutboundStore:
                     if row is None:
                         return None
                     result = dict(row)
+                    try:
+                        started = datetime.fromisoformat(str(result.pop("started_at_utc")).replace("Z", "+00:00"))
+                        if started.tzinfo is None:
+                            started = started.replace(tzinfo=timezone.utc)
+                        result["created_at_ts"] = started.timestamp()
+                    except (TypeError, ValueError):
+                        result["created_at_ts"] = 0.0
                     raw_custom_vars = str(
                         result.pop("custom_vars_json", "{}") or "{}"
                     )
@@ -1966,23 +2025,24 @@ class OutboundStore:
 
         return await self._run(_sync)
 
-    async def set_attempt_channel(self, attempt_id: str, channel_id: str) -> None:
+    async def set_attempt_channel(self, attempt_id: str, channel_id: str) -> bool:
         if not self._enabled:
-            return
+            return False
 
         def _sync():
             with self._lock:
                 conn = self._get_connection()
                 try:
-                    conn.execute(
-                        "UPDATE outbound_attempts SET ari_channel_id=? WHERE id=?",
+                    changed = conn.execute(
+                        "UPDATE outbound_attempts SET ari_channel_id=? WHERE id=? AND action_owner IS NULL",
                         (channel_id, attempt_id),
                     )
                     conn.commit()
+                    return changed.rowcount == 1
                 finally:
                     conn.close()
 
-        await self._run(_sync)
+        return await self._run(_sync)
 
     async def set_attempt_gate_result(
         self,
@@ -2051,9 +2111,11 @@ class OutboundStore:
         call_history_call_id: Optional[str] = None,
         error_message: Optional[str] = None,
         only_if_unfinished: bool = False,
-    ) -> None:
+        expected_action_owner: Optional[str] = None,
+        expected_action_channel: Optional[str] = None,
+    ) -> str:
         if not self._enabled:
-            return
+            raise RuntimeError("OutboundStore unavailable for terminal persistence")
 
         def _sync():
             now_dt = datetime.now(timezone.utc)
@@ -2075,10 +2137,10 @@ class OutboundStore:
                             duration_seconds = max(0, int((now_dt - started).total_seconds()))
                     except Exception:
                         duration_seconds = None
-                    conn.execute(
+                    changed = conn.execute(
                         """
                         UPDATE outbound_attempts
-                        SET ended_at_utc=?,
+                        SET ended_at_utc=?, action_owner=NULL,
                             duration_seconds=COALESCE(?, duration_seconds),
                             outcome=?,
                             amd_status=?,
@@ -2090,7 +2152,9 @@ class OutboundStore:
                             call_history_call_id=?,
                             error_message=?
                         WHERE id=?
-                        """ + (" AND ended_at_utc IS NULL" if only_if_unfinished else ""),
+                        """ + (" AND ended_at_utc IS NULL" if only_if_unfinished else "")
+                        + (" AND action_owner=?" if expected_action_owner is not None else " AND action_owner IS NULL")
+                        + (" AND ari_channel_id=?" if expected_action_channel is not None else ""),
                         (
                             now,
                             duration_seconds,
@@ -2104,13 +2168,36 @@ class OutboundStore:
                             call_history_call_id,
                             error_message,
                             attempt_id,
+                            *([expected_action_owner] if expected_action_owner is not None else []),
+                            *([expected_action_channel] if expected_action_channel is not None else []),
                         ),
                     )
+                    if changed.rowcount == 1:
+                        conn.commit()
+                        return "committed"
+                    prior = conn.execute("SELECT * FROM outbound_attempts WHERE id=?", (attempt_id,)).fetchone()
+                    if prior is None:
+                        return "missing"
+                    if ((prior["action_owner"] is not None and prior["action_owner"] != expected_action_owner)
+                            or (expected_action_channel is not None and prior["ari_channel_id"] != expected_action_channel)):
+                        return "not_owner"
+                    if prior["ended_at_utc"] is None:
+                        return "not_owner"
+                    same = all(prior[field] == value for field, value in {
+                        "outcome": outcome, "amd_status": amd_status, "amd_cause": amd_cause,
+                        "call_history_call_id": call_history_call_id, "error_message": error_message,
+                    }.items()) and all(value is None or prior[field] == value for field, value in {
+                        "consent_dtmf": consent_dtmf, "consent_result": consent_result,
+                        "context": context, "provider": provider,
+                    }.items())
+                    if prior["action_owner"] == expected_action_owner and expected_action_owner is not None:
+                        conn.execute("UPDATE outbound_attempts SET action_owner=NULL WHERE id=? AND action_owner=? AND ended_at_utc IS NOT NULL", (attempt_id, expected_action_owner))
                     conn.commit()
+                    return "already_committed" if same else "terminal_conflict"
                 finally:
                     conn.close()
 
-        await self._run(_sync)
+        return await self._run(_sync)
 
 
 _outbound_store: Optional[OutboundStore] = None
