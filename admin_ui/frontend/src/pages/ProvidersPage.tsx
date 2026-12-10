@@ -730,15 +730,14 @@ const ProvidersPage: React.FC = () => {
             toast.error(`Provider "${finalName}" collides with an existing pipeline name.`);
             throw new Error(`Provider "${finalName}" collides with an existing pipeline name.`);
         }
-        if (isNewProvider && String(providerForm.type || '').toLowerCase() === 'local') {
+        if (isNewProvider && fullAgentKind === 'local') {
             // Match both `type: local` AND the legacy `type: full` shape
             // (where the YAML key was `local` but type defaulted to `full`),
             // so a second local full-agent can't slip in undetected
             // (CodeRabbit on PR #396).
             const hasLocal = Object.entries(newConfig.providers || {}).some(([key, value]: [string, any]) => {
                 if (key === finalName) return false;
-                const t = String(value?.type || key).toLowerCase();
-                return t === 'local' || (t === 'full' && key.toLowerCase() === 'local');
+                return getEffectiveFullAgentKind(value, key) === 'local';
             });
             if (hasLocal) {
                 toast.error('Only one local full-agent provider can be configured.');

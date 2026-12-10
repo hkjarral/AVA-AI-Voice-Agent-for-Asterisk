@@ -6,7 +6,7 @@ Evon can supply the language model in an AVA pipeline. Keep the STT and TTS comp
 2. Set **Chat API Base URL** to `https://api.vachana.ai/v1`, **Model** to `evon-v3.5`, and **Reasoning Effort** to `none`. This disables thinking for short spoken replies.
 3. Save the provider and attach a Gnani API key using the provider's credential card, or set `GNANI_API_KEY` in the installation’s private `.env` file and use the environment reference below. Keep the key out of YAML and source control.
 4. Use **Test Connection** in the provider editor. Each test sends one short, synthetic chat request and consumes some quota. A successful result verifies inference. A 401 or 403 indicates a credential or permission problem. Check the account's [rate and token limits](https://docs.gnani.ai/api/LLM/limits.md) if you see a 429.
-5. Select `gnani_llm` as the LLM on the **Pipelines** page. Clear any LLM model or base URL override left from a previous provider. Assign the pipeline to an Agent, apply the changes and start a new test call. If you changed the engine environment, recreate the service during a suitable window.
+5. Select `gnani_llm` as the LLM on the **Pipelines** page. Clear any LLM model or base URL override left from a previous provider. Assign the pipeline to an Agent and apply the changes. If you changed the engine environment, recreate the service during a suitable window. Then start a new test call.
 
 An equivalent provider entry using an environment reference is shown below.
 

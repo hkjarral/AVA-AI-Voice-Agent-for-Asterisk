@@ -55,6 +55,8 @@ it.each([
     ['stt', 'deepgram', 'Deepgram Nova'],
     ['llm', 'local', 'Local AI Server (WebSocket)'],
 ])('creates modular %s providers whose type also supports full agents', async (capability, type, label) => {
+    mock.config.providers.local_stt = {type: 'local', capabilities: ['stt']};
+    mock.config.providers.local = {type: 'local', capabilities: ['stt', 'llm', 'tts']};
     render(<MemoryRouter initialEntries={['/providers?tab=modular']}><Page/></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', {name: '+ Add provider'}));
     const dialog = await screen.findByRole('dialog', {name: 'Add Provider'});
@@ -68,7 +70,32 @@ it.each([
     const saved = parseYaml((request as {content: string}).content) as {providers: Record<string, unknown>};
     expect(saved.providers[`desk_${capability}`]).toMatchObject({type, capabilities: [capability]});
     expect(saved.providers.fixture).toEqual(mock.config.providers.fixture);
+    expect(saved.providers.local_stt).toEqual(mock.config.providers.local_stt);
+    expect(saved.providers.local).toEqual(mock.config.providers.local);
     expect(saved.providers.desk).toBeUndefined();
+});
+
+it.each([false, true])('keeps the Local full-agent singleton independent of modular entries (existing full agent: %s)', async (hasFullAgent) => {
+    vi.mocked(axios.get).mockImplementation(async (url) => ({data: url === '/api/local-ai/models' ? {stt: {}, tts: {}, llm: []} : {}}));
+    mock.config.providers.local_stt = {type: 'local', capabilities: ['stt']};
+    if (hasFullAgent) mock.config.providers.local = {type: 'full', capabilities: ['stt', 'llm', 'tts']};
+    render(<MemoryRouter><Page/></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', {name: '+ Add provider'}));
+    const dialog = await screen.findByRole('dialog', {name: 'Add Provider'});
+    fireEvent.change(within(dialog).getByPlaceholderText('acme_google_live'), {target: {value: 'desk'}});
+    fireEvent.change(within(dialog).getByRole('option', {name: 'Local'}).closest('select')!, {target: {value: 'local'}});
+    fireEvent.click(within(dialog).getByRole('button', {name: 'Create provider'}));
+
+    if (hasFullAgent) {
+        await waitFor(() => expect(document.body.textContent).toContain('Only one local full-agent provider can be configured.'));
+        expect(axios.post).not.toHaveBeenCalled();
+    } else {
+        await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/config/yaml', expect.any(Object)));
+        const [, request] = vi.mocked(axios.post).mock.calls.find(([url]) => url === '/api/config/yaml')!;
+        const saved = parseYaml((request as {content: string}).content) as {providers: Record<string, unknown>};
+        expect(saved.providers.desk).toMatchObject({type: 'local', capabilities: ['stt', 'llm', 'tts']});
+        expect(saved.providers.local_stt).toEqual(mock.config.providers.local_stt);
+    }
 });
 
 it('retains an independent create action and a labelled dialog',async()=>{
