@@ -135,18 +135,24 @@ async def test_parallel_first_admin_lookup_publishes_one_store(tmp_path, monkeyp
     app.include_router(outbound.router)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://fixture.invalid") as client:
         first = asyncio.create_task(client.get("/outbound/campaigns"))
-        second = None
+        joined = second = None
         try:
             assert await asyncio.to_thread(first_constructor.wait, 2)
-            second = asyncio.create_task(client.get("/outbound/campaigns"))
+            # A concurrent request joins the in-flight lookup instead of taking
+            # another executor worker; a direct worker lookup still races the
+            # factory and must not construct a second store.
+            joined = asyncio.create_task(client.get("/outbound/campaigns"))
+            second = asyncio.create_task(asyncio.to_thread(outbound._get_outbound_store))
             assert await asyncio.to_thread(second_lookup.wait, 2)
             duplicate = await asyncio.to_thread(second_constructor.wait, 0.05)
         finally:
             release.set()
-            responses = await asyncio.gather(first, *([second] if second is not None else []))
+            pending = [task for task in (joined, second) if task is not None]
+            responses = await asyncio.gather(first, *pending)
         assert not duplicate and len(constructed) == 1
         assert len(returned) == 2 and returned[0] is returned[1] is module._outbound_store
-        assert all(response.status_code == 200 for response in responses)
+        assert responses[-1] is module._outbound_store
+        assert all(response.status_code == 200 for response in responses[:-1])
 
 
 @pytest.mark.asyncio
@@ -157,3 +163,33 @@ async def test_admin_worker_respects_configured_disabled_store(tmp_path, monkeyp
     monkeypatch.setattr(module, "_outbound_store", store)
     assert await outbound._get_outbound_store_async() is store
     assert not store._enabled and not store._initialized and not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_admin_lookups_share_one_executor_worker(monkeypatch):
+    calls, entered, release = [], threading.Event(), threading.Event()
+    store = object()
+
+    def blocked_lookup():
+        calls.append(threading.get_ident())
+        entered.set()
+        assert release.wait(3)
+        return store
+
+    monkeypatch.setattr(outbound, "_get_outbound_store", blocked_lookup)
+    monkeypatch.setattr(outbound, "_store_lookup", None)
+    waiters = [asyncio.create_task(outbound._get_outbound_store_async()) for _ in range(5)]
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        await asyncio.sleep(0.05)
+        waiters[0].cancel()
+        await asyncio.sleep(0)
+        assert len(calls) == 1
+    finally:
+        release.set()
+    results = await asyncio.gather(*waiters, return_exceptions=True)
+    assert isinstance(results[0], asyncio.CancelledError)
+    assert all(result is store for result in results[1:])
+    assert len(calls) == 1 and outbound._store_lookup is None
+    # A settled lookup is not cached: the next request reads the store again.
+    assert await outbound._get_outbound_store_async() is store and len(calls) == 2

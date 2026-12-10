@@ -79,10 +79,30 @@ def _get_outbound_store():
         raise HTTPException(status_code=500, detail="Outbound dialer module not available")
 
 
+_store_lookup: Optional["asyncio.Future[Any]"] = None
+
+
+def _settle_store_lookup(lookup: "asyncio.Future[Any]") -> None:
+    global _store_lookup
+    if _store_lookup is lookup:
+        _store_lookup = None
+    if not lookup.cancelled():
+        lookup.exception()  # every waiter may have left; mark it retrieved
+
+
 async def _get_outbound_store_async():
     # A cached schema retry can wait on another SQLite writer. Keep that work
     # off the Admin request loop while preserving the synchronous import seam.
-    return await asyncio.to_thread(_get_outbound_store)
+    # Concurrent requests share one in-flight lookup, so a blocked retry holds
+    # one default-executor worker instead of one per request.
+    global _store_lookup
+    lookup = _store_lookup
+    if lookup is None or lookup.get_loop() is not asyncio.get_running_loop():
+        lookup = asyncio.ensure_future(asyncio.to_thread(_get_outbound_store))
+        _store_lookup = lookup
+        lookup.add_done_callback(_settle_store_lookup)
+    # A cancelled request leaves the shared lookup running for the others.
+    return await asyncio.shield(lookup)
 
 
 def _media_dir() -> str:
