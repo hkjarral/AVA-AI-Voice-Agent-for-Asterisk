@@ -2366,7 +2366,7 @@ def validate_production_config(config: AppConfig) -> tuple[list[str], list[str]]
 
             # default_provider-specific key hints (warnings only)
             default_provider = getattr(config, "default_provider", None)
-            if default_provider == "google_live" and not has_google:
+            if default_provider == "google_live" and not os.getenv("GOOGLE_API_KEY"):
                 warnings.append(
                     "default_provider='google_live' but GOOGLE_API_KEY is not set; "
                     "Google Live provider will fail to connect"
