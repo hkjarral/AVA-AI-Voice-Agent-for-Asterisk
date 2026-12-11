@@ -1626,7 +1626,10 @@ A turn qualifies only when all of these hold:
 - the caller's own utterance in that turn names the same destination and no
   other, and asks to be connected to it in the same sentence (the one exception
   is a complaint about an unkept promise, described below) ("put me through
-  to sales", "can I talk to sales", "transfer me to sales"). "Please", "I need"
+  to sales", "can I talk to sales", "transfer me to sales", or with a polite
+  lead-in such as "I was wondering if you could transfer me to sales", "I was
+  hoping you could…" or "do you think you could…"; the "if" in such a lead-in
+  is not a condition). "Please", "I need"
   or a bare destination ("Sales please") isn't enough, and a refusal ("don't",
   "not", "avoid", "rather") or a question about the destination ("when is sales
   open?", "tell me the sales opening hours") never qualifies. The agent's
