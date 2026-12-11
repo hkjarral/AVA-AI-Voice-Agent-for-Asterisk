@@ -9500,7 +9500,12 @@ class Engine:
     # and do not accept a quoted/reported request embedded in other narration.
     _CALLER_TRANSFER_REQUEST_RE = re.compile(
         r"\s*(?:(?:hi|hello|hey|ok(?:ay)?|yes|sure)[,\s]+)*(?:please,?\s+)?"
-        r"(?:(?:(?:can|could|would|will)\s+you\s+)?(?:please,?\s+)?"
+        r"(?:(?:(?:can|could|would|will)\s+you\s+"
+        # Polite lead-ins ("I was just wondering if you could put me through to Sales"). Named so the "if" in them is
+        # not later read as a condition; every alternative is affirmative, so removing it can never hide a refusal.
+        r"|(?P<leadin>i\s+was\s+(?:just\s+)?(?:wondering|hoping)\s+(?:if|whether)\s+you\s+(?:could|can|would)\s+"
+        r"|i\s+was\s+(?:just\s+)?hoping\s+you\s+(?:could|can|would)\s+"
+        r"|do\s+you\s+think\s+you\s+could\s+))?(?:please,?\s+)?"
         r"(?:transfer me to|put me through to|connect me (?:to|with)|get me)"
         r"|(?:(?:can|could|may)\s+i\s+|i(?:'d| would)\s+like\s+to\s+|i\s+(?:want|need)\s+to\s+)"
         r"(?:please,?\s+)?(?:speak|talk)\s+(?:to|with))\s+"
@@ -9714,6 +9719,9 @@ class Engine:
                 asked = True
                 start, end = request.span("destination")
                 outside_requests[index] = sentence[:start] + sentence[end:]
+                if request["leadin"]:
+                    lead_start, lead_end = request.span("leadin")
+                    outside_requests[index] = sentence[:lead_start] + sentence[lead_end:start] + sentence[end:]
         if (
             not asked
             or Engine._named_transfer_destinations(caller_text, transfer_cfg) != promised

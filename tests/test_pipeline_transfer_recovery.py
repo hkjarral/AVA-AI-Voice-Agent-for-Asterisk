@@ -124,6 +124,12 @@ AFFIRMATIVE = [
     "Please transfer me to sales now.",
     "Please, transfer me to Sales.",
     "Could you please, connect me with Sales?",
+    "I was just wondering if you could transfer me to Sales.",
+    "Hi, I was just wondering if you could please transfer me to Sales.",
+    "I was wondering whether you could connect me with the sales team?",
+    "I was hoping you could put me through to Sales.",
+    "Do you think you could connect me to Sales?",
+    "I was hoping you could get me Sales.",
 ]
 NOT_A_REQUEST = [
     "Please avoid transferring me to Sales",  # refusal without "not"
@@ -154,6 +160,13 @@ NOT_A_REQUEST = [
     "Would I talk to Sales?",
     "Will you speak to Sales?",
     "Could you talk to Sales?",
+    "I was wondering if you could transfer me to Sales if someone is free.",  # the condition lands in the destination phrase
+    "I was just wondering if you could not transfer me to Sales.",
+    "I was wondering if Sales is open.",  # a question, not a request
+    "I was wondering if you could transfer me to Sales or Support.",
+    "I was wondering if you could transfer me to Sales, maybe.",
+    "Do you think you couldn't transfer me to Sales?",
+    "I was wondering if you could transfer me to Sales. Only if they're free.",
 ]
 
 
