@@ -1,22 +1,22 @@
-fastapi==0.162.0
+fastapi==0.165.1
 # FastAPI 0.162 uses positional logger arguments removed in OpenTelemetry 1.46.
 # Revisit when FastAPI supports the stabilized logs API; keep default telemetry enabled.
 opentelemetry-api==1.45.3
-uvicorn==0.54.0
+uvicorn==0.55.0
 python-dotenv==1.2.4
-pyyaml==6.0.3
+pyyaml==6.0.4
 # Keeps operator comments in ai-agent.local.yaml when the Admin UI saves it.
 ruamel.yaml==0.19.1
 # Docker SDK 7.1 carries the Requests 2.32+ Unix-socket adapter fix.
 docker==7.2.0
-pydantic==2.14.3
-httpx==0.28.1
+pydantic==2.14.4
+httpx==0.29.0
 urllib3>=2.8.0,<3
 requests==2.34.2
 psutil==7.2.2
-passlib[bcrypt]==1.7.4
+passlib[bcrypt]==1.9.6
 python-jose[cryptography]==3.5.0
-python-multipart==0.0.33
+python-multipart==0.0.34
 structlog==25.5.0
 websockets==17.4
 aiohttp==3.14.5
@@ -45,7 +45,7 @@ portalocker>=2.8.0
 Pillow==13.0.0
 # Self-contained decoder for OpenAI-compatible speech uploads. This avoids a
 # host package-manager dependency and supports WAV, MP3, M4A, OGG, and WebM.
-imageio-ffmpeg==0.8.1
+imageio-ffmpeg==0.8.2
 
 # Saved-connection check for external call-history reporting.
 SQLAlchemy>=2.0.45,<2.2
@@ -55,6 +55,6 @@ PyMySQL[rsa]>=1.1,<2
 # Confined document preview (Admin only).
 markitdown[pdf,docx,xlsx]==0.1.9
 # Keep DOCX Word namespaces intact in MarkItDown's BeautifulSoup XML preprocessing.
-lxml==6.1.3
+lxml==6.2.1
 defusedxml==0.7.1
-snowballstemmer==3.0.1  # English inflections for scoped Knowledge retrieval
+snowballstemmer==3.2.1  # English inflections for scoped Knowledge retrieval
