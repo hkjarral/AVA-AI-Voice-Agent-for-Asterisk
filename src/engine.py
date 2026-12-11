@@ -4624,6 +4624,10 @@ class Engine:
 
                 if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is not meta:
                     continue
+                # Admission may have committed while the channel probe awaited.
+                # Never borrow its new token to finalize an active action.
+                if meta.get("_action_claim") or meta.get("action_owner"):
+                    continue
                 result = {"outcome": "no_answer", "error_message": "stale originate (no StasisStart)"}
                 if exists and channel_id:
                     await self._complete_outbound_attempt(
@@ -4788,7 +4792,27 @@ class Engine:
         try:
             channel_saved = await self.outbound_store.set_attempt_channel(attempt_id, channel_id)
             if channel_saved is False:
-                return
+                if await answer_owner_retired():
+                    return
+                if meta.get("_action_claim") or meta.get("action_owner"):
+                    return
+                if not getattr(self.outbound_store, "_enabled", True):
+                    return  # Unavailable storage is not proof that a peer has no owner.
+                try:
+                    active = await self.outbound_store.get_active_attempt_runtime_context(attempt_id)
+                except Exception:
+                    logger.warning("Answered outbound correlation refusal could not be classified", attempt_id=attempt_id)
+                    return
+                if await answer_owner_retired():
+                    return
+                if meta.get("_action_claim") or meta.get("action_owner"):
+                    return
+                if active is None:
+                    await self._reject_outbound_answered_attempt(
+                        channel_id, attempt_id, meta,
+                        "outbound attempt is missing or terminal after answer",
+                    )
+                return  # An active durable owner must keep its channel untouched.
         except Exception:
             logger.warning(
                 "Failed to persist answered outbound channel correlation",
@@ -5248,14 +5272,18 @@ class Engine:
                 current = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
                 if current is not None and current.get("action_owner") != token:
                     continue
-                if current is None:
-                    current = await self.outbound_store.get_active_attempt_runtime_context(attempt_id)
-                if (not current or current.get("action_owner") != token
-                        or str(current.get("channel_id") or "") != channel_id):
+                # Read the durable gate evidence even when a memory snapshot exists.
+                runtime = await self.outbound_store.get_active_attempt_runtime_context(attempt_id)
+                if (not runtime or runtime.get("action_owner") != token
+                        or str(runtime.get("channel_id") or "") != channel_id):
+                    continue
+                current = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+                if current is not None and current.get("action_owner") != token:
                     continue
                 owner = self._remember_outbound_completion(
-                    channel_id, attempt_id, current,
-                    result={"outcome": "error", "error_message": "outbound claimed channel no longer exists"},
+                    channel_id, attempt_id, current or runtime,
+                    result={"outcome": "error", "error_message": "outbound claimed channel no longer exists",
+                            "amd_status": runtime.get("amd_status"), "amd_cause": runtime.get("amd_cause")},
                     lead_state="failed",
                 )
                 owner["_action_channel_proof"] = channel_id

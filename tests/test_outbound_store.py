@@ -970,3 +970,77 @@ async def test_older_initialization_failure_cannot_disable_newer_cached_success(
     assert store._initialized and store._enabled
     assert len(await store.lease_pending_leads("camp", limit=1)) == 1
     assert await store.create_attempt("camp", "lead", context="default")
+
+
+@pytest.mark.asyncio
+async def test_active_runtime_context_retains_recorded_amd_fields(tmp_path, monkeypatch):
+    monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
+    from src.core.outbound_store import OutboundStore
+
+    store = OutboundStore(str(tmp_path / "calls.db"))
+    campaign = await store.create_campaign({
+        "name": "Synthetic AMD recovery", "consent_enabled": False,
+        "voicemail_drop_enabled": False,
+    })
+    assert (await store.import_leads_csv(campaign["id"], b"phone_number\n97801\n"))["accepted"] == 1
+    lead = (await store.lease_pending_leads(campaign["id"], limit=1))[0]
+    attempt = await store.create_attempt(campaign["id"], lead["id"])
+    assert await store.mark_lead_dialing(lead["id"], attempt_id=attempt)
+    initial = await store.get_active_attempt_runtime_context(attempt)
+    assert initial["amd_status"] is None and initial["amd_cause"] is None
+    await store.set_attempt_gate_result(attempt, amd_status="MACHINE", amd_cause="LONGGREETING")
+
+    selects = []
+    original_connection = store._get_connection
+    def traced_connection():
+        conn = original_connection()
+        conn.set_trace_callback(lambda sql: selects.append(sql) if sql.lstrip().upper().startswith("SELECT") else None)
+        return conn
+    monkeypatch.setattr(store, "_get_connection", traced_connection)
+    recovered = await store.get_active_attempt_runtime_context(attempt)
+    assert (recovered["amd_status"], recovered["amd_cause"]) == ("MACHINE", "LONGGREETING")
+    assert len(selects) == 1
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_action_owner_scan_uses_partial_id_index(tmp_path, monkeypatch, legacy):
+    monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
+    from src.core.outbound_store import OutboundStore
+    path = str(tmp_path / "claims.db")
+    if legacy:
+        with sqlite3.connect(path) as conn:
+            for statement in OutboundStore._CREATE_TABLES_SQL:
+                conn.execute(statement.replace("            action_owner TEXT,\n", ""))
+    store = OutboundStore(path)
+    assert store._initialized and store._enabled
+    conn = store._get_connection()
+    try:
+        for cursor in ("", "middle"):
+            plan = conn.execute(
+                "EXPLAIN QUERY PLAN SELECT id AS attempt_id, ari_channel_id AS channel_id, action_owner "
+                "FROM outbound_attempts WHERE action_owner IS NOT NULL AND id>? ORDER BY id ASC LIMIT ?",
+                (cursor, 8),
+            ).fetchall()
+            assert any("idx_outbound_attempts_action_owner_id" in str(row[3]) for row in plan)
+    finally:
+        conn.close()
+
+
+def test_action_owner_index_failure_remains_unready_and_cached_retry_recovers(tmp_path, monkeypatch):
+    monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
+    import src.core.outbound_store as module
+    original = module.OutboundStore._get_connection
+    denied = [True]
+    def connection(self):
+        conn = original(self)
+        conn.set_authorizer(lambda action, name, *rest: sqlite3.SQLITE_DENY
+                            if denied[0] and action == sqlite3.SQLITE_CREATE_INDEX
+                            and name == "idx_outbound_attempts_action_owner_id" else sqlite3.SQLITE_OK)
+        return conn
+    monkeypatch.setattr(module.OutboundStore, "_get_connection", connection)
+    store = module.OutboundStore(str(tmp_path / "index-retry.db"))
+    assert store._configured_enabled and not store._initialized and not store._enabled
+    monkeypatch.setattr(module, "_outbound_store", store)
+    denied[0] = False
+    assert module.get_outbound_store() is store
+    assert store._initialized and store._enabled

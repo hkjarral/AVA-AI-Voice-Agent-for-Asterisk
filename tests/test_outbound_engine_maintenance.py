@@ -322,6 +322,11 @@ async def test_outbound_result_is_independent_of_history_link(tmp_path, monkeypa
     assert row['amd_status'] == 'HUMAN' and row['consent_result'] == 'skipped'
     assert row['context'] == 'sales' and row['provider'] == 'fixture'
     assert row['error_message'] == ('synthetic provider failure' if kind == 'error' else None)
-    assert bool(row['call_history_call_id']) is (history_state == 'saved')
+    if history_state == 'saved':
+        record = await history.get_by_call_id(getattr(session, 'history_call_id', None) or 'fixture-0')
+        assert record is not None
+        assert row['call_history_call_id'] == record.id
+    else:
+        assert row['call_history_call_id'] is None
     assert not await store.list_attempt_action_owners()
     assert not engine._outbound_attempt_meta_by_attempt_id

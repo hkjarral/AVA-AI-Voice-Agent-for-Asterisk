@@ -834,7 +834,8 @@ with `outcome="error"` and one of these sanitized attempt error messages:
      verify ARI user permissions, Asterisk HTTP/ARI stability, and that no
      reverse proxy is rewriting or redirecting `POST /ari/channels/*/variable`.
    - **Campaign unavailable or invalid flag:** verify the campaign row still
-     exists in `call_history.db` (`outbound_campaigns`) and that
+     exists in `outbound_campaigns` in the effective `CALL_HISTORY_DB_PATH`
+     database (default `/app/data/call_history.db`) and that
      `voicemail_drop_enabled` / `consent_enabled` hold valid `0`/`1` values.
    - **`outbound consent was not accepted before HUMAN attach`:** consent is
      enabled on the campaign, but the dialplan returned `skipped` or an empty

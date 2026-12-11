@@ -433,6 +433,13 @@ class OutboundStore:
                 raise
             logger.debug("Outbound schema migration failed (non-fatal)", exc_info=True)
 
+        # Build this only after legacy databases acquire action_owner. Let an
+        # index failure reach the bounded initialization retry/readiness gate.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_outbound_attempts_action_owner_id "
+            "ON outbound_attempts(id) WHERE action_owner IS NOT NULL"
+        )
+
     def _get_connection(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self._db_path, timeout=30.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
@@ -1994,6 +2001,7 @@ class OutboundStore:
                             a.agent_routing_method AS attempt_agent_routing_method,
                             a.provider,
                             a.ari_channel_id AS channel_id,
+                            a.amd_status, a.amd_cause,
                             l.phone_number,
                             l.name AS lead_name,
                             l.custom_vars_json

@@ -102,7 +102,10 @@ async def _get_outbound_store_async():
         _store_lookup = lookup
         lookup.add_done_callback(_settle_store_lookup)
     # A cancelled request leaves the shared lookup running for the others.
-    return await asyncio.shield(lookup)
+    store = await asyncio.shield(lookup)
+    if getattr(store, "_configured_enabled", False) is True and not getattr(store, "_initialized", False):
+        raise HTTPException(status_code=503, detail="Outbound campaign storage is not ready; retry shortly")
+    return store
 
 
 def _media_dir() -> str:

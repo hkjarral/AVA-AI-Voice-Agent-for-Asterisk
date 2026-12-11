@@ -275,6 +275,7 @@ async def test_admission_transaction_serializes_operator_cancel(tmp_path, monkey
     campaign, lead, attempt = await dialed(admission_store)
     assert (await read_lead(admission_store, campaign))["leased_until_utc"] is None
     selected, release, cancel_entered = threading.Event(), threading.Event(), threading.Event()
+    transaction_holds = []
     original_admission_connection = admission_store._get_connection
     original_operator_connection = operator_store._get_connection
     def admission_connection():
@@ -282,7 +283,7 @@ async def test_admission_transaction_serializes_operator_cancel(tmp_path, monkey
         def trace(sql):
             if "SELECT l.state" in sql:
                 selected.set()
-                assert release.wait(3)
+                transaction_holds.append(release.wait(3))
         conn.set_trace_callback(trace)
         return conn
     def operator_connection():
@@ -304,6 +305,7 @@ async def test_admission_transaction_serializes_operator_cancel(tmp_path, monkey
         finally:
             release.set()
             results = await asyncio.gather(admission, *([cancel] if cancel is not None else []))
+    assert transaction_holds == [True]
     assert results[0] == "admitted"
     assert results[1].status_code == 400
     assert (await read_lead(admission_store, campaign))["state"] == "in_progress"

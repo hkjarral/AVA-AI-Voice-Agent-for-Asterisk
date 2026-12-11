@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
+from src.ari_client import ARICommandResponse
 from src.engine import Engine, OUTBOUND_CUSTOM_VARS_MAX_SERIALIZED_BYTES
 
 
@@ -142,10 +143,8 @@ async def test_other_safety_write_failure_cannot_skip_custom_vars_confirmation()
         return True
 
     engine.ari_client.set_channel_var.side_effect = write_side_effect
-    engine.ari_client.send_command.side_effect = [
-        {"value": expected},  # AAVA_CUSTOM_VARS_JSON confirmation
-        {"status": 500},  # AAVA_LEAD_NAME indeterminate reconciliation read-back
-    ]
+    engine.ari_client.send_command.side_effect = [{"value": expected}]  # Custom-vars confirmation.
+    engine.ari_client.get_channel_var_response = AsyncMock(return_value=ARICommandResponse(500))
 
     await engine._handle_outbound_answered(
         "channel-1",
@@ -159,6 +158,7 @@ async def test_other_safety_write_failure_cannot_skip_custom_vars_confirmation()
         expected,
     )
     engine.ari_client.continue_in_dialplan.assert_awaited_once()
+    engine.ari_client.get_channel_var_response.assert_awaited_once_with("channel-1", "AAVA_LEAD_NAME")
 
     # Required correlation write failures still run after custom_vars confirmation
     # and now fail closed when reconciliation cannot confirm channel state.
@@ -170,10 +170,8 @@ async def test_other_safety_write_failure_cannot_skip_custom_vars_confirmation()
         return True
 
     engine2.ari_client.set_channel_var.side_effect = required_write_fail
-    engine2.ari_client.send_command.side_effect = [
-        {"value": expected},  # AAVA_CUSTOM_VARS_JSON confirmation
-        {"status": 500},  # AAVA_OUTBOUND reconciliation read-back remains indeterminate
-    ]
+    engine2.ari_client.send_command.side_effect = [{"value": expected}]  # Custom-vars confirmation.
+    engine2.ari_client.get_channel_var_response = AsyncMock(return_value=ARICommandResponse(500))
 
     await engine2._handle_outbound_answered(
         "channel-1",
@@ -188,6 +186,7 @@ async def test_other_safety_write_failure_cannot_skip_custom_vars_confirmation()
     )
     engine2.ari_client.continue_in_dialplan.assert_not_awaited()
     engine2.ari_client.hangup_channel.assert_awaited_once_with("channel-1")
+    engine2.ari_client.get_channel_var_response.assert_awaited_once_with("channel-1", "AAVA_OUTBOUND")
 
 
 @pytest.mark.asyncio

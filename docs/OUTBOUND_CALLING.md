@@ -103,10 +103,12 @@ See `docs/Configuration-Reference.md` for the full list and semantics. The most 
 
 After an outbound call answers and `AAVA_CUSTOM_VARS_JSON` (when nonempty) is
 confirmed, AAVA refreshes channel variables before handing the channel to the
-`aava-outbound-amd` dialplan context. Every write uses tri-state ARI status
-handling (confirmed 2xx, explicit 4xx rejection, or indeterminate 5xx/transport
-loss reconciled by read-back and at most one bounded retry) without logging
-variable values. Initial POSTs retain their existing ARI transport deadlines.
+`aava-outbound-amd` dialplan context. Every write is classified as confirmed
+(actual HTTP 2xx), rejected (actual HTTP 4xx or a known pre-dispatch transport
+failure, which may report status 503), or indeterminate (actual HTTP 3xx/5xx or
+response loss after dispatch). Indeterminate writes use read-back and at most
+one bounded retry, without logging variable values. Initial POSTs retain their
+existing ARI transport deadlines.
 After each required variable's POST, its follow-up read-backs and the one retry
 POST share a two-second elapsed budget. Recoverable and optional writes before
 AMD instead share one two-second elapsed window, starting with the first
