@@ -54,7 +54,7 @@ it('opens a modular provider draft from the modular directory', async () => {
 it.each([
     ['stt', 'deepgram', 'Deepgram Nova'],
     ['llm', 'local', 'Local AI Server (WebSocket)'],
-])('creates modular %s providers whose type also supports full agents', async (capability, type, label) => {
+])('preserves a modular %s role through draft key edits for types that also support full agents', async (capability, type, label) => {
     mock.config.providers.local_stt = {type: 'local', capabilities: ['stt']};
     mock.config.providers.local = {type: 'local', capabilities: ['stt', 'llm', 'tts']};
     render(<MemoryRouter initialEntries={['/providers?tab=modular']}><Page/></MemoryRouter>);
@@ -65,16 +65,21 @@ it.each([
     fireEvent.change(within(dialog).getByRole('option', {name: label}).closest('select')!, {target: {value: type}});
     expect(within(dialog).getByRole('option', {name: 'Select capability...'}).closest('select')).toHaveValue(capability);
     expect(within(dialog).queryByRole('option', {name: 'OpenAI Realtime'})).toBeNull();
+    fireEvent.change(within(dialog).getByPlaceholderText('acme_google_live'), {target: {value: 'renamed'}});
+    expect(within(dialog).getByRole('option', {name: 'Select capability...'}).closest('select')).toHaveValue(capability);
+    expect(within(dialog).queryByRole('option', {name: 'OpenAI Realtime'})).toBeNull();
     fireEvent.click(within(dialog).getByRole('button', {name: 'Create provider'}));
 
     await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/config/yaml', expect.any(Object)));
     const [, request] = vi.mocked(axios.post).mock.calls.find(([url]) => url === '/api/config/yaml')!;
     const saved = parseYaml((request as {content: string}).content) as {providers: Record<string, unknown>};
-    expect(saved.providers[`desk_${capability}`]).toMatchObject({type, capabilities: [capability]});
+    expect(saved.providers[`renamed_${capability}`]).toMatchObject({type, capabilities: [capability]});
     expect(saved.providers.fixture).toEqual(mock.config.providers.fixture);
     expect(saved.providers.local_stt).toEqual(mock.config.providers.local_stt);
     expect(saved.providers.local).toEqual(mock.config.providers.local);
     expect(saved.providers.desk).toBeUndefined();
+    expect(saved.providers.renamed).toBeUndefined();
+    expect(saved.providers[`desk_${capability}`]).toBeUndefined();
 });
 
 it.each([false, true])('keeps the Local full-agent singleton independent of modular entries (existing full agent: %s)', async (hasFullAgent) => {

@@ -125,7 +125,10 @@ const ProvidersPage: React.FC = () => {
         initial: () => ({}), load: async () => ({}), active: !!editingProvider, preservesSectionNavigation: true, save: handleSaveProvider,
     });
     const providerForm = form.value ?? {};
-    const isFullProviderDraft = isFullAgentProvider(providerForm, providerForm.name || editingProvider || undefined);
+    const hasModularRole = Array.isArray(providerForm.capabilities) && providerForm.capabilities.length === 1
+        && ['stt', 'llm', 'tts'].includes(providerForm.capabilities[0]);
+    const isFullProviderDraft = !hasModularRole
+        && isFullAgentProvider(providerForm, providerForm.name || editingProvider || undefined);
     const setProviderForm = form.setValue;
     const [lastSave,setLastSave] = useState<SaveResult>();
     async function closeEditor() {

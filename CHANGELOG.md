@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Modular provider creation and editor controls use the capability suffix when distinguishing adapters such as Deepgram STT and Local LLM from full agents. Local pipeline roles can coexist with a Local full agent while preserving the full-agent singleton restriction. Gnani credential guidance matches the OpenAI-compatible LLM probe, points to the available **Test Connection** control, and requires engine recreation before calls after environment changes.
+- Modular provider creation and editor controls preserve the selected role through key edits and apply the capability suffix on save, distinguishing adapters such as Deepgram STT and Local LLM from full agents. Local pipeline roles can coexist with a Local full agent while preserving the full-agent singleton restriction. Gnani credential guidance matches the OpenAI-compatible LLM probe, points to the available **Test Connection** control, and requires engine recreation before calls after environment changes.
 - The Admin connection test for Gnani Evon sends one short chat request to its configured model. Evon does not expose a model-list endpoint.
 
 - Interrupt the message-save capability probe connected TLS, response headers and body with one socket watchdog, reject late results, and clean up each watchdog. DNS resolution and initial TCP establishment/address iteration remain outside watchdog cancellation.
