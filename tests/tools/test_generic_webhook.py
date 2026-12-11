@@ -9,6 +9,7 @@ import os
 import json
 from unittest.mock import AsyncMock, patch, MagicMock
 import aiohttp
+import httpx
 
 from src.tools.http.generic_webhook import (
     GenericWebhookTool, WebhookConfig, create_webhook_tool
@@ -548,31 +549,82 @@ class TestSummaryGeneration:
         )
     
     @pytest.mark.asyncio
-    async def test_summary_generation_with_openai(self, context_with_history):
-        """Test summary generation using OpenAI."""
-        pytest.importorskip("openai")  # Skip if openai not installed
-        
-        config = WebhookConfig(
+    @pytest.mark.parametrize(
+        ("base_url", "endpoint", "expected_options"),
+        [
+            (
+                None,
+                "https://api.openai.com/v1/chat/completions",
+                {"model": "gpt-6-luna", "max_completion_tokens": 200, "reasoning_effort": "none"},
+            ),
+            (
+                "https://api.openai.com/v1/",
+                "https://api.openai.com/v1/chat/completions",
+                {"model": "gpt-6-luna", "max_completion_tokens": 200, "reasoning_effort": "none"},
+            ),
+            (
+                "https://gateway.example.invalid/openai/v1",
+                "https://gateway.example.invalid/openai/v1/chat/completions",
+                {"model": "gpt-4o-mini", "max_tokens": 200, "temperature": 0.3},
+            ),
+        ],
+    )
+    async def test_summary_generation_with_openai(
+        self, context_with_history, monkeypatch, base_url, endpoint, expected_options
+    ):
+        openai = pytest.importorskip("openai")
+        real_client = openai.AsyncOpenAI
+        tool = GenericWebhookTool(WebhookConfig(
             name="test_summary",
+            url="https://webhook.example.invalid/summary",
             generate_summary=True,
             summary_max_words=50,
+            payload_template='{"summary": {summary_json}}',
+        ))
+        monkeypatch.setenv("OPENAI_API_KEY", "test_key")
+        if base_url is None:
+            monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+        else:
+            monkeypatch.setenv("OPENAI_BASE_URL", base_url)
+
+        requests = []
+
+        def fake_completion(request):
+            requests.append((request.method, str(request.url), json.loads(request.content)))
+            return httpx.Response(200, json={
+                "choices": [{"message": {"content": "Customer called about high bill."}}],
+            })
+
+        monkeypatch.setattr(openai, "AsyncOpenAI", lambda **kwargs: real_client(
+            **kwargs,
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(fake_completion)),
+        ))
+
+        response = AsyncMock(status=204)
+        response.text = AsyncMock(return_value="")
+        request_cm = MagicMock(__aenter__=AsyncMock(return_value=response), __aexit__=AsyncMock())
+        session = MagicMock(request=MagicMock(return_value=request_cm))
+        manager = MagicMock(__aenter__=AsyncMock(return_value=session), __aexit__=AsyncMock())
+
+        with patch("aiohttp.ClientSession", return_value=manager):
+            await tool.execute(context_with_history)
+
+        assert len(requests) == 1
+        method, actual_endpoint, body = requests[0]
+        assert (method, actual_endpoint) == ("POST", endpoint)
+        messages = body.pop("messages")
+        assert body == expected_options
+        assert messages[0]["role"] == "system"
+        assert "50 words or less" in messages[0]["content"]
+        assert "Hi, I need help with my bill" in messages[1]["content"]
+        assert context_with_history.summary is None
+        assert json.loads(session.request.call_args.kwargs["data"])["summary"] == (
+            "Customer called about high bill."
         )
-        tool = GenericWebhookTool(config)
-        
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = "Customer called about high bill."
-        
-        with patch.dict(os.environ, {"OPENAI_API_KEY": "test_key"}):
-            with patch("src.tools.http.generic_webhook.openai") as mock_openai_module:
-                mock_client = AsyncMock()
-                mock_client.chat.completions.create = AsyncMock(return_value=mock_response)
-                mock_openai_module.AsyncOpenAI.return_value = mock_client
-                
-                summary = await tool._generate_summary(context_with_history)
-                
-                assert summary == "Customer called about high bill."
-    
+        diagnostics = tool.get_last_result(context_with_history.call_id)
+        assert diagnostics["summary_model"] == expected_options["model"]
+        assert diagnostics["summary_status"] == "ok"
+
     @pytest.mark.asyncio
     async def test_summary_empty_history_returns_empty(self):
         """Test that empty conversation history returns empty summary."""
@@ -589,7 +641,7 @@ class TestSummaryGeneration:
         )
         
         summary = await tool._generate_summary(context)
-        assert summary == ""
+        assert summary == ("", None)
     
     @pytest.mark.asyncio
     async def test_summary_no_api_key_returns_empty(self, context_with_history):
@@ -604,7 +656,7 @@ class TestSummaryGeneration:
             # Remove OPENAI_API_KEY if present
             os.environ.pop("OPENAI_API_KEY", None)
             summary = await tool._generate_summary(context_with_history)
-            assert summary == ""
+            assert summary == ("", None)
 
     @pytest.mark.asyncio
     async def test_configured_provider_summary_is_isolated_and_reported(self, context_with_history):
