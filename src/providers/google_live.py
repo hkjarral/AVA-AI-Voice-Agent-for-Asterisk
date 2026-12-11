@@ -1328,7 +1328,7 @@ class GoogleLiveProvider(AIProviderInterface):
             try:
                 if "clientContent" in message or "toolResponse" in message:
                     self._stage_audio.requested(stage_purpose)
-                await self.websocket.send(json.dumps(message))
+                await self.websocket.send(json.dumps(message, ensure_ascii=False))
                 self._ws_unavailable_logged = False
                 return True
             except Exception as e:
@@ -1379,6 +1379,8 @@ class GoogleLiveProvider(AIProviderInterface):
                 ),
             }
         keep_keys = ("status", "message", "will_hangup", "transferred", "transfer_mode", "extension", "destination")
+        if isinstance(result, dict) and result.get("http_tool") and result.get("phase") == "in_call":
+            keep_keys += ("data",)
         payload = sanitize_tool_result_for_json_string(
             result,
             max_bytes=self._tool_response_max_bytes,

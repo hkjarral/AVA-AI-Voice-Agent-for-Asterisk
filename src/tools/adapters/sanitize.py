@@ -18,6 +18,8 @@ def prepare_pipeline_tool_result(tool_name, result, options):
         from src.knowledge.projection import model_payload
         return json.dumps(model_payload(result)), {"quoted_knowledge_result": True}, options
     if not result.get("internal_notification"):
+        if result.get("http_tool") and result.get("phase") == "in_call" and "data" in result:
+            return json.dumps(sanitize_tool_result_for_json_string(result), ensure_ascii=False), {}, options
         return result.get("message", f"Tool {tool_name} executed successfully."), {}, options
     status = result.get("status")
     if status not in ("success", "ok", "failed", "error", "timeout", "cancelled", "skipped"):

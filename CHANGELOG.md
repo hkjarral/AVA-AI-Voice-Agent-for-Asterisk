@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Keep Add/Replace secret editors open when clicked before passive effects run, while still remasking accepted credentials before paint.
+- Modular provider creation and editor controls preserve the selected role through key edits and apply the capability suffix on save, distinguishing adapters such as Deepgram STT and Local LLM from full agents. Local pipeline roles can coexist with a Local full agent while preserving the full-agent singleton restriction. Gnani credential guidance matches the OpenAI-compatible LLM probe, points to the available **Test Connection** control, and requires engine recreation before calls after environment changes.
+- The Admin connection test for Gnani Evon sends one short chat request to its configured model. Evon does not expose a model-list endpoint.
 
 - Interrupt the message-save capability probe connected TLS, response headers and body with one socket watchdog, reject late results, and clean up each watchdog. DNS resolution and initial TCP establishment/address iteration remain outside watchdog cancellation.
 - Make the message-save capability probe refuse every HTTP redirect (any 3xx is recorded as rejected and no redirect target is contacted), report a check as inconclusive until every requested repeat has run (including both parallel-call cohorts), and decode streamed replies as strict UTF-8 so an invalid byte is recorded as `bad_chunk`.
@@ -35,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   within its existing deadline after an indeterminate retry, without another POST.
   Claimed HUMAN outcomes remain based on Session state when History persistence fails;
   History links are added only when available.
+- Return array and scalar responses from in-call HTTP tools with `return_raw_json` to the model instead of reporting the lookup as failed, including bounded response data in Google Live and modular pipeline continuations.
 
 ## [8.0.0] - 2026-12-06
 
