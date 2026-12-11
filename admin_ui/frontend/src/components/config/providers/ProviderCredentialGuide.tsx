@@ -28,10 +28,12 @@ const issuerByHost = new Map(Object.entries({
     'speech.googleapis.com': 'Google Cloud Speech-to-Text',
 }));
 
-export function endpointCredentialProcedure(address: unknown) {
+export function endpointCredentialProcedure(address: unknown, providerType?: string, role?: string) {
     try {
         const url = new URL(String(address));
         if (!['https:', 'wss:'].includes(url.protocol)) return 'your inference endpoint';
+        if (providerType?.trim().toLowerCase() === 'openai' && role === 'llm'
+            && url.href.replace(/\/+$/, '') === 'https://api.vachana.ai/v1') return 'Gnani';
         return issuerByHost.get(url.host) ?? 'your inference endpoint';
     } catch {
         return 'your inference endpoint';

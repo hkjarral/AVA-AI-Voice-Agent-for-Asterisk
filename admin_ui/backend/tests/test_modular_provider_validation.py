@@ -22,7 +22,7 @@ def isolated_environment(monkeypatch, tmp_path):
         monkeypatch.delenv(name, raising=False)
 
 
-def mock_http(monkeypatch, response=None, error=None):
+def mock_http(monkeypatch, response=None, error=None, post_response=None):
     calls = []
     response = response if response is not None else httpx.Response(200, json={"data": [{"id": "synthetic-model"}]})
 
@@ -45,7 +45,7 @@ def mock_http(monkeypatch, response=None, error=None):
 
         async def post(self, url, **kwargs):
             calls.append(("POST", url, kwargs))
-            return httpx.Response(200, json={"choices": [{"message": {"content": "OK"}}]})
+            return post_response if post_response is not None else httpx.Response(200, json={"choices": [{"message": {"content": "OK"}}]})
 
     monkeypatch.setattr(httpx, "AsyncClient", Client)
     return calls
@@ -408,3 +408,38 @@ async def test_real_http_transport_preserves_resource_and_bearer(monkeypatch):
         await asyncio.to_thread(server.shutdown)
         server.server_close()
         thread.join(timeout=2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved", [False, True])
+async def test_gnani_uses_one_chat_request_and_the_instance_key(monkeypatch, saved):
+    calls = mock_http(monkeypatch)
+    monkeypatch.setenv("GNANI_API_KEY", "synthetic")
+    result = await run_api(monkeypatch, {
+        "type": "openai", "chat_base_url": "https://api.vachana.ai/v1/",
+        "api_key_env": "GNANI_API_KEY", "chat_model": "evon-v3.5",
+    }, name="regional_llm", saved=saved)
+    assert result["validation_level"] == "inference"
+    assert len(calls) == 1
+    method, url, request = calls[0]
+    assert (method, url) == ("POST", "https://api.vachana.ai/v1/chat/completions")
+    assert request["headers"] == {"Authorization": "Bearer synthetic"}
+    assert request["json"]["model"] == "evon-v3.5"
+    assert request["json"]["reasoning_effort"] == "none"
+    assert request["json"]["max_tokens"] == 16
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,body", [(200, {"choices": []}), (200, {"choices": [{"message": {"content": " "}}]}), (302, {}), (429, {})])
+async def test_gnani_probe_rejects_empty_replies_and_http_errors(monkeypatch, status, body):
+    calls = mock_http(monkeypatch, post_response=httpx.Response(status, json=body))
+    result = await run_api(monkeypatch, {"type": "openai", "chat_base_url": "https://api.vachana.ai/v1",
+                                        "chat_model": "evon-v3.5", "api_key": "synthetic"})
+    assert not result["success"]
+    assert result["validation_level"] == "none"
+    assert [call[0] for call in calls] == ["POST"]
+
+
+def test_other_paths_on_gnani_host_keep_the_configured_resource():
+    target = validation.probe_target("custom_llm", {"type": "openai", "chat_base_url": "https://api.vachana.ai/custom/v1"})
+    assert target.url == "https://api.vachana.ai/custom/v1/models"

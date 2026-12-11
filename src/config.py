@@ -2188,9 +2188,9 @@ def validate_production_config(config: AppConfig) -> tuple[list[str], list[str]]
                 )
         
         # Provider API keys validation (non-blocking for local-only setups)
-        has_openai = bool(os.getenv('OPENAI_API_KEY'))
-        has_deepgram = bool(os.getenv('DEEPGRAM_API_KEY'))
-        has_google = bool(os.getenv('GOOGLE_API_KEY'))
+        has_provider_key = any(os.getenv(name) for name in (
+            'OPENAI_API_KEY', 'DEEPGRAM_API_KEY', 'GOOGLE_API_KEY', 'GNANI_API_KEY',
+        ))
         providers_in_use = set()
         try:
             for entry in (getattr(config, 'pipelines', {}) or {}).values():
@@ -2207,7 +2207,7 @@ def validate_production_config(config: AppConfig) -> tuple[list[str], list[str]]
         except Exception:
             pass
 
-        if providers_in_use and not (has_openai or has_deepgram or has_google):
+        if providers_in_use and not has_provider_key:
             warnings.append(
                 "No provider API keys configured; pipelines referencing non-local providers will fall back to placeholders or fail."
             )
@@ -2366,7 +2366,7 @@ def validate_production_config(config: AppConfig) -> tuple[list[str], list[str]]
 
             # default_provider-specific key hints (warnings only)
             default_provider = getattr(config, "default_provider", None)
-            if default_provider == "google_live" and not has_google:
+            if default_provider == "google_live" and not os.getenv("GOOGLE_API_KEY"):
                 warnings.append(
                     "default_provider='google_live' but GOOGLE_API_KEY is not set; "
                     "Google Live provider will fail to connect"
