@@ -60,6 +60,7 @@ async def through_runtime(config, source, calls):
                               is_outbound=case.get("entry") == "outbound",
                               outbound_custom_vars=case.get("outbound_custom_vars", {}))
         engine.ari_client.values = {case["selector"]:case["selector_value"], "AI_PROVIDER":case.get("ai_provider")}
+        await engine.session_store.upsert_call(session)
         await engine._resolve_audio_profile(session, ident)
         ok = not session.context_resolution_error and await engine._select_stasis_destination(session, ident)
         row = dict(id=ident, agent=None, provider=None, pipeline=None, greeting=None, prompt=None)

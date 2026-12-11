@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import copy
+import inspect
 import logging
 import math
 import os
@@ -36,7 +37,7 @@ except ImportError:
 
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest, Histogram, Counter, Gauge
 
-from .ari_client import ARIClient, reacting_to_channel_exit
+from .ari_client import ARIClient, ARICommandResponse, reacting_to_channel_exit
 from .core.audio_backlog import AudioBacklogQueue
 from .core.input_gain import InputGainState
 from .core.transcript_log import append_history
@@ -115,7 +116,7 @@ from .core.transport_orchestrator import (
 from .core.models import CallSession, EffectiveRoute, canonical_agent_slug
 from .core.call_diagnostics import build_call_diagnostics_snapshot
 from .core.no_input_watchdog import NoInputPolicy, NoInputWatchdog
-from .core.outbound_config import voicemail_drop_enabled
+from .core.outbound_config import consent_gate_enabled, voicemail_drop_enabled
 from .core.outbound_schedule import normalize_outbound_daily_window
 from .core.outbound_store import get_outbound_store
 from .utils.audio_capture import AudioCaptureManager
@@ -298,6 +299,7 @@ OUTBOUND_ATTEMPT_STALE_SECONDS_DEFAULT = 120.0
 # The same canonical JSON is used for originate, post-answer confirmation, and
 # prompt hydration so the fail-closed comparison is deterministic.
 OUTBOUND_CUSTOM_VARS_MAX_SERIALIZED_BYTES = 8192
+OUTBOUND_SAFETY_NET_RECONCILIATION_TIMEOUT_SECONDS = 2.0
 # A human-first AMD preset. In particular, Asterisk's stock max-word default
 # of 3 classified the observed four-word human greeting as MACHINE.
 OUTBOUND_AMD_HUMAN_FIRST_DEFAULTS: Dict[str, int] = {
@@ -628,6 +630,8 @@ class Engine:
         # ------------------------------------------------------------------
         self.outbound_store = get_outbound_store()
         self._outbound_scheduler_task: Optional[asyncio.Task] = None
+        self._outbound_maintenance_task: Optional[asyncio.Task] = None
+        self._outbound_store_recovery_task: Optional[asyncio.Task] = None
         self._vicidial_action_retry_task: Optional[asyncio.Task] = None
         self._retention_cleanup_task: Optional[asyncio.Task] = None
         # Warm/probe task for a local default provider (breaks the readiness
@@ -641,6 +645,9 @@ class Engine:
         self._outbound_attempt_meta_by_attempt_id: Dict[str, Dict[str, Any]] = {}
         self._outbound_attempt_meta_by_channel_id: Dict[str, Dict[str, Any]] = {}
         self._outbound_awaiting_amd_channel_ids: Set[str] = set()
+        # Attempts whose answered-call handoff is still running (variable
+        # writes, read-backs, retries). The stale-originate sweep skips them.
+        self._outbound_post_answer_attempt_ids: Set[str] = set()
         self._outbound_attempt_amd: Dict[str, Dict[str, Optional[str]]] = {}
         # Throttle per-campaign scheduler error logs (avoid flooding when DB perms are wrong).
         self._outbound_last_campaign_error_log_ts: Dict[str, float] = {}
@@ -1426,6 +1433,7 @@ class Engine:
                 except Exception:
                     logger.debug("Outbound cleanup failed", exc_info=True)
                 self._outbound_scheduler_task = asyncio.create_task(self._outbound_scheduler_loop())
+            self._start_outbound_maintenance()
         except Exception:
             logger.debug("Failed to start outbound scheduler task", exc_info=True)
         try:
@@ -1717,6 +1725,11 @@ class Engine:
         watchdog = getattr(self, "no_input_watchdog", None)
         if watchdog is None:
             return
+        async def owner_is_current() -> bool:
+            return await Engine._media_session_is_active(self, session)
+
+        if not await owner_is_current():
+            return
         try:
             global_cfg = getattr(self.config, "no_input", None)
             if hasattr(global_cfg, "model_dump"):
@@ -1749,11 +1762,14 @@ class Engine:
                 "configured": True,
                 "is_outbound": bool(getattr(session, "is_outbound", False)),
             }
-            await self._save_session(session)
+            await self._save_session(session, require_current=True)
+            if not await owner_is_current():
+                return
             await watchdog.register(
                 session.call_id,
                 policy,
                 is_outbound=bool(getattr(session, "is_outbound", False)),
+                owner_is_current=owner_is_current,
             )
         except Exception:
             logger.error(
@@ -2682,6 +2698,347 @@ class Engine:
             )
             return False
 
+    async def _read_outbound_channel_var_state(
+        self,
+        channel_id: str,
+        variable: str,
+    ) -> Tuple[str, str]:
+        """Read one ARI channel variable and classify channel vs variable absence.
+
+        Returns one of:
+        - ``("present", value)`` on 2xx with a string value payload;
+        - ``("missing_var", "")`` on 404 reporting the variable was not found;
+        - ``("channel_missing", "")`` on 404 confirming the channel was not found;
+        - ``("indeterminate", "")`` on 5xx, 3xx, other non-2xx, malformed payload,
+          malformed or non-string value (numeric, null), or raised transport
+          exception.
+        """
+        try:
+            resp = await self.ari_client.get_channel_var_response(channel_id, variable)
+        except Exception:
+            logger.warning(
+                "Outbound channel variable read-back raised",
+                channel_id=channel_id,
+                variable=variable,
+                exc_info=False,
+            )
+            return ("indeterminate", "")
+
+        if not isinstance(resp, ARICommandResponse):
+            return ("indeterminate", "")
+        status = resp.http_status
+        if isinstance(status, bool) or not isinstance(status, int):
+            return ("indeterminate", "")
+        if status == 404:
+            reason = str(resp.reason or "").lower()
+            if "provided variable was not found" in reason:
+                return ("missing_var", "")
+            if "channel not found" in reason or "provided channel was not found" in reason:
+                return ("channel_missing", "")
+            return ("indeterminate", "")
+        if 200 <= status < 300 and isinstance(resp.payload, dict):
+            value = resp.payload.get("value")
+            if isinstance(value, str):
+                return ("present", value)
+        return ("indeterminate", "")
+
+    async def _write_outbound_channel_var(
+        self,
+        channel_id: str,
+        variable: str,
+        value: str,
+    ) -> Tuple[Optional[bool], Optional[int]]:
+        """Write one channel variable using tri-state ARI results with stub fallback."""
+        write_result_fn = getattr(self.ari_client, "set_channel_var_result", None)
+        if callable(write_result_fn) and inspect.iscoroutinefunction(write_result_fn):
+            try:
+                outcome = await write_result_fn(channel_id, variable, value)
+            except Exception:
+                logger.warning(
+                    "Outbound safety-net channel variable write raised",
+                    channel_id=channel_id,
+                    variable=variable,
+                    exc_info=True,
+                )
+                return (None, None)
+            if isinstance(outcome, tuple) and len(outcome) == 2:
+                return outcome[0], outcome[1]
+            return (None, None)
+
+        try:
+            ok = await self.ari_client.set_channel_var(channel_id, variable, value)
+        except Exception:
+            logger.warning(
+                "Outbound safety-net channel variable write raised",
+                channel_id=channel_id,
+                variable=variable,
+                exc_info=True,
+            )
+            return (None, None)
+        if ok is True:
+            return (True, None)
+        if ok is False:
+            return (False, None)
+        return (None, None)
+
+    async def _apply_outbound_safety_net_var(
+        self,
+        channel_id: str,
+        variable: str,
+        value: str,
+        *,
+        required: bool,
+        verify_readback: bool = False,
+        owner_retired: Optional[Callable[[], Awaitable[bool]]] = None,
+        shared_reconciliation_deadline: Optional[float] = None,
+    ) -> str:
+        """Apply one post-answer outbound variable with bounded reconciliation.
+
+        Never logs variable values. Returns one of:
+        ``"confirmed"``, ``"channel_missing"``, ``"rejected"``, ``"unconfirmed"``,
+        or ``"retired"``.
+        """
+        expected_value = str(value)
+
+        async def _retired() -> bool:
+            return owner_retired is not None and bool(await owner_retired())
+
+        write_ok, status = await self._write_outbound_channel_var(
+            channel_id, variable, expected_value
+        )
+        if await _retired():
+            return "retired"
+
+        # The initial write retains ARI's existing transport deadline. All
+        # follow-up reads and the one idempotent retry share one short budget.
+        reconciliation_deadline = (
+            time.monotonic() + OUTBOUND_SAFETY_NET_RECONCILIATION_TIMEOUT_SECONDS
+        )
+        if not required and shared_reconciliation_deadline is not None:
+            reconciliation_deadline = min(reconciliation_deadline, shared_reconciliation_deadline)
+
+        async def _reconcile(operation, fallback):
+            remaining = reconciliation_deadline - time.monotonic()
+            if remaining <= 0:
+                return fallback
+            try:
+                return await asyncio.wait_for(operation(), timeout=remaining)
+            except asyncio.TimeoutError:
+                return fallback
+
+        async def _readback():
+            return await _reconcile(
+                lambda: self._read_outbound_channel_var_state(channel_id, variable),
+                ("indeterminate", ""),
+            )
+
+        async def _readback_until_visible():
+            # Asynchronous variable writes can become visible after a 2xx
+            # or lost retry response. Poll only a live channel's
+            # missing/stale value, using the existing reconciliation deadline.
+            while True:
+                state, observed = await _readback()
+                if state not in {"missing_var", "present"} or (
+                    state == "present" and observed == expected_value
+                ):
+                    return state, observed
+                if await _retired():
+                    return "retired", ""
+                remaining = reconciliation_deadline - time.monotonic()
+                if remaining <= 0:
+                    return state, observed
+                await asyncio.sleep(min(0.05, remaining))
+                if await _retired():
+                    return "retired", ""
+                if time.monotonic() >= reconciliation_deadline:
+                    return state, observed
+
+        if write_ok is True:
+            if not verify_readback:
+                return "confirmed"
+            state, observed = await _readback_until_visible()
+            if state == "retired" or await _retired():
+                return "retired"
+            if state == "present" and observed == expected_value:
+                return "confirmed"
+            if state == "channel_missing":
+                logger.warning(
+                    "Outbound safety-net channel disappeared during read-back",
+                    channel_id=channel_id,
+                    variable=variable,
+                )
+                return "channel_missing"
+            log = logger.error if required else logger.warning
+            log(
+                "Outbound safety-net channel variable read-back did not confirm expected state",
+                channel_id=channel_id,
+                variable=variable,
+                readback_state=state,
+                required=required,
+            )
+            return "unconfirmed"
+
+        if write_ok is False:
+            if status == 404:
+                # A proxy can reject this POST while the caller remains live.
+                # Only an explicit channel-not-found read proves channel loss.
+                missing_state, _ = await _readback()
+                if await _retired():
+                    return "retired"
+            else:
+                missing_state = None
+            if missing_state == "channel_missing":
+                logger.warning(
+                    "Outbound safety-net channel disappeared during variable write",
+                    channel_id=channel_id,
+                    variable=variable,
+                    status=status,
+                )
+                return "channel_missing"
+            log = logger.error if required else logger.warning
+            log(
+                "Outbound safety-net channel variable write rejected",
+                channel_id=channel_id,
+                variable=variable,
+                status=status,
+                required=required,
+            )
+            return "rejected"
+
+        # Indeterminate write (5xx, 3xx, timeout, malformed response, or raised
+        # transport error): Asterisk may have applied the write before response
+        # loss. Reconcile via read-back before performing at most one retry.
+        state, observed = await _readback()
+        if await _retired():
+            return "retired"
+        if state == "present" and observed == expected_value:
+            logger.warning(
+                "Outbound safety-net variable write response was indeterminate but read-back matched",
+                channel_id=channel_id,
+                variable=variable,
+                status=status,
+            )
+            return "confirmed"
+        if state == "channel_missing":
+            logger.warning(
+                "Outbound safety-net channel disappeared during indeterminate write reconciliation",
+                channel_id=channel_id,
+                variable=variable,
+                status=status,
+            )
+            return "channel_missing"
+        if state == "indeterminate":
+            log = logger.error if required else logger.warning
+            log(
+                "Outbound safety-net variable state remained indeterminate after read-back",
+                channel_id=channel_id,
+                variable=variable,
+                status=status,
+                required=required,
+            )
+            return "unconfirmed"
+
+        # Variable is missing or mismatched on the live channel: perform one
+        # bounded idempotent retry of the write.
+        retry_ok, retry_status = await _reconcile(
+            lambda: self._write_outbound_channel_var(channel_id, variable, expected_value),
+            (None, None),
+        )
+        if await _retired():
+            return "retired"
+        if retry_ok is True:
+            if verify_readback:
+                r_state, r_observed = await _readback_until_visible()
+                if r_state == "retired" or await _retired():
+                    return "retired"
+                if r_state == "present" and r_observed == expected_value:
+                    logger.warning(
+                        "Outbound safety-net variable write confirmed on bounded retry",
+                        channel_id=channel_id,
+                        variable=variable,
+                    )
+                    return "confirmed"
+                if r_state == "channel_missing":
+                    logger.warning(
+                        "Outbound safety-net channel disappeared during retry read-back",
+                        channel_id=channel_id,
+                        variable=variable,
+                    )
+                    return "channel_missing"
+                log = logger.error if required else logger.warning
+                log(
+                    "Outbound safety-net variable retry read-back did not confirm expected state",
+                    channel_id=channel_id,
+                    variable=variable,
+                    readback_state=r_state,
+                    required=required,
+                )
+                return "unconfirmed"
+            logger.warning(
+                "Outbound safety-net variable write confirmed on bounded retry",
+                channel_id=channel_id,
+                variable=variable,
+            )
+            return "confirmed"
+        if retry_ok is False:
+            if retry_status == 404:
+                # A proxy can reject this POST while the caller remains live.
+                # Only an explicit channel-not-found read proves channel loss.
+                missing_state, _ = await _readback()
+                if await _retired():
+                    return "retired"
+            else:
+                missing_state = None
+            if missing_state == "channel_missing":
+                logger.warning(
+                    "Outbound safety-net channel disappeared during bounded retry write",
+                    channel_id=channel_id,
+                    variable=variable,
+                    status=retry_status,
+                )
+                return "channel_missing"
+            log = logger.error if required else logger.warning
+            log(
+                "Outbound safety-net variable retry write rejected",
+                channel_id=channel_id,
+                variable=variable,
+                status=retry_status,
+                required=required,
+            )
+            return "rejected"
+
+        r_state, r_observed = await (
+            _readback_until_visible() if verify_readback else _readback()
+        )
+        if r_state == "retired" or await _retired():
+            return "retired"
+        if r_state == "present" and r_observed == expected_value:
+            logger.warning(
+                "Outbound safety-net variable retry response was indeterminate but read-back matched",
+                channel_id=channel_id,
+                variable=variable,
+                status=retry_status,
+            )
+            return "confirmed"
+        if r_state == "channel_missing":
+            logger.warning(
+                "Outbound safety-net channel disappeared during retry reconciliation",
+                channel_id=channel_id,
+                variable=variable,
+                status=retry_status,
+            )
+            return "channel_missing"
+        log = logger.error if required else logger.warning
+        log(
+            "Outbound safety-net variable could not be confirmed after bounded retry",
+            channel_id=channel_id,
+            variable=variable,
+            status=retry_status,
+            readback_state=r_state,
+            required=required,
+        )
+        return "unconfirmed"
+
     def _remember_outbound_completion(
         self, channel_id: str, attempt_id: str, meta: Optional[Dict[str, Any]],
         *, result: Dict[str, Any], lead_state: str,
@@ -2707,7 +3064,8 @@ class Engine:
         return owner
 
     def _release_outbound_completion(self, owner: Dict[str, Any]) -> None:
-        if not (owner.get("completion_attempt_saved") and owner.get("completion_lead_saved")) or owner.get("completion_hangup_pending"):
+        complete = owner.get("completion_attempt_saved") and owner.get("completion_lead_saved")
+        if not (complete or owner.get("completion_retired")) or owner.get("completion_hangup_pending"):
             return
         attempt_id = str(owner.get("attempt_id") or "")
         channel_id = str(owner.get("channel_id") or "")
@@ -2730,9 +3088,29 @@ class Engine:
         owner["completion_busy"] = True
         try:
             if not owner["completion_attempt_saved"]:
-                await self.outbound_store.finish_attempt(
+                pending_claim = owner.get("_action_claim")
+                if pending_claim is not None and pending_claim.get("worker") is not None:
+                    try:
+                        outcome = await asyncio.shield(pending_claim["worker"])
+                    except Exception:
+                        context = await self.outbound_store.get_active_attempt_runtime_context(attempt_id)
+                        outcome = "claimed" if context and context.get("action_owner") == pending_claim["token"] else None
+                    if outcome in {"admitted", "claimed"}:
+                        owner["action_owner"] = pending_claim["token"]
+                finished = await self.outbound_store.finish_attempt(
                     attempt_id, **owner["completion_result"], only_if_unfinished=True,
+                    **({"expected_action_owner": owner["action_owner"]} if owner.get("action_owner") else {}),
+                    **({"expected_action_channel": owner["_action_channel_proof"]} if owner.get("_action_channel_proof") else {}),
                 )
+                if not still_owned():
+                    return
+                if finished in {"missing", "terminal_conflict", "not_owner"}:
+                    owner["completion_retired"] = True
+                    if finished == "not_owner":
+                        owner["completion_hangup_pending"] = False
+                    return
+                if finished not in {"committed", "already_committed"}:
+                    raise RuntimeError("Outbound terminal persistence could not be confirmed")
                 owner["completion_attempt_saved"] = True
             if not still_owned():
                 return
@@ -2755,26 +3133,30 @@ class Engine:
     async def _complete_outbound_attempt(
         self, channel_id: str, attempt_id: str, meta: Optional[Dict[str, Any]],
         *, result: Dict[str, Any], lead_state: str,
+        preserve_lead: bool = False,
     ) -> None:
         owner = self._remember_outbound_completion(channel_id, attempt_id, meta, result=result, lead_state=lead_state)
+        if preserve_lead:
+            owner["completion_lead_saved"] = True
         seen_outbound = getattr(self, "_seen_outbound_channels", None)
         if seen_outbound is not None:
             seen_outbound.add(channel_id)
         try:
             await self._persist_outbound_completion(owner)
         finally:
-            try:
-                accepted = bool(await self.ari_client.hangup_channel(channel_id))
-            except asyncio.CancelledError:
-                if self._outbound_attempt_meta_by_channel_id.get(channel_id) is owner:
+            if not (owner.get("completion_retired") and not owner.get("completion_hangup_pending")):
+                try:
+                    accepted = bool(await self.ari_client.hangup_channel(channel_id))
+                except asyncio.CancelledError:
+                    if self._outbound_attempt_meta_by_channel_id.get(channel_id) is owner:
+                        self._schedule_outbound_forced_hangup_retry(attempt_id=attempt_id, channel_id=channel_id)
+                    raise
+                except Exception:
+                    accepted = False
+                if accepted:
+                    self._release_outbound_rejection_ownership(attempt_id=attempt_id, channel_id=channel_id, expected_meta=owner)
+                elif self._outbound_attempt_meta_by_channel_id.get(channel_id) is owner:
                     self._schedule_outbound_forced_hangup_retry(attempt_id=attempt_id, channel_id=channel_id)
-                raise
-            except Exception:
-                accepted = False
-            if accepted:
-                self._release_outbound_rejection_ownership(attempt_id=attempt_id, channel_id=channel_id, expected_meta=owner)
-            elif self._outbound_attempt_meta_by_channel_id.get(channel_id) is owner:
-                self._schedule_outbound_forced_hangup_retry(attempt_id=attempt_id, channel_id=channel_id)
 
     async def _reject_outbound_answered_attempt(
         self, channel_id: str, attempt_id: str, meta: Optional[Dict[str, Any]],
@@ -2947,6 +3329,18 @@ class Engine:
             # Missing metadata means the row predates canonical AI_AGENT campaigns.
             routing_method = "ai_context"
         return selector, routing_method
+
+    @staticmethod
+    def _outbound_routing_snapshot_missing(meta: Optional[Dict[str, Any]]) -> bool:
+        """Return True when attempt metadata lacks a valid persisted routing snapshot."""
+        if not isinstance(meta, dict):
+            return False
+        if meta.get("routing_snapshot_missing") is True:
+            return True
+        if "routing_method" in meta:
+            method = str(meta.get("routing_method") or "").strip().lower()
+            return method not in {"ai_agent", "ai_context"}
+        return False
 
     def _warn_outbound_daily_window_rejected(
         self,
@@ -3592,6 +3986,79 @@ class Engine:
         except Exception:
             logger.error("VICIdial action retry worker crashed", exc_info=True)
 
+    def _start_outbound_maintenance(self) -> asyncio.Task:
+        task = getattr(self, "_outbound_maintenance_task", None)
+        if task is None or task.done():
+            task = self._fire_and_forget(self._outbound_maintenance_loop(), name="outbound-maintenance")
+            self._outbound_maintenance_task = task
+        return task
+
+    async def _stop_outbound_maintenance(self) -> None:
+        task = getattr(self, "_outbound_maintenance_task", None)
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        # Cancelling the maintenance waiter cannot cancel a running SQLite
+        # thread. Keep its owner until the bounded initialization finishes.
+        worker = getattr(self, "_outbound_store_recovery_task", None)
+        if worker is not None:
+            await asyncio.shield(asyncio.gather(worker, return_exceptions=True))
+        self._outbound_maintenance_task = None
+
+    async def _retry_outbound_store_initialization(self) -> bool:
+        store = self.outbound_store
+        if not getattr(store, "_configured_enabled", False):
+            return False
+        if getattr(store, "_initialized", False):
+            return True
+        worker = getattr(self, "_outbound_store_recovery_task", None)
+        if worker is None or worker.done():
+            worker = self._fire_and_forget(
+                asyncio.to_thread(store._init_db), name="outbound-store-recovery",
+            )
+            self._outbound_store_recovery_task = worker
+        await asyncio.shield(worker)
+        return self.outbound_store is store and bool(getattr(store, "_initialized", False))
+
+    async def _outbound_maintenance_loop(self) -> None:
+        retry_delay = 1.0
+        while True:
+            try:
+                store = self.outbound_store
+                if not getattr(store, "_configured_enabled", False):
+                    await asyncio.sleep(30.0)
+                    continue
+                if not await self._retry_outbound_store_initialization():
+                    await asyncio.sleep(retry_delay)
+                    retry_delay = min(retry_delay * 2.0, 30.0)
+                    continue
+                retry_delay = 1.0
+                await self._reconcile_outbound_action_claims()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("Outbound maintenance pass failed", exc_info=True)
+            await asyncio.sleep(1.0)
+
+    def _outbound_session_completion(self, session: CallSession) -> Tuple[Dict[str, Any], str]:
+        outcome = "answered_human"
+        error = getattr(session, "error_message", None)
+        if (error or getattr(session, "call_outcome", None) == "error"
+                or getattr(session, "voicemail_handoff_outcome", None) in {"pending", "indeterminate"}):
+            outcome = "error"
+        elif self._session_was_transferred(session):
+            outcome = "transferred"
+        elif getattr(session, "call_outcome", None) == "no_input_timeout":
+            outcome = "no_input_timeout"
+        attempt_id = str(getattr(session, "outbound_attempt_id", "") or "")
+        amd = getattr(self, "_outbound_attempt_amd", {}).get(attempt_id) or {}
+        return {
+            "outcome": outcome, "amd_status": amd.get("amd_status"),
+            "amd_cause": amd.get("amd_cause"), "consent_dtmf": amd.get("consent_dtmf"),
+            "consent_result": amd.get("consent_result"), "context": getattr(session, "context_name", None),
+            "provider": getattr(session, "provider_name", None), "error_message": error,
+        }, "failed" if outcome == "error" else "completed"
+
     async def _outbound_scheduler_loop(self) -> None:
         """Background control-plane: lease leads and originate outbound calls."""
         logger.info("Outbound scheduler started")
@@ -3678,6 +4145,7 @@ class Engine:
                                 lead_id,
                                 context=context_name,
                                 provider=resolved_context_provider,
+                                routing_method=routing_method,
                             )
                             self._outbound_attempt_meta_by_attempt_id[attempt_id] = {
                                 "attempt_id": attempt_id,
@@ -3787,9 +4255,58 @@ class Engine:
                 return u.split("sound:", 1)[1]
             return u
 
-        voicemail_enabled = voicemail_drop_enabled(campaign.get("voicemail_drop_enabled"))
-        consent_enabled = bool(int(campaign.get("consent_enabled") or 0))
-        consent_timeout = int(campaign.get("consent_timeout_seconds") or 5)
+        async def _reject_before_originate(error_message: str, log_message: str) -> None:
+            target = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+            if target and (target.get("_action_claim") or target.get("action_owner") or "completion_result" in target):
+                return
+            logger.warning(
+                log_message,
+                campaign_id=campaign_id,
+                lead_id=lead_id,
+                attempt_id=attempt_id,
+                error=error_message,
+            )
+            finished = await self.outbound_store.finish_attempt(
+                attempt_id,
+                outcome="error",
+                error_message=error_message,
+                only_if_unfinished=True,
+            )
+            if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is not target or finished == "not_owner":
+                return
+            if finished not in {"committed", "already_committed"}:
+                if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is target:
+                    self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
+                return
+            try:
+                await self.outbound_store.set_lead_state(
+                    lead_id,
+                    state="failed",
+                    last_outcome="error",
+                    only_if_active=True,
+                    expected_attempt_id=attempt_id,
+                )
+            except Exception:
+                logger.error(
+                    "Failed to persist rejected outbound lead state",
+                    campaign_id=campaign_id,
+                    lead_id=lead_id,
+                    attempt_id=attempt_id,
+                    exc_info=True,
+                )
+            if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is target:
+                self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
+
+        try:
+            voicemail_enabled = voicemail_drop_enabled(campaign.get("voicemail_drop_enabled"))
+            consent_enabled = consent_gate_enabled(campaign.get("consent_enabled"))
+            consent_timeout = int(campaign.get("consent_timeout_seconds") or 5)
+        except (TypeError, ValueError) as exc:
+            await _reject_before_originate(
+                f"Invalid campaign configuration: {exc}",
+                "Outbound originate rejected invalid campaign configuration",
+            )
+            return
         if consent_timeout < 1:
             consent_timeout = 5
         if consent_timeout > 30:
@@ -3834,34 +4351,10 @@ class Engine:
         try:
             custom_vars_json = self._serialize_outbound_custom_vars(custom_vars)
         except ValueError as exc:
-            error_message = str(exc)
-            logger.warning(
+            await _reject_before_originate(
+                str(exc),
                 "Outbound originate rejected invalid custom_vars",
-                campaign_id=campaign_id,
-                lead_id=lead_id,
-                attempt_id=attempt_id,
-                error=error_message,
             )
-            await self.outbound_store.finish_attempt(
-                attempt_id,
-                outcome="error",
-                error_message=error_message,
-            )
-            try:
-                await self.outbound_store.set_lead_state(
-                    lead_id,
-                    state="failed",
-                    last_outcome="error",
-                )
-            except Exception:
-                logger.error(
-                    "Failed to persist invalid custom_vars lead state",
-                    campaign_id=campaign_id,
-                    lead_id=lead_id,
-                    attempt_id=attempt_id,
-                    exc_info=True,
-                )
-            self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
             return
         channel_vars["AAVA_CUSTOM_VARS_JSON"] = custom_vars_json
         meta = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
@@ -3893,6 +4386,9 @@ class Engine:
                 channel_vars[f"__{key}"] = channel_vars[key]
 
         endpoint = await self._outbound_choose_endpoint(dial_phone)
+        current_meta = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+        if current_meta is not meta or (current_meta and (current_meta.get("_action_claim") or current_meta.get("action_owner") or "completion_result" in current_meta)):
+            return
         app_args = f"outbound,{attempt_id},{campaign_id},{lead_id}"
 
         logger.info(
@@ -3914,29 +4410,51 @@ class Engine:
             channel_vars=channel_vars,
         )
 
+        current_meta = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+        if current_meta is not meta or (current_meta and (current_meta.get("_action_claim") or current_meta.get("action_owner") or "completion_result" in current_meta)):
+            return
         if isinstance(resp, dict) and resp.get("status") and int(resp.get("status")) >= 400:
             reason = str(resp.get("reason") or "originate failed")
             logger.warning("Outbound originate failed", attempt_id=attempt_id, status=resp.get("status"), reason=reason)
-            await self.outbound_store.finish_attempt(attempt_id, outcome="error", error_message=reason)
+            finished = await self.outbound_store.finish_attempt(attempt_id, outcome="error", error_message=reason, only_if_unfinished=True)
+            if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is not meta or finished == "not_owner":
+                return
+            if finished not in {"committed", "already_committed"}:
+                if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is meta:
+                    self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
+                return
             try:
-                await self.outbound_store.set_lead_state(lead_id, state="failed", last_outcome="error")
+                await self.outbound_store.set_lead_state(lead_id, state="failed", last_outcome="error", only_if_active=True, expected_attempt_id=attempt_id)
             except Exception:
                 pass
-            self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
+            if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is meta:
+                self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
             return
 
         channel_id = resp.get("id") if isinstance(resp, dict) else None
         if not channel_id:
-            await self.outbound_store.finish_attempt(attempt_id, outcome="error", error_message="originate returned no channel id")
+            finished = await self.outbound_store.finish_attempt(attempt_id, outcome="error", error_message="originate returned no channel id", only_if_unfinished=True)
+            if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is not meta or finished == "not_owner":
+                return
+            if finished not in {"committed", "already_committed"}:
+                if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is meta:
+                    self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
+                return
             try:
-                await self.outbound_store.set_lead_state(lead_id, state="failed", last_outcome="error")
+                await self.outbound_store.set_lead_state(lead_id, state="failed", last_outcome="error", only_if_active=True, expected_attempt_id=attempt_id)
             except Exception:
                 pass
-            self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
+            if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is meta:
+                self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
             return
 
-        await self.outbound_store.set_attempt_channel(attempt_id, str(channel_id))
-        meta = self._outbound_attempt_meta_by_attempt_id.get(attempt_id) or {}
+        channel_saved = await self.outbound_store.set_attempt_channel(attempt_id, str(channel_id))
+        if channel_saved is False:
+            return
+        current_meta = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+        if current_meta is not meta or (current_meta and (current_meta.get("_action_claim") or current_meta.get("action_owner") or "completion_result" in current_meta)):
+            return
+        meta = current_meta or {}
         meta["channel_id"] = str(channel_id)
         meta["originated_at_ts"] = time.time()
         self._outbound_attempt_meta_by_attempt_id[attempt_id] = meta
@@ -4048,6 +4566,13 @@ class Engine:
                 if "completion_result" in meta:
                     await self._persist_outbound_completion(meta)
                     continue
+                action_record = meta.get("_action_claim")
+                if action_record is not None:
+                    await self._settle_outbound_action_claim(action_record)
+                    if meta.get("_action_claim") is action_record:
+                        continue
+                elif meta.get("action_owner"):
+                    continue  # Durable cleanup handles foreign-boot uncertainty.
                 if meta.get("fail_closed_rejected"):
                     # The forced-hangup retry owns this terminal answered call.
                     # Do not let the no-answer watchdog overwrite its outcome.
@@ -4063,6 +4588,10 @@ class Engine:
                 if (now - created_at_ts) < stale_after:
                     continue
                 if channel_id and channel_id in self._outbound_awaiting_amd_channel_ids:
+                    continue
+                if attempt_id in self._outbound_post_answer_attempts():
+                    # Answered: the post-answer handler owns this attempt
+                    # until the AMD guard takes over or it fails closed.
                     continue
 
                 # If a call session exists, normal cleanup will finish the attempt.
@@ -4094,6 +4623,10 @@ class Engine:
                         continue
 
                 if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is not meta:
+                    continue
+                # Admission may have committed while the channel probe awaited.
+                # Never borrow its new token to finalize an active action.
+                if meta.get("_action_claim") or meta.get("action_owner"):
                     continue
                 result = {"outcome": "no_answer", "error_message": "stale originate (no StasisStart)"}
                 if exists and channel_id:
@@ -4129,8 +4662,32 @@ class Engine:
             return
         await self.ari_client.hangup_channel(channel_id)
 
+    def _outbound_post_answer_attempts(self) -> Set[str]:
+        attempts = getattr(self, "_outbound_post_answer_attempt_ids", None)
+        if attempts is None:
+            attempts = set()
+            self._outbound_post_answer_attempt_ids = attempts
+        return attempts
+
     async def _handle_outbound_answered(self, channel_id: str, channel: Dict[str, Any], args: List[Any]) -> None:
         """On answer, immediately run dialplan-assisted AMD by continuing into the AMD context."""
+        attempt_id = str(args[1] or "").strip() if len(args) > 1 else ""
+        if not attempt_id:
+            await self._run_outbound_answered(channel_id, channel, args)
+            return
+        # Mark the attempt answered before the first post-answer await so the
+        # stale-originate sweep cannot record no_answer for a live channel
+        # while safety-net writes and read-backs run before the AMD guard.
+        attempts = self._outbound_post_answer_attempts()
+        already_marked = attempt_id in attempts
+        attempts.add(attempt_id)
+        try:
+            await self._run_outbound_answered(channel_id, channel, args)
+        finally:
+            if not already_marked:
+                attempts.discard(attempt_id)
+
+    async def _run_outbound_answered(self, channel_id: str, channel: Dict[str, Any], args: List[Any]) -> None:
         attempt_id = str(args[1] or "").strip() if len(args) > 1 else ""
         meta = self._outbound_attempt_meta_by_attempt_id.get(attempt_id) if attempt_id else None
         logger.info("Outbound answered", channel_id=channel_id, attempt_id=attempt_id)
@@ -4187,12 +4744,29 @@ class Engine:
             else:
                 await self._persist_outbound_completion(meta)
             return
+        if meta.get("_action_claim") or meta.get("action_owner"):
+            return
         if meta.get("custom_vars_valid") is False:
             await self._reject_outbound_answered_attempt(
                 channel_id,
                 attempt_id,
                 meta,
                 "outbound custom_vars metadata is invalid after answer",
+            )
+            return
+        if self._outbound_routing_snapshot_missing(meta):
+            logger.warning(
+                "Outbound attempt routing snapshot missing after answer; failing closed",
+                channel_id=channel_id,
+                attempt_id=attempt_id,
+                campaign_id=str(meta.get("campaign_id") or ""),
+                lead_id=str(meta.get("lead_id") or ""),
+            )
+            await self._reject_outbound_answered_attempt(
+                channel_id,
+                attempt_id,
+                meta,
+                "outbound attempt routing snapshot unavailable after answer",
             )
             return
 
@@ -4216,7 +4790,29 @@ class Engine:
             return True
 
         try:
-            await self.outbound_store.set_attempt_channel(attempt_id, channel_id)
+            channel_saved = await self.outbound_store.set_attempt_channel(attempt_id, channel_id)
+            if channel_saved is False:
+                if await answer_owner_retired():
+                    return
+                if meta.get("_action_claim") or meta.get("action_owner"):
+                    return
+                if not getattr(self.outbound_store, "_enabled", True):
+                    return  # Unavailable storage is not proof that a peer has no owner.
+                try:
+                    active = await self.outbound_store.get_active_attempt_runtime_context(attempt_id)
+                except Exception:
+                    logger.warning("Answered outbound correlation refusal could not be classified", attempt_id=attempt_id)
+                    return
+                if await answer_owner_retired():
+                    return
+                if meta.get("_action_claim") or meta.get("action_owner"):
+                    return
+                if active is None:
+                    await self._reject_outbound_answered_attempt(
+                        channel_id, attempt_id, meta,
+                        "outbound attempt is missing or terminal after answer",
+                    )
+                return  # An active durable owner must keep its channel untouched.
         except Exception:
             logger.warning(
                 "Failed to persist answered outbound channel correlation",
@@ -4276,64 +4872,233 @@ class Engine:
                 )
                 return
 
-        # Ensure correlation vars exist for the dialplan hop (FreePBX/local channels can drop vars).
-        try:
-            if meta:
-                await self.ari_client.set_channel_var(channel_id, "AAVA_OUTBOUND", "1")
-                await self.ari_client.set_channel_var(channel_id, "AAVA_ATTEMPT_ID", str(meta.get("attempt_id") or attempt_id))
-                await self.ari_client.set_channel_var(channel_id, "AAVA_CAMPAIGN_ID", str(meta.get("campaign_id") or ""))
-                await self.ari_client.set_channel_var(channel_id, "AAVA_LEAD_ID", str(meta.get("lead_id") or ""))
-                await self.ari_client.set_channel_var(channel_id, "AAVA_OUTBOUND_PHONE", str(meta.get("phone_number") or ""))
-                # Ensure canonical Agent routing survives to the final StasisStart.
-                await self._set_outbound_agent_channel_vars(
-                    channel_id,
-                    str(meta.get("context") or "default"),
-                    str(meta.get("routing_method") or "ai_context"),
+        # Classify and apply post-answer safety-net variables before the AMD
+        # dialplan hop. Required vars must be confirmed (or reconciled via
+        # read-back); channel disappearance (404) always fails closed.
+        optional_reconciliation_deadline: Optional[float] = None
+
+        async def _apply_post_answer_var(
+            variable: str,
+            value: str,
+            *,
+            required: bool,
+            verify_readback: bool = False,
+        ) -> bool:
+            nonlocal optional_reconciliation_deadline
+            if not required and optional_reconciliation_deadline is None:
+                optional_reconciliation_deadline = (
+                    time.monotonic() + OUTBOUND_SAFETY_NET_RECONCILIATION_TIMEOUT_SECONDS
                 )
-                # Ensure lead name survives so greeting can render {caller_name}.
-                if meta.get("lead_name"):
-                    try:
-                        await self.ari_client.set_channel_var(channel_id, "AAVA_LEAD_NAME", str(meta.get("lead_name") or ""))
-                    except Exception:
-                        pass
-                # Ensure AMD tuning is present for the dialplan hop.
-                try:
-                    campaign = await self.outbound_store.get_campaign(str(meta.get("campaign_id") or ""))
-                    amd_opts = self._outbound_build_amd_opts(campaign.get("amd_options") or {})
-                    if amd_opts:
-                        await self.ari_client.set_channel_var(channel_id, "AAVA_AMD_OPTS", amd_opts)
+            outcome = await self._apply_outbound_safety_net_var(
+                channel_id,
+                variable,
+                value,
+                required=required,
+                verify_readback=verify_readback,
+                owner_retired=answer_owner_retired,
+                shared_reconciliation_deadline=(
+                    optional_reconciliation_deadline if not required else None
+                ),
+            )
+            if outcome == "retired":
+                return False
+            if outcome == "confirmed":
+                return True
+            if outcome == "channel_missing":
+                await self._reject_outbound_answered_attempt(
+                    channel_id,
+                    attempt_id,
+                    meta,
+                    f"outbound channel disappeared before AMD handoff while setting {variable}",
+                )
+                return False
+            if required:
+                await self._reject_outbound_answered_attempt(
+                    channel_id,
+                    attempt_id,
+                    meta,
+                    f"outbound required channel variable {variable} could not be confirmed after answer",
+                )
+                return False
+            return True
 
-                    # Ensure voicemail/consent controls are present for the dialplan hop.
-                    try:
-                        voicemail_enabled = voicemail_drop_enabled(campaign.get("voicemail_drop_enabled"))
-                    except Exception:
-                        voicemail_enabled = True
-                    try:
-                        consent_enabled = bool(int(campaign.get("consent_enabled") or 0))
-                    except Exception:
-                        consent_enabled = False
+        # Required correlation and Agent routing variables.
+        resolved_attempt_id = str(meta.get("attempt_id") or attempt_id).strip()
+        if not resolved_attempt_id:
+            await self._reject_outbound_answered_attempt(
+                channel_id,
+                attempt_id,
+                meta,
+                "outbound required channel variable AAVA_ATTEMPT_ID is missing after answer",
+            )
+            return
+        if not await _apply_post_answer_var("AAVA_OUTBOUND", "1", required=True):
+            return
+        if not await _apply_post_answer_var(
+            "AAVA_ATTEMPT_ID", resolved_attempt_id, required=True
+        ):
+            return
+        routing_context = str(meta.get("context") or "default").strip() or "default"
+        routing_method = str(meta.get("routing_method") or "ai_context").strip().lower()
+        if routing_method not in {"ai_agent", "ai_context"}:
+            routing_method = "ai_context"
+        routing_vars = self._outbound_routing_channel_vars(
+            routing_context, routing_method
+        )
+        for routing_var, routing_value in routing_vars.items():
+            if not await _apply_post_answer_var(
+                routing_var, routing_value, required=True
+            ):
+                return
 
-                    await self.ari_client.set_channel_var(channel_id, "AAVA_VM_ENABLED", "1" if voicemail_enabled else "0")
-                    await self.ari_client.set_channel_var(channel_id, "AAVA_CONSENT_ENABLED", "1" if consent_enabled else "0")
-
-                    consent_timeout = int(campaign.get("consent_timeout_seconds") or 5)
-                    if consent_timeout < 1:
-                        consent_timeout = 5
-                    if consent_timeout > 30:
-                        consent_timeout = 30
-                    await self.ari_client.set_channel_var(channel_id, "AAVA_CONSENT_TIMEOUT", str(consent_timeout))
-
-                    consent_media_uri = str(campaign.get("consent_media_uri") or "").strip()
-                    if consent_enabled:
-                        playback = consent_media_uri
-                        if playback.startswith("sound:"):
-                            playback = playback.split("sound:", 1)[1]
-                        playback = playback.strip() or "beep"
-                        await self.ari_client.set_channel_var(channel_id, "AAVA_CONSENT_PLAYBACK", playback)
-                except Exception:
-                    pass
+        # Authoritative campaign policy: voicemail and consent flags must be
+        # loaded and decoded strictly before handing the channel to dialplan AMD.
+        campaign_id = str(meta.get("campaign_id") or "").strip()
+        try:
+            campaign = (
+                await self.outbound_store.get_campaign(campaign_id)
+                if campaign_id
+                else None
+            )
         except Exception:
-            logger.debug("Failed to refresh outbound correlation vars before AMD hop", channel_id=channel_id, exc_info=True)
+            logger.error(
+                "Failed to load outbound campaign after answer",
+                channel_id=channel_id,
+                attempt_id=attempt_id,
+                campaign_id=campaign_id,
+                exc_info=True,
+            )
+            campaign = None
+        if await answer_owner_retired():
+            return
+        if not isinstance(campaign, dict) or not campaign:
+            await self._reject_outbound_answered_attempt(
+                channel_id,
+                attempt_id,
+                meta,
+                "outbound campaign unavailable after answer",
+            )
+            return
+        try:
+            voicemail_enabled = voicemail_drop_enabled(
+                campaign.get("voicemail_drop_enabled")
+            )
+        except (TypeError, ValueError):
+            await self._reject_outbound_answered_attempt(
+                channel_id,
+                attempt_id,
+                meta,
+                "outbound voicemail setting is invalid after answer",
+            )
+            return
+        try:
+            consent_enabled = consent_gate_enabled(campaign.get("consent_enabled"))
+        except (TypeError, ValueError):
+            await self._reject_outbound_answered_attempt(
+                channel_id,
+                attempt_id,
+                meta,
+                "outbound consent setting is invalid after answer",
+            )
+            return
+        try:
+            raw_consent_timeout = campaign.get("consent_timeout_seconds")
+            consent_timeout = 5 if raw_consent_timeout is None else int(raw_consent_timeout)
+        except (TypeError, ValueError):
+            if consent_enabled:
+                await self._reject_outbound_answered_attempt(
+                    channel_id,
+                    attempt_id,
+                    meta,
+                    "outbound consent timeout setting is invalid after answer",
+                )
+                return
+            consent_timeout = 5
+        if consent_timeout < 1:
+            consent_timeout = 5
+        if consent_timeout > 30:
+            consent_timeout = 30
+
+        if not await _apply_post_answer_var(
+            "AAVA_VM_ENABLED",
+            "1" if voicemail_enabled else "0",
+            required=True,
+        ):
+            return
+        if consent_enabled:
+            if not await _apply_post_answer_var(
+                "AAVA_CONSENT_ENABLED",
+                "1",
+                required=True,
+                verify_readback=True,
+            ):
+                return
+            if not await _apply_post_answer_var(
+                "AAVA_CONSENT_TIMEOUT",
+                str(consent_timeout),
+                required=True,
+            ):
+                return
+            consent_media_uri = str(campaign.get("consent_media_uri") or "").strip()
+            playback = consent_media_uri
+            if playback.startswith("sound:"):
+                playback = playback.split("sound:", 1)[1]
+            playback = playback.strip() or "beep"
+            if not await _apply_post_answer_var(
+                "AAVA_CONSENT_PLAYBACK",
+                playback,
+                required=True,
+            ):
+                return
+        else:
+            if not await _apply_post_answer_var(
+                "AAVA_CONSENT_ENABLED",
+                "0",
+                required=False,
+            ):
+                return
+            if not await _apply_post_answer_var(
+                "AAVA_CONSENT_TIMEOUT",
+                str(consent_timeout),
+                required=False,
+            ):
+                return
+
+        # Recoverable metadata variables (hydrated from attempt/lead state on
+        # HUMAN attach if a non-404 write fails).
+        for rec_var, rec_val in (
+            ("AAVA_CAMPAIGN_ID", str(meta.get("campaign_id") or "")),
+            ("AAVA_LEAD_ID", str(meta.get("lead_id") or "")),
+            ("AAVA_OUTBOUND_PHONE", str(meta.get("phone_number") or "")),
+        ):
+            if not await _apply_post_answer_var(rec_var, rec_val, required=False):
+                return
+
+        # Optional variables (dialplan defaults or HUMAN caller override cover them).
+        if meta.get("lead_name"):
+            if not await _apply_post_answer_var(
+                "AAVA_LEAD_NAME",
+                str(meta.get("lead_name") or ""),
+                required=False,
+            ):
+                return
+        amd_opts = ""
+        try:
+            amd_opts = self._outbound_build_amd_opts(campaign.get("amd_options") or {})
+        except Exception:
+            logger.warning(
+                "Failed to build outbound AMD options; using dialplan defaults",
+                channel_id=channel_id,
+                attempt_id=attempt_id,
+                campaign_id=campaign_id,
+            )
+        if amd_opts:
+            if not await _apply_post_answer_var(
+                "AAVA_AMD_OPTS",
+                amd_opts,
+                required=False,
+            ):
+                return
 
         if await answer_owner_retired():
             return
@@ -4369,15 +5134,191 @@ class Engine:
 
         logger.warning("Outbound AMD continueInDialplan failed", channel_id=channel_id, attempt_id=attempt_id)
         self._outbound_awaiting_amd_channel_ids.discard(channel_id)
-        if meta:
-            await self.outbound_store.finish_attempt(attempt_id, outcome="error", error_message="continueInDialplan failed")
-            try:
-                await self.outbound_store.set_lead_state(str(meta.get("lead_id") or ""), state="failed", last_outcome="error")
-            except Exception:
-                pass
-        await self.ari_client.hangup_channel(channel_id)
+        await self._reject_outbound_answered_attempt(
+            channel_id,
+            attempt_id,
+            meta,
+            "continueInDialplan failed",
+        )
+
+    def _outbound_action_boot(self) -> str:
+        boot = getattr(self, "_outbound_action_boot_id", None)
+        if boot is None:
+            boot = uuid.uuid4().hex
+            self._outbound_action_boot_id = boot
+        return boot
+
+    async def _claim_outbound_action(self, meta, channel_id, *, human, action_claim):
+        prior = meta.get("_action_claim")
+        if prior is not None:
+            await self._settle_outbound_action_claim(prior)
+            if meta.get("_action_claim") is prior:
+                return "busy"
+        token = self._outbound_action_boot() + ":" + uuid.uuid4().hex
+        record = {"token": token, "attempt_id": str(meta.get("attempt_id") or ""),
+                  "channel_id": channel_id, "meta": meta, "handler_active": True,
+                  "worker": None, "release_task": None, "release_pending": False}
+        # Register pending ownership before submitting the worker; a sweep cannot
+        # mistake a newly committed claim for an orphan after its awaited scan.
+        meta["_action_claim"] = record
+        action_claim["record"] = record
+        if human:
+            operation = self.outbound_store.admit_human_attempt(
+                str(meta.get("lead_id") or ""), record["attempt_id"], action_owner=token, channel_id=channel_id,
+            )
+        else:
+            operation = self.outbound_store.claim_machine_attempt(
+                str(meta.get("lead_id") or ""), record["attempt_id"], token, channel_id=channel_id,
+            )
+        record["worker"] = asyncio.create_task(operation)
+        outcome = await asyncio.shield(record["worker"])
+        if outcome in {"admitted", "claimed"}:
+            meta["action_owner"] = token
+        return outcome
+
+    async def _settle_outbound_action_claim(self, record) -> None:
+        worker = record.get("worker")
+        if worker is not None and not worker.done():
+            if not record.get("release_task") or record["release_task"].done():
+                record["release_task"] = self._fire_and_forget(
+                    self._release_outbound_action_after_worker(record), name="outbound-action-release",
+                )
+            return
+        release_task = record.get("release_task")
+        if release_task and not release_task.done() and release_task is not asyncio.current_task():
+            return
+        if record.get("handler_active"):
+            return
+        attempt_id, token = record["attempt_id"], record["token"]
+        current = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+        if current is not None and current.get("_action_claim") is record and "completion_result" in current:
+            return  # Terminal persistence owns the claim until its commit.
+        session = await self.session_store.get_by_channel_id(record["channel_id"])
+        if session is not None and getattr(session, "_outbound_action_owner", None) == token:
+            return  # Includes teardown awaiting its normal history commit.
+        if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is not current:
+            return  # Re-evaluate a changed memory owner on the next sweep.
+        try:
+            await self.outbound_store.release_attempt_action(attempt_id, token)
+        except asyncio.CancelledError:
+            record["release_pending"] = True
+            if not release_task or release_task.done():
+                record["release_task"] = self._fire_and_forget(
+                    self._release_outbound_action_after_worker(record), name="outbound-action-release",
+                )
+            raise
+        except Exception:
+            record["release_pending"] = True
+            return  # The existing cleanup loop retries; never abandon a DB claim.
+        record["release_pending"] = False
+        for owner in (record["meta"], current):
+            if owner is not None and owner.get("_action_claim") is record:
+                owner.pop("_action_claim", None)
+                if owner.get("action_owner") == token:
+                    owner.pop("action_owner", None)
+
+    async def _release_outbound_action_after_worker(self, record) -> None:
+        try:
+            if record.get("worker") is not None:
+                await asyncio.shield(record["worker"])
+        except Exception:
+            pass
+        await self._settle_outbound_action_claim(record)
+
+    async def _reconcile_outbound_action_claims(self, *, limit: int = 8, probe_budget_seconds: float = 2.0) -> None:
+        if getattr(self, "_outbound_reconciliation_busy", False):
+            return
+        self._outbound_reconciliation_busy = True
+        try:
+            await self._run_outbound_action_reconciliation(limit=limit, probe_budget_seconds=probe_budget_seconds)
+        finally:
+            self._outbound_reconciliation_busy = False
+
+    async def _run_outbound_action_reconciliation(self, *, limit: int, probe_budget_seconds: float) -> None:
+        get_owners = getattr(self.outbound_store, "list_attempt_action_owners", None)
+        if not callable(get_owners):
+            return
+        batch_limit = max(1, min(int(limit), 8))
+        cursor = getattr(self, "_outbound_action_recovery_cursor", None)
+        rows = await get_owners(limit=batch_limit, after_attempt_id=cursor)
+        if not rows and cursor:
+            self._outbound_action_recovery_cursor = None
+            rows = await get_owners(limit=batch_limit, after_attempt_id=None)
+        if not rows:
+            self._outbound_action_recovery_cursor = None
+            return
+        deadline = time.monotonic() + max(0.0, min(float(probe_budget_seconds), 2.0))
+        boot = self._outbound_action_boot() + ":"
+        for row in rows:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            self._outbound_action_recovery_cursor = str(row.get("attempt_id") or "")
+            token, attempt_id = row.get("action_owner"), str(row.get("attempt_id") or "")
+            if not isinstance(token, str):
+                continue
+            if not token.startswith(boot):
+                channel_id = str(row.get("channel_id") or "")
+                if not channel_id:
+                    continue
+                try:
+                    state, _ = await asyncio.wait_for(
+                        self._read_outbound_channel_var_state(channel_id, "AAVA_ATTEMPT_ID"), timeout=remaining,
+                    )
+                except Exception:
+                    continue
+                if state != "channel_missing":
+                    continue  # Unknown/live peer ownership requires verified drain, never replay.
+                current = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+                if current is not None and current.get("action_owner") != token:
+                    continue
+                # Read the durable gate evidence even when a memory snapshot exists.
+                runtime = await self.outbound_store.get_active_attempt_runtime_context(attempt_id)
+                if (not runtime or runtime.get("action_owner") != token
+                        or str(runtime.get("channel_id") or "") != channel_id):
+                    continue
+                current = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+                if current is not None and current.get("action_owner") != token:
+                    continue
+                owner = self._remember_outbound_completion(
+                    channel_id, attempt_id, current or runtime,
+                    result={"outcome": "error", "error_message": "outbound claimed channel no longer exists",
+                            "amd_status": runtime.get("amd_status"), "amd_cause": runtime.get("amd_cause")},
+                    lead_state="failed",
+                )
+                owner["_action_channel_proof"] = channel_id
+                owner["completion_hangup_pending"] = False
+                await self._persist_outbound_completion(owner)
+                continue
+            current = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+            record = (current or {}).get("_action_claim")
+            if record is not None and record.get("token") == token:
+                await self._settle_outbound_action_claim(record)
+                continue
+            session = await self.session_store.get_by_channel_id(str(row.get("channel_id") or ""))
+            if session is not None and getattr(session, "_outbound_action_owner", None) == token:
+                continue
+            # A new token is registered before its worker. Re-read after every
+            # await instead of trusting the DB/memory snapshot captured earlier.
+            latest = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+            latest_record = (latest or {}).get("_action_claim")
+            if latest_record is not None and latest_record.get("token") == token:
+                continue
+            await self.outbound_store.release_attempt_action(attempt_id, token)
+            if latest is not None and latest.get("action_owner") == token:
+                latest.pop("action_owner", None)
 
     async def _handle_outbound_amd_result(self, channel_id: str, channel: Dict[str, Any], args: List[Any]) -> None:
+        action_claim: Dict[str, Any] = {}
+        try:
+            await self._run_outbound_amd_result(channel_id, channel, args, action_claim=action_claim)
+        finally:
+            record = action_claim.get("record")
+            if record is not None:
+                record["handler_active"] = False
+                await self._settle_outbound_action_claim(record)
+
+    async def _run_outbound_amd_result(self, channel_id: str, channel: Dict[str, Any], args: List[Any], *, action_claim: Dict[str, Any]) -> None:
         """
         Handle AMD result path (dialplan returns channel to Stasis with args).
 
@@ -4405,21 +5346,133 @@ class Engine:
             attempt_id = str(meta.get("attempt_id") or "").strip()
         if not attempt_id:
             # Best-effort fallback: read channel var set by originate/refresh.
-            try:
-                resp = await self.ari_client.send_command(
-                    "GET",
-                    f"channels/{channel_id}/variable",
-                    params={"variable": "AAVA_ATTEMPT_ID"},
-                    tolerate_statuses=[404],
-                )
-                if isinstance(resp, dict):
-                    value = (resp.get("value") or "").strip()
-                    if value:
-                        attempt_id = value
-            except Exception:
-                pass
-        lead_id = str((meta or {}).get("lead_id") or "")
-        campaign_id = str((meta or {}).get("campaign_id") or "")
+            var_state, var_value = await self._read_outbound_channel_var_state(
+                channel_id, "AAVA_ATTEMPT_ID"
+            )
+            if var_state == "present" and var_value.strip():
+                attempt_id = var_value.strip()
+                meta = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+                if meta is not None and "completion_result" in meta:
+                    await self._persist_outbound_completion(meta)
+                    return
+
+        gate_result = {
+            "amd_status": amd_status or None,
+            "amd_cause": amd_cause or None,
+            "consent_dtmf": consent_dtmf or None,
+            "consent_result": consent_result or None,
+        }
+
+        # Restart recovery across the AMD dialplan hop: reload authoritative
+        # attempt/lead state if in-memory maps were cleared during AMD/consent.
+        if not meta and attempt_id:
+            get_runtime_ctx = getattr(
+                self.outbound_store, "get_active_attempt_runtime_context", None
+            )
+            if callable(get_runtime_ctx):
+                try:
+                    meta = await get_runtime_ctx(attempt_id)
+                except Exception:
+                    logger.error(
+                        "Failed to recover outbound attempt metadata after AMD",
+                        channel_id=channel_id,
+                        attempt_id=attempt_id,
+                        exc_info=True,
+                    )
+                    meta = None
+                if meta:
+                    logger.info(
+                        "Recovered outbound attempt metadata after AMD",
+                        channel_id=channel_id,
+                        attempt_id=attempt_id,
+                        campaign_id=str(meta.get("campaign_id") or ""),
+                        lead_id=str(meta.get("lead_id") or ""),
+                    )
+                current = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+                if current is not None:
+                    meta = current
+                elif channel_id in getattr(self, "_seen_outbound_channels", set()):
+                    return
+                if meta is not None and "completion_result" in meta:
+                    await self._persist_outbound_completion(meta)
+                    return
+
+        if not meta:
+            await self._reject_outbound_answered_attempt(
+                channel_id,
+                attempt_id,
+                None,
+                "outbound attempt metadata unavailable after AMD",
+                gate_result=gate_result,
+            )
+            return
+        existing_action = meta.get("_action_claim")
+        if existing_action is not None:
+            await self._settle_outbound_action_claim(existing_action)
+            if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is not meta:
+                return
+            if meta.get("_action_claim") is existing_action:
+                return
+        if meta.get("action_owner"):
+            return  # A durable peer/session owner cannot be remapped or audited by this callback.
+        if meta.get("custom_vars_valid") is False:
+            await self._reject_outbound_answered_attempt(
+                channel_id,
+                attempt_id,
+                meta,
+                "outbound custom_vars metadata is invalid after AMD",
+                gate_result=gate_result,
+            )
+            return
+        if self._outbound_routing_snapshot_missing(meta):
+            logger.warning(
+                "Outbound attempt routing snapshot missing after AMD; failing closed",
+                channel_id=channel_id,
+                attempt_id=attempt_id,
+                campaign_id=str(meta.get("campaign_id") or ""),
+                lead_id=str(meta.get("lead_id") or ""),
+            )
+            await self._reject_outbound_answered_attempt(
+                channel_id,
+                attempt_id,
+                meta,
+                "outbound attempt routing snapshot unavailable after AMD",
+                gate_result=gate_result,
+            )
+            return
+
+        # Re-register ownership when metadata was recovered or channel remapped.
+        old_meta = meta
+        previous_channel_id = str(meta.get("channel_id") or "")
+        if (
+            (attempt_id and self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is not meta)
+            or self._outbound_attempt_meta_by_channel_id.get(channel_id) is not meta
+            or previous_channel_id != channel_id
+        ):
+            meta = dict(meta)
+            meta["channel_id"] = channel_id
+            if attempt_id:
+                self._outbound_attempt_meta_by_attempt_id[attempt_id] = meta
+            if (
+                previous_channel_id
+                and previous_channel_id != channel_id
+                and self._outbound_attempt_meta_by_channel_id.get(previous_channel_id) is old_meta
+            ):
+                self._outbound_attempt_meta_by_channel_id.pop(previous_channel_id, None)
+            self._outbound_attempt_meta_by_channel_id[channel_id] = meta
+
+        async def amd_owner_retired() -> bool:
+            if not attempt_id:
+                return False
+            current = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+            if current is meta:
+                return False
+            if current is not None and "completion_result" in current:
+                await self._persist_outbound_completion(current)
+            return True
+
+        lead_id = str(meta.get("lead_id") or "")
+        campaign_id = str(meta.get("campaign_id") or "")
 
         logger.info(
             "Outbound AMD result",
@@ -4432,12 +5485,7 @@ class Engine:
 
         # Cache AMD for later attempt finish (human path).
         if attempt_id:
-            self._outbound_attempt_amd[attempt_id] = {
-                "amd_status": amd_status or None,
-                "amd_cause": amd_cause or None,
-                "consent_dtmf": consent_dtmf or None,
-                "consent_result": consent_result or None,
-            }
+            self._outbound_attempt_amd[attempt_id] = dict(gate_result)
             try:
                 await self.outbound_store.set_attempt_gate_result(
                     attempt_id,
@@ -4445,11 +5493,13 @@ class Engine:
                     amd_cause=amd_cause or None,
                     consent_dtmf=consent_dtmf or None,
                     consent_result=consent_result or None,
-                    context=str((meta or {}).get("context") or "") or None,
-                    provider=str((meta or {}).get("provider") or "") or None,
+                    context=str(meta.get("context") or "") or None,
+                    provider=str(meta.get("provider") or "") or None,
                 )
             except Exception:
                 pass
+            if await amd_owner_retired():
+                return
 
         # MACHINE path: voicemail drop and hangup (no AI session).
         if amd_status in ("MACHINE",):
@@ -4457,14 +5507,16 @@ class Engine:
                 campaign = await self.outbound_store.get_campaign(campaign_id) if campaign_id else None
             except Exception:
                 campaign = None
+            if await amd_owner_retired():
+                return
             # A missing flag on a loaded legacy campaign retains its default;
             # a missing/unreadable campaign is not permission to play voicemail.
-            gate_result = self._outbound_attempt_amd.get(attempt_id) or {}
+            cached_gate = self._outbound_attempt_amd.get(attempt_id) or gate_result
             if not isinstance(campaign, dict) or not campaign:
                 await self._reject_outbound_answered_attempt(
                     channel_id, attempt_id, meta,
                     "outbound campaign unavailable for AMD voicemail decision",
-                    gate_result=gate_result,
+                    gate_result=cached_gate,
                 )
                 return
             try:
@@ -4473,7 +5525,7 @@ class Engine:
                 await self._reject_outbound_answered_attempt(
                     channel_id, attempt_id, meta,
                     "outbound voicemail setting is invalid",
-                    gate_result=gate_result,
+                    gate_result=cached_gate,
                 )
                 return
             media_uri = campaign.get("voicemail_drop_media_uri")
@@ -4482,10 +5534,30 @@ class Engine:
                 await self._reject_outbound_answered_attempt(
                     channel_id, attempt_id, meta,
                     "outbound voicemail recording is not configured",
-                    gate_result=gate_result,
+                    gate_result=cached_gate,
                 )
                 return
 
+            try:
+                admission = await self._claim_outbound_action(meta, channel_id, human=False, action_claim=action_claim)
+            except Exception:
+                if await amd_owner_retired():
+                    return
+                await self._reject_outbound_answered_attempt(channel_id, attempt_id, meta,
+                    "outbound MACHINE action could not be confirmed", gate_result=cached_gate)
+                return
+            if await amd_owner_retired() or self._outbound_attempt_meta_by_channel_id.get(channel_id) is not meta:
+                return
+            if admission == "busy":
+                return
+            if admission in {"canceled", "retired"}:
+                await self._complete_outbound_attempt(channel_id, attempt_id, meta,
+                    result={"outcome": "canceled", **cached_gate}, lead_state="canceled", preserve_lead=True)
+                return
+            if admission != "claimed":
+                await self._reject_outbound_answered_attempt(channel_id, attempt_id, meta,
+                    "outbound MACHINE action was uncertain after restart", gate_result=cached_gate)
+                return
             if vm_enabled:
                 try:
                     confirmed = await self._play_outbound_voicemail(channel_id, media_uri)
@@ -4493,7 +5565,7 @@ class Engine:
                     await self._reject_outbound_answered_attempt(
                         channel_id, attempt_id, meta,
                         "outbound voicemail playback was cancelled",
-                        gate_result=gate_result,
+                        gate_result=cached_gate,
                     )
                     raise
                 if not confirmed:
@@ -4501,18 +5573,20 @@ class Engine:
                     await self._reject_outbound_answered_attempt(
                         channel_id, attempt_id, meta,
                         "outbound voicemail playback was not confirmed",
-                        gate_result=gate_result,
+                        gate_result=cached_gate,
                     )
                     return
 
+            if await amd_owner_retired() or self._outbound_attempt_meta_by_channel_id.get(channel_id) is not meta:
+                return
             await self._complete_outbound_attempt(
                 channel_id, attempt_id, meta,
                 result={
                     "outcome": "voicemail_dropped" if vm_enabled else "machine_detected",
                     "amd_status": amd_status or None, "amd_cause": amd_cause or None,
                     "consent_dtmf": consent_dtmf or None, "consent_result": consent_result or None,
-                    "context": str((meta or {}).get("context") or "") or None,
-                    "provider": str((meta or {}).get("provider") or "") or None,
+                    "context": str(meta.get("context") or "") or None,
+                    "provider": str(meta.get("provider") or "") or None,
                 },
                 lead_state="completed",
             )
@@ -4520,58 +5594,147 @@ class Engine:
 
         # HUMAN but consent denied/timeout (no AI attach).
         if consent_result in ("denied", "timeout"):
-            if attempt_id:
-                await self.outbound_store.finish_attempt(
-                    attempt_id,
-                    outcome="consent_denied" if consent_result == "denied" else "consent_timeout",
-                    amd_status=amd_status or None,
-                    amd_cause=amd_cause or None,
-                    consent_dtmf=consent_dtmf or None,
-                    consent_result=consent_result or None,
-                    context=str((meta or {}).get("context") or "") or None,
-                    provider=str((meta or {}).get("provider") or "") or None,
-                )
-            if lead_id:
-                try:
-                    await self.outbound_store.set_lead_state(
-                        lead_id,
-                        state="canceled",
-                        last_outcome="consent_denied" if consent_result == "denied" else "consent_timeout",
-                    )
-                except Exception:
-                    pass
-            if attempt_id:
-                self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
-                self._outbound_attempt_amd.pop(attempt_id, None)
-            self._outbound_attempt_meta_by_channel_id.pop(channel_id, None)
-            await self.ari_client.hangup_channel(channel_id)
+            outcome = "consent_denied" if consent_result == "denied" else "consent_timeout"
+            await self._complete_outbound_attempt(
+                channel_id,
+                attempt_id,
+                meta,
+                result={
+                    "outcome": outcome,
+                    "amd_status": amd_status or None,
+                    "amd_cause": amd_cause or None,
+                    "consent_dtmf": consent_dtmf or None,
+                    "consent_result": consent_result or None,
+                    "context": str(meta.get("context") or "") or None,
+                    "provider": str(meta.get("provider") or "") or None,
+                },
+                lead_state="canceled",
+            )
             return
 
-        # HUMAN path: attach to existing inbound pipeline (reuse normal call handling).
-        if channel_id:
-            self._seen_caller_stasis_channels.add(channel_id)
-        if lead_id:
-            try:
-                await self.outbound_store.set_lead_state(lead_id, state="in_progress", last_outcome="answered_human")
-            except Exception:
-                pass
-
-        # Ensure Agent routing is present before we reuse inbound call handling.
+        # Defense-in-depth consent enforcement on HUMAN return: never attach an
+        # enabled-consent campaign to AI when consent was skipped or absent.
         try:
-            ctx = str((meta or {}).get("context") or "").strip()
-            if ctx:
-                await self.ari_client.set_channel_var(channel_id, "AAVA_OUTBOUND", "1")
-                await self._set_outbound_agent_channel_vars(
-                    channel_id,
-                    ctx,
-                    str((meta or {}).get("routing_method") or "ai_context"),
-                )
+            campaign = await self.outbound_store.get_campaign(campaign_id) if campaign_id else None
         except Exception:
-            logger.debug("Failed to set AI_AGENT for outbound human path", channel_id=channel_id, exc_info=True)
+            logger.error(
+                "Failed to load outbound campaign for HUMAN consent check",
+                channel_id=channel_id,
+                attempt_id=attempt_id,
+                campaign_id=campaign_id,
+                exc_info=True,
+            )
+            campaign = None
+        if await amd_owner_retired():
+            return
+        if not isinstance(campaign, dict) or not campaign:
+            await self._reject_outbound_answered_attempt(
+                channel_id,
+                attempt_id,
+                meta,
+                "outbound campaign unavailable for HUMAN consent check",
+                gate_result=gate_result,
+            )
+            return
+        try:
+            consent_enabled = consent_gate_enabled(campaign.get("consent_enabled"))
+        except (TypeError, ValueError):
+            await self._reject_outbound_answered_attempt(
+                channel_id,
+                attempt_id,
+                meta,
+                "outbound consent setting is invalid for HUMAN consent check",
+                gate_result=gate_result,
+            )
+            return
+        if consent_enabled and consent_result != "accepted":
+            await self._reject_outbound_answered_attempt(
+                channel_id,
+                attempt_id,
+                meta,
+                "outbound consent was not accepted before HUMAN attach",
+                gate_result=gate_result,
+            )
+            return
 
+        # Verified HUMAN routing refresh before reusing inbound call handling.
+        ctx = str(meta.get("context") or campaign.get("default_context") or "default").strip() or "default"
+        routing_method = str(
+            meta.get("routing_method") or campaign.get("agent_routing_method") or "ai_context"
+        ).strip().lower()
+        if routing_method not in {"ai_agent", "ai_context"}:
+            routing_method = "ai_context"
+        required_human_vars: List[Tuple[str, str]] = [("AAVA_OUTBOUND", "1")]
+        for var_name, var_value in self._outbound_routing_channel_vars(
+            ctx, routing_method
+        ).items():
+            required_human_vars.append((var_name, var_value))
+        for var_name, var_value in required_human_vars:
+            outcome = await self._apply_outbound_safety_net_var(
+                channel_id,
+                var_name,
+                var_value,
+                required=True,
+                owner_retired=amd_owner_retired,
+            )
+            if outcome == "retired":
+                return
+            if outcome == "channel_missing":
+                await self._reject_outbound_answered_attempt(
+                    channel_id,
+                    attempt_id,
+                    meta,
+                    f"outbound channel disappeared before HUMAN attach while setting {var_name}",
+                    gate_result=gate_result,
+                )
+                return
+            if outcome != "confirmed":
+                await self._reject_outbound_answered_attempt(
+                    channel_id,
+                    attempt_id,
+                    meta,
+                    f"outbound required channel variable {var_name} could not be confirmed before HUMAN attach",
+                    gate_result=gate_result,
+                )
+                return
+
+        if channel_id and hasattr(self, "_seen_caller_stasis_channels"):
+            self._seen_caller_stasis_channels.add(channel_id)
+
+        # Commit admission against the same current lead/attempt generation.
+        # A successful operator cancel during routing refresh must stop attach.
+        try:
+            admission = await self._claim_outbound_action(meta, channel_id, human=True, action_claim=action_claim)
+        except Exception:
+            if await amd_owner_retired() or self._outbound_attempt_meta_by_channel_id.get(channel_id) is not meta:
+                return
+            await self._reject_outbound_answered_attempt(
+                channel_id, attempt_id, meta,
+                "outbound HUMAN admission could not be confirmed",
+                gate_result=gate_result,
+            )
+            return
+        if await amd_owner_retired() or self._outbound_attempt_meta_by_channel_id.get(channel_id) is not meta:
+            return
+        if admission == "busy":
+            return
+        if admission in {"canceled", "retired"}:
+            await self._complete_outbound_attempt(
+                channel_id, attempt_id, meta,
+                result={"outcome": "canceled", "error_message": "outbound HUMAN admission was canceled or superseded", **gate_result},
+                lead_state="canceled", preserve_lead=True,
+            )
+            return
+        if admission != "admitted":
+            await self._reject_outbound_answered_attempt(
+                channel_id, attempt_id, meta,
+                "outbound HUMAN admission could not be confirmed",
+                gate_result=gate_result,
+            )
+            return
         # Override caller metadata so call history shows the dialed number and uses the lead name (if present).
-        phone = str((meta or {}).get("phone_number") or "")
-        lead_name = str((meta or {}).get("lead_name") or "").strip()
+        phone = str(meta.get("phone_number") or "")
+        lead_name = str(meta.get("lead_name") or "").strip()
         channel_override = dict(channel or {})
         caller_name = lead_name or (f"Outbound {phone}" if phone else "Outbound")
         channel_override["caller"] = {"name": caller_name, "number": phone or ""}
@@ -4702,6 +5865,8 @@ class Engine:
                 task.cancel()
         except Exception:
             pass
+
+        await self._stop_outbound_maintenance()
 
         # Stop background loop tasks (warm/probe, retention) so they don't run
         # after shutdown begins.
@@ -7332,6 +8497,13 @@ class Engine:
                     caller_name=None if oneshot else caller_info.get('name'),
                     caller_number=None if oneshot else caller_info.get('number'))
 
+        claimed_meta = None if oneshot else self._outbound_attempt_meta_by_channel_id.get(caller_channel_id)
+        claimed_record = (claimed_meta or {}).get("_action_claim")
+        claimed_token = (claimed_meta or {}).get("action_owner")
+        authoritative_claim = bool(claimed_token and claimed_record
+            and claimed_record.get("token") == claimed_token
+            and claimed_record.get("channel_id") == caller_channel_id
+            and self._outbound_attempt_meta_by_attempt_id.get(str(claimed_meta.get("attempt_id") or "")) is claimed_meta)
         # Outbound calls are already answered (StasisStart arrives on answer); skip answer() to avoid noisy 409s.
         is_outbound = False
         try:
@@ -7346,6 +8518,12 @@ class Engine:
         except Exception:
             is_outbound = False
         
+        if authoritative_claim:
+            if (self._outbound_attempt_meta_by_channel_id.get(caller_channel_id) is not claimed_meta
+                    or self._outbound_attempt_meta_by_attempt_id.get(str(claimed_meta.get("attempt_id") or "")) is not claimed_meta):
+                return
+            is_outbound = True
+
         # Check if call is already in progress
         answered = channel.get("state") == "Up"
         existing_session = await self.session_store.get_by_call_id(caller_channel_id)
@@ -7471,6 +8649,17 @@ class Engine:
             if answered:
                 session.stage_events.mark("caller_answered", source="asterisk")
             session.tool_runtime_generation = getattr(self, "_tool_generation", None)
+            if is_outbound and not oneshot:
+                authoritative = self._outbound_attempt_meta_by_channel_id.get(caller_channel_id)
+                if authoritative and "completion_result" not in authoritative:
+                    self._apply_outbound_session_metadata(session, {
+                        "AAVA_ATTEMPT_ID": str(authoritative.get("attempt_id") or ""),
+                        "AAVA_CAMPAIGN_ID": str(authoritative.get("campaign_id") or ""),
+                        "AAVA_LEAD_ID": str(authoritative.get("lead_id") or ""),
+                        "AAVA_OUTBOUND_PHONE": str(authoritative.get("phone_number") or ""),
+                    })
+                    session._outbound_action_owner = authoritative.get("action_owner")
+                    session._outbound_attempt_owner = authoritative
             state = await self.session_store.oneshot(caller_channel_id) if oneshot else None
             frozen_oneshot = state.get("override") if state else None
             if oneshot and not frozen_oneshot:
@@ -7540,18 +8729,20 @@ class Engine:
                     except Exception:
                         pass
             session.called_number = called_number or "unknown"
-            await self._save_session(session)
+            await self._save_session(session, require_current=True)
             logger.info("Called number captured",
                        call_id=caller_channel_id,
                        called_number=session.called_number)
 
             # If outbound, pull outbound metadata from channel vars (set during origination).
             if is_outbound:
+                outbound_routing_error: Optional[str] = None
+                outbound_attempt_id: Optional[str] = None
+                outbound_meta: Optional[Dict[str, Any]] = None
                 try:
                     # If we can resolve outbound attempt meta, set context_name immediately so
                     # downstream prompt/greeting resolution does not depend on channel vars.
                     try:
-                        outbound_attempt_id = None
                         resp = await self.ari_client.send_command(
                             "GET",
                             f"channels/{caller_channel_id}/variable",
@@ -7561,68 +8752,150 @@ class Engine:
                         if isinstance(resp, dict):
                             outbound_attempt_id = (resp.get("value") or "").strip() or None
                         if outbound_attempt_id:
-                            meta = self._outbound_attempt_meta_by_attempt_id.get(outbound_attempt_id)
-                            if meta and meta.get("context"):
-                                session.context_name = str(meta.get("context") or "").strip() or session.context_name
-                                session.routing_method = str(
-                                    meta.get("routing_method") or "ai_context"
+                            outbound_meta = self._outbound_attempt_meta_by_attempt_id.get(outbound_attempt_id)
+                        if outbound_meta is None:
+                            outbound_meta = self._outbound_attempt_meta_by_channel_id.get(caller_channel_id)
+                            if outbound_meta and not outbound_attempt_id:
+                                outbound_attempt_id = str(outbound_meta.get("attempt_id") or "").strip() or None
+                        if outbound_meta is None and outbound_attempt_id and not oneshot:
+                            get_runtime_ctx = getattr(
+                                getattr(self, "outbound_store", None),
+                                "get_active_attempt_runtime_context",
+                                None,
+                            )
+                            if callable(get_runtime_ctx):
+                                outbound_meta = await get_runtime_ctx(outbound_attempt_id)
+                        if self._outbound_routing_snapshot_missing(outbound_meta):
+                            outbound_routing_error = (
+                                "outbound attempt routing snapshot unavailable on caller attach"
+                            )
+                        elif outbound_meta and outbound_meta.get("context"):
+                            session.context_name = str(outbound_meta.get("context") or "").strip() or session.context_name
+                            session.routing_method = str(
+                                outbound_meta.get("routing_method") or "ai_context"
+                            )
+                            try:
+                                await self._set_outbound_agent_channel_vars(
+                                    caller_channel_id,
+                                    session.context_name or "",
+                                    session.routing_method,
                                 )
-                                try:
-                                    await self._set_outbound_agent_channel_vars(
-                                        caller_channel_id,
-                                        session.context_name or "",
-                                        session.routing_method,
-                                    )
-                                except Exception:
-                                    logger.debug(
-                                        "Failed to set AI_AGENT during outbound context pre-seed",
-                                        call_id=caller_channel_id,
-                                        exc_info=True,
-                                    )
-                                await self._save_session(session)
+                            except Exception:
+                                logger.debug(
+                                    "Failed to set AI_AGENT during outbound context pre-seed",
+                                    call_id=caller_channel_id,
+                                    exc_info=True,
+                                )
+                            await self._save_session(session, require_current=True)
                     except Exception:
                         logger.debug("Failed to pre-seed outbound context from attempt meta", call_id=caller_channel_id, exc_info=True)
 
-                    outbound_channel_vars: Dict[str, str] = {}
-                    for var_name in [
-                        "AAVA_OUTBOUND_PHONE",
-                        "AAVA_CAMPAIGN_ID",
-                        "AAVA_LEAD_ID",
-                        "AAVA_ATTEMPT_ID",
-                    ]:
-                        resp = await self.ari_client.send_command(
-                            "GET",
-                            f"channels/{caller_channel_id}/variable",
-                            params={"variable": var_name},
-                            tolerate_statuses=[404],
-                        )
-                        if isinstance(resp, dict):
-                            value = (resp.get("value") or "").strip()
-                            if value:
-                                outbound_channel_vars[var_name] = value
-                    self._apply_outbound_session_metadata(session, outbound_channel_vars)
-                    resp = await self.ari_client.send_command(
-                        "GET",
-                        f"channels/{caller_channel_id}/variable",
-                        params={"variable": "AAVA_CUSTOM_VARS_JSON"},
-                        tolerate_statuses=[404],
-                    )
-                    if isinstance(resp, dict):
-                        raw = (resp.get("value") or "").strip()
-                        if raw:
-                            try:
-                                data = json.loads(raw)
-                                if isinstance(data, dict):
-                                    session.outbound_custom_vars = data
-                            except Exception:
-                                pass
-                    # Improve call history readability: store outbound phone as caller_name too.
-                    if session.caller_number and (session.caller_name or "").strip() in ("", self._outbound_extension_identity):
-                        session.caller_name = f"Outbound {session.caller_number}"
-                    await self._save_session(session)
+                    if not outbound_routing_error:
+                        outbound_channel_vars: Dict[str, str] = {}
+                        for var_name in [
+                            "AAVA_OUTBOUND_PHONE",
+                            "AAVA_CAMPAIGN_ID",
+                            "AAVA_LEAD_ID",
+                            "AAVA_ATTEMPT_ID",
+                        ]:
+                            resp = await self.ari_client.send_command(
+                                "GET",
+                                f"channels/{caller_channel_id}/variable",
+                                params={"variable": var_name},
+                                tolerate_statuses=[404],
+                            )
+                            if isinstance(resp, dict):
+                                value = (resp.get("value") or "").strip()
+                                if value:
+                                    outbound_channel_vars[var_name] = value
+
+                        if outbound_attempt_id and not outbound_channel_vars.get("AAVA_ATTEMPT_ID"):
+                            outbound_channel_vars["AAVA_ATTEMPT_ID"] = outbound_attempt_id
+                        if outbound_meta is None and outbound_channel_vars.get("AAVA_ATTEMPT_ID"):
+                            attempt_key = outbound_channel_vars["AAVA_ATTEMPT_ID"]
+                            outbound_attempt_id = attempt_key
+                            outbound_meta = self._outbound_attempt_meta_by_attempt_id.get(attempt_key)
+                            if outbound_meta is None and not oneshot:
+                                get_runtime_ctx = getattr(
+                                    getattr(self, "outbound_store", None),
+                                    "get_active_attempt_runtime_context",
+                                    None,
+                                )
+                                if callable(get_runtime_ctx):
+                                    try:
+                                        outbound_meta = await get_runtime_ctx(attempt_key)
+                                    except Exception:
+                                        outbound_meta = None
+                        if self._outbound_routing_snapshot_missing(outbound_meta):
+                            outbound_routing_error = (
+                                "outbound attempt routing snapshot unavailable on caller attach"
+                            )
+                        else:
+                            if isinstance(outbound_meta, dict):
+                                for var_name, meta_key in (
+                                    ("AAVA_CAMPAIGN_ID", "campaign_id"),
+                                    ("AAVA_LEAD_ID", "lead_id"),
+                                    ("AAVA_OUTBOUND_PHONE", "phone_number"),
+                                    ("AAVA_ATTEMPT_ID", "attempt_id"),
+                                ):
+                                    if not outbound_channel_vars.get(var_name):
+                                        fallback_val = str(outbound_meta.get(meta_key) or "").strip()
+                                        if fallback_val:
+                                            outbound_channel_vars[var_name] = fallback_val
+
+                            self._apply_outbound_session_metadata(session, outbound_channel_vars)
+                            resp = await self.ari_client.send_command(
+                                "GET",
+                                f"channels/{caller_channel_id}/variable",
+                                params={"variable": "AAVA_CUSTOM_VARS_JSON"},
+                                tolerate_statuses=[404],
+                            )
+                            if isinstance(resp, dict):
+                                raw = (resp.get("value") or "").strip()
+                                if raw:
+                                    try:
+                                        data = json.loads(raw)
+                                        if isinstance(data, dict):
+                                            session.outbound_custom_vars = data
+                                    except Exception:
+                                        pass
+                            # Improve call history readability: store outbound phone as caller_name too.
+                            if session.caller_number and (session.caller_name or "").strip() in ("", self._outbound_extension_identity):
+                                session.caller_name = f"Outbound {session.caller_number}"
+                            await self._save_session(session, require_current=True)
                 except Exception:
                     logger.debug("Failed to read outbound channel vars", call_id=caller_channel_id, exc_info=True)
+
+                if outbound_routing_error:
+                    failed_attempt_id = str(
+                        (outbound_meta or {}).get("attempt_id")
+                        or outbound_attempt_id
+                        or ""
+                    ).strip()
+                    logger.warning(
+                        "Outbound attempt routing snapshot missing on caller attach; failing closed",
+                        call_id=caller_channel_id,
+                        attempt_id=failed_attempt_id,
+                        campaign_id=str((outbound_meta or {}).get("campaign_id") or ""),
+                        lead_id=str((outbound_meta or {}).get("lead_id") or ""),
+                    )
+                    session.context_resolution_error = outbound_routing_error
+                    session.error_message = outbound_routing_error
+                    session.call_outcome = "failed"
+                    await self._save_session(session, require_current=True)
+                    await self._reject_outbound_answered_attempt(
+                        caller_channel_id,
+                        failed_attempt_id,
+                        outbound_meta,
+                        outbound_routing_error,
+                    )
+                    return
             
+            # Hydration may resume after teardown removed this admission owner.
+            if (session.cleanup_in_progress or session.cleanup_completed
+                    or await self.session_store.get_by_call_id(caller_channel_id) is not session):
+                return
+
             # Record call start time for duration tracking
             _call_start_times[caller_channel_id] = time.time()
             logger.debug("Recorded call start time", call_id=caller_channel_id)
@@ -7674,17 +8947,29 @@ class Engine:
                     )
                     return
 
+            if (session.cleanup_in_progress or session.cleanup_completed
+                    or await self.session_store.get_by_call_id(caller_channel_id) is not session):
+                return
+
             # P1: Resolve Audio Profile (profiles.* + contexts.* + channel var overrides)
             try:
                 await self._resolve_audio_profile(session, caller_channel_id)
             except Exception:
                 logger.debug("Audio profile resolution failed", call_id=caller_channel_id, exc_info=True)
 
+            if (session.cleanup_in_progress or session.cleanup_completed
+                    or await self.session_store.get_by_call_id(caller_channel_id) is not session):
+                return
+
             if getattr(session, "context_resolution_error", None):
                 await self._handle_provider_start_failure(session)
                 return
 
             if not await self._select_stasis_destination(session, caller_channel_id):
+                return
+
+            if (session.cleanup_in_progress or session.cleanup_completed
+                    or await self.session_store.get_by_call_id(caller_channel_id) is not session):
                 return
 
             # RCA: emit a deterministic per-call header snapshot for log-driven `agent rca`.
@@ -7695,7 +8980,7 @@ class Engine:
                     session,
                     replace_configured=True,
                 )
-                await self._save_session(session)
+                await self._save_session(session, require_current=True)
                 tp = getattr(session, "transport_profile", None)
                 tp_fmt = (
                     getattr(tp, "wire_encoding", None)
@@ -7771,6 +9056,10 @@ class Engine:
             except Exception:
                 logger.debug("Failed to emit RCA_CALL_START", call_id=caller_channel_id, exc_info=True)
             
+            if (session.cleanup_in_progress or session.cleanup_completed
+                    or await self.session_store.get_by_call_id(caller_channel_id) is not session):
+                return
+
             # Step 5: production engines use one selected transport lifecycle.
             # The explicit branches remain as compatibility for narrow fixtures
             # constructed with Engine.__new__ and are not used after start().
@@ -7783,7 +9072,7 @@ class Engine:
                     # Update session with ExternalMedia ID
                     session.external_media_id = external_media_id
                     session.status = "external_media_created"
-                    await self._save_session(session)
+                    await self._save_session(session, require_current=True)
                     logger.info("🎯 EXTERNAL MEDIA - ExternalMedia channel created, session updated", 
                                channel_id=caller_channel_id, 
                                external_media_id=external_media_id)
@@ -7796,7 +9085,7 @@ class Engine:
                             if added:
                                 attached = True
                                 session.pending_external_media_id = None
-                                await self._save_session(session)
+                                await self._save_session(session, require_current=True)
                                 logger.info(
                                     "🎯 EXTERNAL MEDIA - ExternalMedia channel added to bridge (direct attach)",
                                     external_media_id=external_media_id,
@@ -7870,7 +9159,7 @@ class Engine:
 
                 self.pending_websocket_channels.pop(media_channel_id, None)
                 session.status = "websocket_media_connected"
-                await self._save_session(session)
+                await self._save_session(session, require_current=True)
                 if (
                     await self._websocket_session_is_active(session)
                     and not session.provider_session_active
@@ -11881,7 +13170,7 @@ class Engine:
                     "talking_threshold": talking_thr,
                 }
             )
-            await self._save_session(session)
+            await self._save_session(session, require_current=True)
             if ok:
                 logger.info(
                     "Enabled TALK_DETECT for barge-in",
@@ -13040,6 +14329,8 @@ class Engine:
         if getattr(session, "routing_method", None) == "system_phone":
             return  # The gate records one minimal system-call row, including refused attempts.
         history_call_id = getattr(session, "history_call_id", None) or call_id
+        outbound_result, outbound_lead_state = self._outbound_session_completion(session)
+        outbound_outcome = outbound_result["outcome"]
         try:
             from src.core.call_history import MAX_CALL_TURNS, CallRecord, get_call_history_store_async
             
@@ -13189,17 +14480,26 @@ class Engine:
                         lead_id = str(getattr(session, "outbound_lead_id") or "")
                         if attempt_id:
                             amd = self._outbound_attempt_amd.get(attempt_id) if hasattr(self, "_outbound_attempt_amd") else None
-                            # Normalize final outcome (MVP: answered vs error)
-                            final_outcome = "answered_human"
-                            if (session.error_message or getattr(session, "voicemail_handoff_outcome", None)
-                                    in {"pending", "indeterminate"}):
-                                final_outcome = "error"
-                            elif self._session_was_transferred(session):
-                                final_outcome = "transferred"
-                            elif str(getattr(session, "call_outcome", "") or "") == "no_input_timeout":
-                                final_outcome = "no_input_timeout"
+                            final_outcome = outbound_outcome
 
-                            await self.outbound_store.finish_attempt(
+                            action_owner = getattr(session, "_outbound_action_owner", None)
+                            if action_owner:
+                                expected_meta = getattr(session, "_outbound_attempt_owner", None)
+                                current_meta = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+                                if current_meta is not expected_meta:
+                                    if (current_meta and current_meta.get("action_owner") == action_owner
+                                            and "completion_result" in current_meta):
+                                        await self._persist_outbound_completion(current_meta)
+                                    return
+                                completion = self._remember_outbound_completion(
+                                    call_id, attempt_id, expected_meta,
+                                    result={**outbound_result, "call_history_call_id": persisted_record_id},
+                                    lead_state=outbound_lead_state,
+                                )
+                                completion["completion_hangup_pending"] = False
+                                await self._persist_outbound_completion(completion)
+                                return
+                            finished = await self.outbound_store.finish_attempt(
                                 attempt_id,
                                 outcome=final_outcome,
                                 amd_status=(amd or {}).get("amd_status"),
@@ -13211,6 +14511,8 @@ class Engine:
                                 call_history_call_id=persisted_record_id,
                                 error_message=session.error_message,
                             )
+                            if finished in {"missing", "terminal_conflict", "not_owner"}:
+                                return
                             if lead_id:
                                 try:
                                     await self.outbound_store.set_lead_state(
@@ -13233,6 +14535,22 @@ class Engine:
             logger.debug("Call history module not available", call_id=call_id)
         except Exception as e:
             logger.debug("Failed to persist call history", call_id=call_id, error=str(e))
+
+        finally:
+            token = getattr(session, "_outbound_action_owner", None)
+            expected = getattr(session, "_outbound_attempt_owner", None)
+            attempt_id = str(getattr(session, "outbound_attempt_id", "") or "")
+            current = self._outbound_attempt_meta_by_attempt_id.get(attempt_id) if token else None
+            if token and expected is not None and current is expected and "completion_result" not in current:
+                # History persistence is best effort; the claimed attempt still
+                # needs truthful terminal persistence before Session retirement.
+                completion = self._remember_outbound_completion(
+                    call_id, attempt_id, expected,
+                    result=outbound_result,
+                    lead_state=outbound_lead_state,
+                )
+                completion["completion_hangup_pending"] = False
+                await self._persist_outbound_completion(completion)
 
     async def _audiosocket_handle_uuid(self, conn_id: str, uuid_str: str) -> bool:
         """Bind inbound AudioSocket connection to the caller channel via UUID."""
@@ -18480,6 +19798,10 @@ class Engine:
                             or isinstance(getattr(latest, "pending_deferred_transfer", None), dict)):
                         return False
                     async def delete_if_still_owned():
+                        # Yield once so already-queued routing/cleanup callbacks
+                        # run before final ownership admission (Python 3.12's
+                        # asyncio.wait_for no longer wraps coroutines in a Task).
+                        await asyncio.sleep(0)
                         latest = await self.session_store.get_by_call_id(call_id)
                         if (latest is not owner_session or locks.get(call_id) is not lock
                                 or call_id not in started or latest.cleanup_in_progress
@@ -21775,7 +23097,7 @@ class Engine:
             # Re-evaluate per-provider VAD decision after provider change
             use_local = self._should_use_local_vad(resolved_provider)
             session.enhanced_vad_enabled = bool(self.vad_manager) and use_local
-            await self._save_session(session)
+            await self._save_session(session, require_current=True)
             logger.info(
                 "AI provider override applied from channel variable",
                 channel_id=caller_channel_id,
@@ -21951,7 +23273,7 @@ class Engine:
                 "AI_CONTEXT is deprecated; use AI_AGENT with the Agent slug",
                 compatibility="display-name-first Agent lookup remains available in v7.4",
             )
-        await self._save_session(session)
+        await self._save_session(session, require_current=True)
         logger.debug(
             "Stored context_name in session",
             call_id=session.call_id,
@@ -21978,7 +23300,7 @@ class Engine:
             )
             session.context_resolution_error = message
             session.error_message = message
-            await self._save_session(session)
+            await self._save_session(session, require_current=True)
             logger.error(
                 "Requested YAML context is shadowed by authoritative agents.db",
                 call_id=session.call_id,
@@ -22014,7 +23336,7 @@ class Engine:
             )
             session.context_resolution_error = message
             session.error_message = message
-            await self._save_session(session)
+            await self._save_session(session, require_current=True)
             logger.error(
                 "Requested Agent could not be resolved",
                 call_id=session.call_id,
@@ -22025,7 +23347,7 @@ class Engine:
             return
         # Capture the identity that actually resolved, not the dialplan alias.
         session.agent_slug = canonical_agent_slug(getattr(no_input_context, "agent_slug", None)) if no_input_context else None
-        await self._save_session(session)
+        await self._save_session(session, require_current=True)
         Engine._publish_live_status_soon(self, "agent_resolved")
         # Resolve agent-scoped tools from the generation captured when the call
         # entered Stasis. A reload racing with routing cannot move this call to
@@ -22048,7 +23370,7 @@ class Engine:
             )
             session.context_resolution_error = message
             session.error_message = message
-            await self._save_session(session)
+            await self._save_session(session, require_current=True)
             logger.error(
                 "Requested Agent has an invalid tool policy",
                 call_id=session.call_id,
@@ -22058,7 +23380,9 @@ class Engine:
                 remediation="Open the Agent in the Agents UI and save a valid tool policy",
             )
             return
-        await self._save_session(session)
+        await self._save_session(session, require_current=True)
+        if session.cleanup_in_progress or session.cleanup_completed:
+            return
         # Call through the class so lightweight compatibility stubs that invoke
         # Engine._resolve_audio_profile directly do not need to grow this helper.
         await Engine._configure_no_input_watchdog(self, session, no_input_context)
@@ -22084,7 +23408,7 @@ class Engine:
                     session.email_recipient = getattr(email_ctx, "email_recipient", None)
                     session.email_from = getattr(email_ctx, "email_from", None)
                     session.email_enabled = getattr(email_ctx, "email_enabled", None)
-                    await self._save_session(session)
+                    await self._save_session(session, require_current=True)
             except Exception:
                 logger.debug(
                     "Failed to resolve per-agent email overrides for session",
@@ -22109,7 +23433,7 @@ class Engine:
                 # later pipeline-default logic doesn't override it.
                 if effective_session_provider(normalized, previous, self.providers) != previous:
                     self._assign_session_provider(session, normalized)
-                    await self._save_session(session)
+                    await self._save_session(session, require_current=True)
                     logger.info(
                         "Context/provider selection applied to session",
                         call_id=session.call_id,
@@ -22157,7 +23481,7 @@ class Engine:
             except ConfigValidationError as exc:
                 session.context_resolution_error = f"context_resolution_failed: {exc}"
                 session.error_message = session.context_resolution_error
-                await self._save_session(session)
+                await self._save_session(session, require_current=True)
                 logger.error(
                     "Selected provider has invalid settings",
                     call_id=session.call_id, provider=provider_name, error=str(exc),
@@ -22227,7 +23551,7 @@ class Engine:
                     )
                     session.context_resolution_error = message
                     session.error_message = message
-                    await self._save_session(session)
+                    await self._save_session(session, require_current=True)
                     logger.error(
                         "Wideband AudioSocket profile rejected on incompatible Asterisk",
                         call_id=session.call_id,
@@ -22244,7 +23568,7 @@ class Engine:
             # Note: context_name already stored earlier (before provider lookup)
             # so pipeline mode gets it even if provider not found
             
-            await self._save_session(session)
+            await self._save_session(session, require_current=True)
             
             # Store per-call provider overrides (do NOT mutate global provider templates).
             try:
@@ -22255,7 +23579,7 @@ class Engine:
                 session.provider_overrides["provider_input_sample_rate_hz"] = transport.provider_input_sample_rate
                 session.provider_overrides["provider_output_encoding"] = transport.provider_output_encoding
                 session.provider_overrides["provider_output_sample_rate_hz"] = transport.provider_output_sample_rate
-                await self._save_session(session)
+                await self._save_session(session, require_current=True)
             except Exception:
                 logger.debug(
                     "Failed to store transport overrides on session",
@@ -22289,7 +23613,7 @@ class Engine:
                         session.email_recipient = getattr(context_config, "email_recipient", None)
                         session.email_from = getattr(context_config, "email_from", None)
                         session.email_enabled = getattr(context_config, "email_enabled", None)
-                        await self._save_session(session)
+                        await self._save_session(session, require_current=True)
                     except Exception as exc:
                         logger.error(
                             "Failed to store context config for provider",
@@ -22374,7 +23698,7 @@ class Engine:
             session.connection_audio_playback_id = playback_id
             session.connection_audio_media_uri = normalized_uri
             session.connection_audio_started_ts = time.time()
-            await self._save_session(session)
+            await self._save_session(session, require_current=True)
             logger.info(
                 "Connection audio started",
                 call_id=session.call_id,
@@ -22418,7 +23742,7 @@ class Engine:
             session.connection_audio_media_uri = None
             session.connection_audio_started_ts = 0.0
             try:
-                await self._save_session(session)
+                await self._save_session(session, require_current=True)
             except Exception:
                 logger.debug(
                     "Failed to persist connection audio stop",
@@ -22547,7 +23871,7 @@ class Engine:
             
             # Store that we're using bridge MOH (for cleanup)
             session.music_snoop_channel_id = f"bridge-moh:{session.bridge_id}"
-            await self._save_session(session)
+            await self._save_session(session, require_current=True)
             
             logger.info(
                 "🎵 Background music started (bridge MOH)",
@@ -23769,7 +25093,7 @@ class Engine:
                 updated = True
 
         if updated:
-            await self._save_session(session)
+            await self._save_session(session, require_current=True)
  
         if not resolution.prepared:
             resolution.prepared = True
@@ -23803,7 +25127,7 @@ class Engine:
         session.effective_route = EffectiveRoute()
         session.pipeline_resolution_error = message
         session.error_message = message
-        await self._save_session(session)
+        await self._save_session(session, require_current=True)
         logger.error(
             "Explicit pipeline selection unavailable",
             call_id=session.call_id,
@@ -24689,7 +26013,7 @@ class Engine:
             return
 
         session.provider_failure_action_started = True
-        await self._save_session(session)
+        await self._save_session(session, require_current=True)
         await self._stop_connection_audio(session, reason="provider-start-failed")
 
         # VICIdial owns the customer leg and its final disposition. Never

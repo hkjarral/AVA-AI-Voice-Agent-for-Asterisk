@@ -796,6 +796,66 @@ provider is not started.
 
 ---
 
+## Outbound Post-Answer Safety-Net Verification Failed
+
+**Symptoms:** an answered outbound call hangs up before AMD or before AI attach
+with `outcome="error"` and one of these sanitized attempt error messages:
+
+- `outbound required channel variable <VAR> could not be confirmed after answer`
+- `outbound channel disappeared before AMD handoff while setting <VAR>`
+- `outbound campaign unavailable after answer`
+- `outbound voicemail setting is invalid after answer`
+- `outbound consent setting is invalid after answer`
+- `outbound consent timeout setting is invalid after answer`
+- `outbound attempt metadata unavailable after AMD`
+- `outbound consent was not accepted before HUMAN attach`
+- `outbound required channel variable <VAR> could not be confirmed before HUMAN attach`
+- `outbound channel disappeared before HUMAN attach while setting <VAR>`
+
+1. Search the AI Engine logs for the exact rejection and reconciliation markers
+   (these markers carry variable names and status codes, not variable values,
+   phone numbers, lead names, or `custom_vars` payloads; other engine logs such
+   as `Outbound originate` still include the dialed endpoint):
+
+   ```bash
+   docker compose -p asterisk-ai-voice-agent logs ai_engine 2>&1 \
+     | grep -Ei \
+       'Outbound call rejected|Outbound safety-net|outbound required channel variable|outbound consent was not accepted|outbound channel disappeared'
+   ```
+
+2. Distinguish the failure class:
+   - **HTTP 404 on a variable write:** a rejected POST alone does not prove
+     the channel disappeared. If read-back does not confirm channel loss, check
+     ARI and reverse-proxy routing or response handling before blaming a hangup.
+   - **Confirmed channel disappearance:** the far end hung up or Asterisk tore
+     down the Local channel leg between answer and AMD handoff. Verify trunk
+     signaling and `core show channels` timing in Asterisk.
+   - **HTTP 4xx (`400`/`409`) or unconfirmed read-back on required variables:**
+     verify ARI user permissions, Asterisk HTTP/ARI stability, and that no
+     reverse proxy is rewriting or redirecting `POST /ari/channels/*/variable`.
+   - **Campaign unavailable or invalid flag:** verify the campaign row still
+     exists in `outbound_campaigns` in the effective `CALL_HISTORY_DB_PATH`
+     database (default `/app/data/call_history.db`) and that
+     `voicemail_drop_enabled` / `consent_enabled` hold valid `0`/`1` values.
+   - **`outbound consent was not accepted before HUMAN attach`:** consent is
+     enabled on the campaign, but the dialplan returned `skipped` or an empty
+     `CONSENT_RESULT`. Regenerate and reload the `aava-outbound-amd` dialplan
+     snippet from **Call Scheduling → Setup Guide** and run
+     `asterisk -rx "dialplan reload"`.
+3. Rejected or unconfirmed write warnings on recoverable variables
+   (`AAVA_CAMPAIGN_ID`, `AAVA_LEAD_ID`, `AAVA_OUTBOUND_PHONE`) or optional
+   variables (`AAVA_LEAD_NAME`, `AAVA_AMD_OPTS`) do not abort calls unless
+   read-back confirms channel loss. A claimed HUMAN session receives recoverable
+   fields and its attempt ID from the current local action owner before
+   registration, even if the outbound-flag GET fails. Other outbound attach paths
+   can hydrate missing fields from attempt state or SQLite when attach-time reads
+   complete. A raised read, including malformed JSON in a successful ARI response,
+   can skip that later fallback and leave unseeded fields missing. Investigate
+   persistent warnings and verify ARI or reverse-proxy response formatting and
+   stability.
+
+---
+
 ## Debugging Tool Execution Issues
 
 **Tool execution** allows AI agents to perform actions like call transfers, hangups, and sending emails. When tools don't work, follow this debugging workflow.

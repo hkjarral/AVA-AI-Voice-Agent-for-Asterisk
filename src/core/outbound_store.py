@@ -22,6 +22,7 @@ import logging
 import os
 import sqlite3
 import threading
+import time
 import unicodedata
 import uuid
 import re
@@ -181,6 +182,12 @@ class ImportWarningRow:
     warning_reason: str
 
 
+# Give schema migration up to three 10-second lock waits before disabling it.
+_SCHEMA_INIT_ATTEMPTS = 3
+_SCHEMA_INIT_BUSY_TIMEOUT_MS = 10_000
+_SCHEMA_INIT_RETRY_DELAY_SECONDS = 0.1
+
+
 class OutboundStore:
     _CREATE_TABLES_SQL = [
         """
@@ -248,6 +255,8 @@ class OutboundStore:
             consent_dtmf TEXT,
             consent_result TEXT,
             context TEXT,
+            agent_routing_method TEXT,
+            action_owner TEXT,
             provider TEXT,
             call_history_call_id TEXT,
             error_message TEXT
@@ -261,7 +270,8 @@ class OutboundStore:
         # Absolute default so the outbound tables land in the same file as call history
         # regardless of CWD (matches CallHistoryStore's default) — see MED-C1.
         self._db_path = db_path or os.getenv("CALL_HISTORY_DB_PATH", "/app/data/call_history.db")
-        self._enabled = str(os.getenv("CALL_HISTORY_ENABLED", "true")).strip().lower() not in ("0", "false", "no")
+        self._configured_enabled = str(os.getenv("CALL_HISTORY_ENABLED", "true")).strip().lower() not in ("0", "false", "no")
+        self._enabled = self._configured_enabled
         self._lock = threading.Lock()
         self._initialized = False
 
@@ -269,27 +279,48 @@ class OutboundStore:
             self._init_db()
 
     def _init_db(self) -> None:
+        if self._initialized or not self._configured_enabled:
+            return
         try:
             db_dir = os.path.dirname(self._db_path)
             if db_dir:
                 Path(db_dir).mkdir(parents=True, exist_ok=True)
             with self._lock:
-                conn = self._get_connection()
-                try:
-                    cur = conn.cursor()
-                    for stmt in self._CREATE_TABLES_SQL:
-                        cur.execute(stmt)
-                    from .oneshot_jobs import create_tables as create_oneshot_jobs
-                    create_oneshot_jobs(conn)
-                    self._ensure_schema_sync(conn)
-                    conn.commit()
-                    self._initialized = True
-                    logger.info("Outbound dialer tables initialized", db_path=self._db_path)
-                finally:
-                    conn.close()
+                if self._initialized:
+                    return
+                self._enabled = False
+                for attempt in range(_SCHEMA_INIT_ATTEMPTS):
+                    try:
+                        conn = self._get_connection()
+                        try:
+                            conn.execute(f"PRAGMA busy_timeout={_SCHEMA_INIT_BUSY_TIMEOUT_MS}")
+                            cur = conn.cursor()
+                            for stmt in self._CREATE_TABLES_SQL:
+                                cur.execute(stmt)
+                            from .oneshot_jobs import create_tables as create_oneshot_jobs
+                            create_oneshot_jobs(conn)
+                            self._ensure_schema_sync(conn)
+                            conn.commit()
+                            self._initialized = True
+                            self._enabled = True
+                            logger.info("Outbound dialer tables initialized", db_path=self._db_path)
+                            return
+                        finally:
+                            conn.close()
+                    except sqlite3.OperationalError as exc:
+                        locked = getattr(exc, "sqlite_errorcode", None) in {
+                            sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED,
+                        } or "locked" in str(exc).lower()
+                        if not locked or attempt + 1 >= _SCHEMA_INIT_ATTEMPTS:
+                            raise
+                        time.sleep(_SCHEMA_INIT_RETRY_DELAY_SECONDS)
         except Exception as exc:
             logger.error("Failed to initialize outbound tables", error=str(exc), exc_info=True)
-            self._enabled = False
+            # A newer cached retry may have succeeded while failure logging
+            # yielded. Publish failure under the same readiness lock.
+            with self._lock:
+                if not self._initialized:
+                    self._enabled = False
 
     def _ensure_schema_sync(self, conn: sqlite3.Connection) -> None:
         """
@@ -341,11 +372,73 @@ class OutboundStore:
                 cur.execute("ALTER TABLE outbound_attempts ADD COLUMN consent_result TEXT")
             if "context" not in acols:
                 cur.execute("ALTER TABLE outbound_attempts ADD COLUMN context TEXT")
+            if "agent_routing_method" not in acols:
+                cur.execute("SAVEPOINT outbound_attempt_routing_snapshot")
+                try:
+                    cur.execute("ALTER TABLE outbound_attempts ADD COLUMN agent_routing_method TEXT")
+                    if (
+                        {"ended_at_utc", "lead_id", "campaign_id"}.issubset(acols)
+                        and {"context_override", "campaign_id"}.issubset(lcols)
+                    ):
+                        # Backfill unfinished attempts from the routing in effect at
+                        # migration time so later campaign edits cannot rebind them.
+                        cur.execute(
+                            """
+                            UPDATE outbound_attempts
+                            SET agent_routing_method = (
+                                SELECT
+                                    CASE
+                                        WHEN LOWER(TRIM(COALESCE(
+                                            CASE
+                                                WHEN TRIM(COALESCE(l.context_override, '')) != ''
+                                                THEN l.agent_routing_method
+                                                ELSE c.agent_routing_method
+                                            END,
+                                            ''
+                                        ))) IN ('ai_agent', 'ai_context')
+                                        THEN LOWER(TRIM(
+                                            CASE
+                                                WHEN TRIM(COALESCE(l.context_override, '')) != ''
+                                                THEN l.agent_routing_method
+                                                ELSE c.agent_routing_method
+                                            END
+                                        ))
+                                        ELSE 'ai_context'
+                                    END
+                                FROM outbound_leads l
+                                JOIN outbound_campaigns c ON c.id = l.campaign_id
+                                WHERE l.id = outbound_attempts.lead_id
+                                  AND c.id = outbound_attempts.campaign_id
+                                LIMIT 1
+                            )
+                            WHERE ended_at_utc IS NULL
+                              AND agent_routing_method IS NULL
+                            """
+                        )
+                except Exception:
+                    cur.execute("ROLLBACK TO SAVEPOINT outbound_attempt_routing_snapshot")
+                    cur.execute("RELEASE SAVEPOINT outbound_attempt_routing_snapshot")
+                    raise
+                else:
+                    cur.execute("RELEASE SAVEPOINT outbound_attempt_routing_snapshot")
+            if "action_owner" not in acols:
+                cur.execute("ALTER TABLE outbound_attempts ADD COLUMN action_owner TEXT")
             if "provider" not in acols:
                 cur.execute("ALTER TABLE outbound_attempts ADD COLUMN provider TEXT")
         except Exception:
-            # Never fail startup due to a best-effort migration.
+            # The snapshot column is required by every new attempt INSERT.
+            # Do not cache a ready store after its atomic migration rolled back.
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(outbound_attempts)")}
+            if not {"agent_routing_method", "action_owner"}.issubset(columns):
+                raise
             logger.debug("Outbound schema migration failed (non-fatal)", exc_info=True)
+
+        # Build this only after legacy databases acquire action_owner. Let an
+        # index failure reach the bounded initialization retry/readiness gate.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_outbound_attempts_action_owner_id "
+            "ON outbound_attempts(id) WHERE action_owner IS NOT NULL"
+        )
 
     def _get_connection(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self._db_path, timeout=30.0, check_same_thread=False)
@@ -746,12 +839,14 @@ class OutboundStore:
                         leads_repaired += int(cur.rowcount or 0)
                     rows = conn.execute(
                         """
-                        SELECT id, lead_id, started_at_utc
+                        SELECT id, lead_id, started_at_utc, action_owner
                         FROM outbound_attempts
                         WHERE ended_at_utc IS NULL
                         """
                     ).fetchall()
                     for r in rows:
+                        if r["action_owner"] is not None:
+                            continue
                         if str(r["id"]) in excluded:
                             continue
                         started_raw = str(r["started_at_utc"] or "")
@@ -769,10 +864,10 @@ class OutboundStore:
                         conn.execute(
                             """
                             UPDATE outbound_attempts
-                            SET ended_at_utc = ?,
+                            SET ended_at_utc = ?, action_owner=NULL,
                                 outcome = COALESCE(outcome, 'error'),
                                 error_message = COALESCE(error_message, 'stale attempt cleanup (engine restart or pre-answer failure)')
-                            WHERE id = ? AND ended_at_utc IS NULL
+                            WHERE id = ? AND ended_at_utc IS NULL AND action_owner IS NULL
                             """,
                             (now, attempt_id),
                         )
@@ -943,6 +1038,108 @@ class OutboundStore:
                     conn.close()
 
         return await self._run(_sync)
+
+    async def admit_human_attempt(
+        self, lead_id: str, attempt_id: str, *, action_owner: Optional[str] = None, channel_id: Optional[str] = None,
+    ) -> str:
+        return await self._claim_attempt_action(lead_id, attempt_id, action_owner, channel_id, human=True)
+
+    async def claim_machine_attempt(self, lead_id: str, attempt_id: str, action_owner: str, *, channel_id: str) -> str:
+        return await self._claim_attempt_action(lead_id, attempt_id, action_owner, channel_id, human=False)
+
+    async def _claim_attempt_action(
+        self, lead_id: str, attempt_id: str, action_owner: Optional[str], channel_id: Optional[str], *, human: bool,
+    ) -> str:
+        """Commit one current-generation action before releasing the DB lock."""
+        if not self._enabled:
+            raise RuntimeError("OutboundStore unavailable for action admission")
+        if action_owner is not None and not re.fullmatch(r"[0-9a-f]{32}:[0-9a-f]{32}", action_owner):
+            raise ValueError("Invalid outbound action owner")
+
+        if action_owner and not str(channel_id or "").strip():
+            raise ValueError("Outbound action requires its actual channel")
+        def _sync():
+            with self._lock:
+                conn = self._get_connection()
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                    row = conn.execute(
+                        """
+                        SELECT l.state, l.leased_until_utc, l.last_attempt_at_utc,
+                               a.started_at_utc, a.ended_at_utc, a.action_owner,
+                               a.id AS attempt_id,
+                               (SELECT latest.id FROM outbound_attempts latest
+                                WHERE latest.lead_id=l.id
+                                ORDER BY latest.started_at_utc DESC, latest.rowid DESC LIMIT 1) AS latest_attempt_id
+                        FROM outbound_leads l
+                        LEFT JOIN outbound_attempts a ON a.id=? AND a.lead_id=l.id AND a.campaign_id=l.campaign_id
+                        WHERE l.id=?
+                        """, (attempt_id, lead_id),
+                    ).fetchone()
+                    if (row is None or row["attempt_id"] != attempt_id
+                            or row["latest_attempt_id"] != attempt_id or row["ended_at_utc"] is not None
+                            or row["last_attempt_at_utc"] != row["started_at_utc"]):
+                        return "retired"
+                    prior_owner = row["action_owner"]
+                    if prior_owner:
+                        # Another boot may still be live on a peer Engine. Never take over.
+                        return "busy"
+                    if row["state"] == "canceled":
+                        return "canceled"
+                    allowed = {"dialing", "amd_pending", "in_progress"} if human else {"dialing", "amd_pending"}
+                    if row["state"] not in allowed or row["leased_until_utc"] is not None:
+                        return "retired"
+                    if action_owner:
+                        changed = conn.execute(
+                            "UPDATE outbound_attempts SET action_owner=?, ari_channel_id=? WHERE id=? AND ended_at_utc IS NULL AND action_owner IS NULL",
+                            (action_owner, channel_id, attempt_id),
+                        )
+                        if changed.rowcount != 1:
+                            return "retired"
+                    if human:
+                        conn.execute(
+                            "UPDATE outbound_leads SET state='in_progress', last_outcome='answered_human', leased_until_utc=NULL, updated_at_utc=? WHERE id=?",
+                            (_utcnow_iso(), lead_id),
+                        )
+                    conn.commit()
+                    return "admitted" if human else "claimed"
+                finally:
+                    conn.close()
+        return await self._run(_sync)
+
+    async def release_attempt_action(self, attempt_id: str, action_owner: str) -> None:
+        if not self._enabled:
+            raise RuntimeError("OutboundStore unavailable for action release")
+        def _sync():
+            with self._lock:
+                conn = self._get_connection()
+                try:
+                    conn.execute("UPDATE outbound_attempts SET action_owner=NULL WHERE id=? AND action_owner=?", (attempt_id, action_owner))
+                    conn.commit()
+                finally:
+                    conn.close()
+        await self._run(_sync)
+
+    async def list_attempt_action_owners(
+        self, *, limit: int = 100, after_attempt_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        if not self._enabled:
+            raise RuntimeError("OutboundStore unavailable for action recovery")
+        page_limit = max(1, min(100, int(limit)))
+        cursor = str(after_attempt_id or "")
+        def _sync():
+            with self._lock:
+                conn = self._get_connection()
+                try:
+                    return [dict(row) for row in conn.execute(
+                        "SELECT id AS attempt_id, ari_channel_id AS channel_id, action_owner "
+                        "FROM outbound_attempts WHERE action_owner IS NOT NULL AND id>? "
+                        "ORDER BY id ASC LIMIT ?", (cursor, page_limit),
+                    )]
+                finally:
+                    conn.close()
+        return await self._run(_sync)
+
 
     async def set_lead_state(
         self,
@@ -1432,6 +1629,11 @@ class OutboundStore:
                         UPDATE outbound_leads
                         SET state='canceled', updated_at_utc=?
                         WHERE id=? AND state IN ('pending','leased','dialing','amd_pending')
+                          AND NOT EXISTS (
+                              SELECT 1 FROM outbound_attempts a
+                              WHERE a.lead_id=outbound_leads.id AND a.ended_at_utc IS NULL AND a.action_owner IS NOT NULL
+                                AND a.rowid=(SELECT rowid FROM outbound_attempts WHERE lead_id=outbound_leads.id ORDER BY started_at_utc DESC,rowid DESC LIMIT 1)
+                          )
                         """,
                         (now, lead_id),
                     )
@@ -1463,6 +1665,11 @@ class OutboundStore:
                             leased_until_utc=NULL,
                             updated_at_utc=?
                         WHERE id=? AND state NOT IN ('in_progress','amd_pending')
+                          AND NOT EXISTS (
+                              SELECT 1 FROM outbound_attempts a
+                              WHERE a.lead_id=outbound_leads.id AND a.ended_at_utc IS NULL
+                                AND a.action_owner IS NOT NULL
+                          )
                         """,
                         (now, lead_id),
                     )
@@ -1489,6 +1696,14 @@ class OutboundStore:
             with self._lock:
                 conn = self._get_connection()
                 try:
+                    conn.execute("BEGIN IMMEDIATE")
+                    claimed = conn.execute(
+                        "SELECT 1 FROM outbound_attempts WHERE lead_id=? "
+                        "AND ended_at_utc IS NULL AND action_owner IS NOT NULL LIMIT 1",
+                        (lead_id,),
+                    ).fetchone()
+                    if claimed is not None:
+                        return False
                     m = (mode or "redial").strip().lower()
                     if m == "reset":
                         # Reset completely: delete attempts and reset lead counters/state.
@@ -1695,9 +1910,16 @@ class OutboundStore:
         *,
         context: Optional[str] = None,
         provider: Optional[str] = None,
+        routing_method: Optional[str] = None,
     ) -> str:
         if not self._enabled:
             raise RuntimeError("OutboundStore disabled")
+
+        explicit_routing_method = (
+            _normalize_agent_routing_method(routing_method)
+            if _as_str(routing_method).strip()
+            else None
+        )
 
         def _sync():
             attempt_id = str(uuid.uuid4())
@@ -1705,12 +1927,49 @@ class OutboundStore:
             with self._lock:
                 conn = self._get_connection()
                 try:
+                    snapshot_routing_method = explicit_routing_method
+                    if snapshot_routing_method is None:
+                        routing_row = conn.execute(
+                            """
+                            SELECT
+                                l.context_override AS lead_context_override,
+                                l.agent_routing_method AS lead_agent_routing_method,
+                                c.agent_routing_method AS campaign_agent_routing_method
+                            FROM outbound_leads l
+                            JOIN outbound_campaigns c ON c.id = l.campaign_id
+                            WHERE l.id = ? AND c.id = ?
+                            LIMIT 1
+                            """,
+                            (lead_id, campaign_id),
+                        ).fetchone()
+                        if routing_row is not None:
+                            lead_override = _as_str(
+                                routing_row["lead_context_override"]
+                            ).strip()
+                            raw_method = (
+                                routing_row["lead_agent_routing_method"]
+                                if lead_override
+                                else routing_row["campaign_agent_routing_method"]
+                            )
+                            snapshot_routing_method = _normalize_agent_routing_method(
+                                raw_method, "ai_context"
+                            )
                     conn.execute(
                         """
-                        INSERT INTO outbound_attempts (id, campaign_id, lead_id, started_at_utc, context, provider)
-                        VALUES (?, ?, ?, ?, ?, ?)
+                        INSERT INTO outbound_attempts (
+                            id, campaign_id, lead_id, started_at_utc, context, agent_routing_method, provider
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
                         """,
-                        (attempt_id, campaign_id, lead_id, now, context, provider),
+                        (
+                            attempt_id,
+                            campaign_id,
+                            lead_id,
+                            now,
+                            context,
+                            snapshot_routing_method,
+                            provider,
+                        ),
                     )
                     conn.commit()
                 finally:
@@ -1735,17 +1994,20 @@ class OutboundStore:
                         """
                         SELECT
                             a.id AS attempt_id,
+                            a.started_at_utc, a.action_owner,
                             a.campaign_id,
                             a.lead_id,
                             a.context,
+                            a.agent_routing_method AS attempt_agent_routing_method,
                             a.provider,
                             a.ari_channel_id AS channel_id,
+                            a.amd_status, a.amd_cause,
                             l.phone_number,
                             l.name AS lead_name,
-                            l.custom_vars_json,
-                            l.agent_routing_method
+                            l.custom_vars_json
                         FROM outbound_attempts a
                         JOIN outbound_leads l ON l.id = a.lead_id
+                        JOIN outbound_campaigns c ON c.id = a.campaign_id
                         WHERE a.id = ?
                           AND a.ended_at_utc IS NULL
                         LIMIT 1
@@ -1755,6 +2017,13 @@ class OutboundStore:
                     if row is None:
                         return None
                     result = dict(row)
+                    try:
+                        started = datetime.fromisoformat(str(result.pop("started_at_utc")).replace("Z", "+00:00"))
+                        if started.tzinfo is None:
+                            started = started.replace(tzinfo=timezone.utc)
+                        result["created_at_ts"] = started.timestamp()
+                    except (TypeError, ValueError):
+                        result["created_at_ts"] = 0.0
                     raw_custom_vars = str(
                         result.pop("custom_vars_json", "{}") or "{}"
                     )
@@ -1768,32 +2037,41 @@ class OutboundStore:
                     else:
                         result["custom_vars_valid"] = True
                     result["custom_vars"] = custom_vars
-                    result["routing_method"] = _normalize_agent_routing_method(
-                        result.pop("agent_routing_method", None)
+                    attempt_routing_method = (
+                        _as_str(result.pop("attempt_agent_routing_method", None))
+                        .strip()
+                        .lower()
                     )
+                    if attempt_routing_method in {"ai_agent", "ai_context"}:
+                        result["routing_method"] = attempt_routing_method
+                        result["routing_snapshot_missing"] = False
+                    else:
+                        result["routing_method"] = None
+                        result["routing_snapshot_missing"] = True
                     return result
                 finally:
                     conn.close()
 
         return await self._run(_sync)
 
-    async def set_attempt_channel(self, attempt_id: str, channel_id: str) -> None:
+    async def set_attempt_channel(self, attempt_id: str, channel_id: str) -> bool:
         if not self._enabled:
-            return
+            return False
 
         def _sync():
             with self._lock:
                 conn = self._get_connection()
                 try:
-                    conn.execute(
-                        "UPDATE outbound_attempts SET ari_channel_id=? WHERE id=?",
+                    changed = conn.execute(
+                        "UPDATE outbound_attempts SET ari_channel_id=? WHERE id=? AND action_owner IS NULL AND ended_at_utc IS NULL",
                         (channel_id, attempt_id),
                     )
                     conn.commit()
+                    return changed.rowcount == 1
                 finally:
                     conn.close()
 
-        await self._run(_sync)
+        return await self._run(_sync)
 
     async def set_attempt_gate_result(
         self,
@@ -1862,9 +2140,11 @@ class OutboundStore:
         call_history_call_id: Optional[str] = None,
         error_message: Optional[str] = None,
         only_if_unfinished: bool = False,
-    ) -> None:
+        expected_action_owner: Optional[str] = None,
+        expected_action_channel: Optional[str] = None,
+    ) -> str:
         if not self._enabled:
-            return
+            raise RuntimeError("OutboundStore unavailable for terminal persistence")
 
         def _sync():
             now_dt = datetime.now(timezone.utc)
@@ -1886,10 +2166,10 @@ class OutboundStore:
                             duration_seconds = max(0, int((now_dt - started).total_seconds()))
                     except Exception:
                         duration_seconds = None
-                    conn.execute(
+                    changed = conn.execute(
                         """
                         UPDATE outbound_attempts
-                        SET ended_at_utc=?,
+                        SET ended_at_utc=?, action_owner=NULL,
                             duration_seconds=COALESCE(?, duration_seconds),
                             outcome=?,
                             amd_status=?,
@@ -1901,7 +2181,9 @@ class OutboundStore:
                             call_history_call_id=?,
                             error_message=?
                         WHERE id=?
-                        """ + (" AND ended_at_utc IS NULL" if only_if_unfinished else ""),
+                        """ + (" AND ended_at_utc IS NULL" if only_if_unfinished else "")
+                        + (" AND action_owner=?" if expected_action_owner is not None else " AND action_owner IS NULL")
+                        + (" AND ari_channel_id=?" if expected_action_channel is not None else ""),
                         (
                             now,
                             duration_seconds,
@@ -1915,20 +2197,51 @@ class OutboundStore:
                             call_history_call_id,
                             error_message,
                             attempt_id,
+                            *([expected_action_owner] if expected_action_owner is not None else []),
+                            *([expected_action_channel] if expected_action_channel is not None else []),
                         ),
                     )
+                    if changed.rowcount == 1:
+                        conn.commit()
+                        return "committed"
+                    prior = conn.execute("SELECT * FROM outbound_attempts WHERE id=?", (attempt_id,)).fetchone()
+                    if prior is None:
+                        return "missing"
+                    if ((prior["action_owner"] is not None and prior["action_owner"] != expected_action_owner)
+                            or (expected_action_channel is not None and prior["ari_channel_id"] != expected_action_channel)):
+                        return "not_owner"
+                    if prior["ended_at_utc"] is None:
+                        return "not_owner"
+                    same = all(prior[field] == value for field, value in {
+                        "outcome": outcome, "amd_status": amd_status, "amd_cause": amd_cause,
+                        "call_history_call_id": call_history_call_id, "error_message": error_message,
+                    }.items()) and all(value is None or prior[field] == value for field, value in {
+                        "consent_dtmf": consent_dtmf, "consent_result": consent_result,
+                        "context": context, "provider": provider,
+                    }.items())
+                    if prior["action_owner"] == expected_action_owner and expected_action_owner is not None:
+                        conn.execute("UPDATE outbound_attempts SET action_owner=NULL WHERE id=? AND action_owner=? AND ended_at_utc IS NOT NULL", (attempt_id, expected_action_owner))
                     conn.commit()
+                    return "already_committed" if same else "terminal_conflict"
                 finally:
                     conn.close()
 
-        await self._run(_sync)
+        return await self._run(_sync)
 
 
 _outbound_store: Optional[OutboundStore] = None
+_outbound_store_creation_lock = threading.Lock()
 
 
 def get_outbound_store() -> OutboundStore:
     global _outbound_store
-    if _outbound_store is None:
-        _outbound_store = OutboundStore()
-    return _outbound_store
+    # Admin worker lookups may enter concurrently on the first request. Publish
+    # one constructed owner; cached retries retain their own readiness lock.
+    with _outbound_store_creation_lock:
+        if _outbound_store is None:
+            _outbound_store = OutboundStore()
+            return _outbound_store
+        store = _outbound_store
+    if store._configured_enabled and not store._initialized:
+        store._init_db()
+    return store

@@ -99,6 +99,73 @@ See `docs/Configuration-Reference.md` for the full list and semantics. The most 
 - Oversized or non-serializable context also fails before ARI origination. AAVA
   records an actionable error without logging the context value.
 
+### Post-answer safety-net verification
+
+After an outbound call answers and `AAVA_CUSTOM_VARS_JSON` (when nonempty) is
+confirmed, AAVA refreshes channel variables before handing the channel to the
+`aava-outbound-amd` dialplan context. Every write is classified as confirmed
+(actual HTTP 2xx), rejected (actual HTTP 4xx or a known pre-dispatch transport
+failure, which may report status 503), or indeterminate (actual HTTP 3xx/5xx or
+response loss after dispatch). Indeterminate writes use read-back and at most
+one bounded retry, without logging variable values. Initial POSTs retain their
+existing ARI transport deadlines.
+After each required variable's POST, its follow-up read-backs and the one retry
+POST share a two-second elapsed budget. Recoverable and optional writes before
+AMD instead share one two-second elapsed window, starting with the first
+non-required write; later read-backs and retry POSTs use only its remaining time.
+Expiry leaves the state unconfirmed without another read-back or retry. HTTP `404` alone does not prove channel loss: a read-back must
+confirm that the channel is missing before channel-disappearance cleanup applies.
+
+HUMAN attachment and MACHINE actions require an atomic claim of the current unfinished attempt and active, unleased lead. If cancellation or replacement wins first, the engine stops the old call without attaching AI, playing voicemail or rewriting the canceled/replacement lead. Once an action claim commits, operator cancellation is refused and stale cleanup protects the claim within its database transaction. An unavailable admission store fails closed.
+
+The claim records the actual channel and transfers to the registered session or terminal-persistence owner. Restart recovery never replays an uncertain claimed action. A claim belonging to another Engine boot remains protected while its channel is live or its existence is uncertain; cleanup requires independently confirmed absence of that exact claimed channel and a transactional token/channel match. Ambiguous live ownership may require an operator hangup or drain; cleanup still requires independently confirmed absence of the claimed channel before reclaiming capacity. Classified writes and read-back logs omit response bodies and exception details. Read-back error text stays internal for channel-loss classification.
+
+Deploy claim-aware Engine and Admin Store code together. When Engines share an
+outbound database, pause campaigns and drain outbound calls on every Engine
+before changing versions. Older processes do not honor action claims, so an active
+mixed-version rollout does not provide this cancellation and cleanup coordination.
+
+The variable tiers are:
+
+- **Required** (must confirm or reconcile; fails closed with `outcome="error"`,
+  `lead_state="failed"`, and idempotent hangup without calling
+  `continueInDialplan` or starting an AI session):
+  - `AAVA_OUTBOUND` (`"1"`) and `AAVA_ATTEMPT_ID`
+  - Agent routing variables (`AI_AGENT` + `AI_CONTEXT` for `ai_agent`; `AI_CONTEXT`
+    for legacy `ai_context`)
+  - `AAVA_VM_ENABLED` (plus strict campaign lookup and decoding of
+    `voicemail_drop_enabled` and `consent_enabled`)
+  - When `consent_enabled` is enabled: `AAVA_CONSENT_ENABLED="1"` (with explicit
+    read-back confirmation), `AAVA_CONSENT_TIMEOUT`, and `AAVA_CONSENT_PLAYBACK`
+- **Recoverable** (warns with variable name and HTTP status only on rejected or
+  unconfirmed writes; aborts fail-closed only on confirmed channel disappearance):
+  - `AAVA_CAMPAIGN_ID`, `AAVA_LEAD_ID`, and `AAVA_OUTBOUND_PHONE`. Missing
+    values and the attempt ID are seeded from the current local action owner
+    before registering a claimed HUMAN session, even if the outbound-flag GET
+    fails. Other outbound attach paths can hydrate missing values from attempt
+    metadata or SQLite when attach-time variable reads complete. If a read raises
+    (for example, malformed JSON in a successful ARI response), that later fallback
+    can be skipped; attach can continue without fields that were not seeded.
+- **Optional** (warns without raw values on rejected or unconfirmed writes;
+  aborts fail-closed only on confirmed channel disappearance):
+  - `AAVA_LEAD_NAME`, `AAVA_AMD_OPTS`, and `AAVA_CONSENT_ENABLED="0"` /
+    `AAVA_CONSENT_TIMEOUT` when consent is disabled.
+
+When the channel returns from AMD (`outbound_amd`), AAVA also recovers attempt
+and campaign routing metadata from SQLite if an engine restart occurred during
+AMD, enforces enabled consent fail-closed (blocking `"skipped"` or empty
+`consent_result` from attaching to AI), verifies `AAVA_OUTBOUND` and Agent
+routing writes before HUMAN attach, and routes `continueInDialplan` rejections,
+`consent_denied`, and `consent_timeout` through idempotent terminal completion
+with forced-hangup retries.
+
+The additive `outbound_attempts.agent_routing_method` snapshot migration and
+unfinished-attempt backfill, plus the nullable `outbound_attempts.action_owner`
+column, must succeed before the store is ready and leads can be leased.
+Transient SQLite initialization locks receive bounded retries. If
+initialization still fails, outbound storage remains unavailable; a later store
+lookup can retry initialization on the same cached configured store.
+
 ## Testing Checklist (New User)
 
 Use a local extension (e.g., `2765`) and an external number (E.164) to validate:

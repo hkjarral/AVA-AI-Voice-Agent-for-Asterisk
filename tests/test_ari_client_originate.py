@@ -127,3 +127,22 @@ async def test_continue_does_not_follow_redirect_or_report_acceptance():
         assert seen == ['continue']
     finally:
         await runner.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_4xx_body_read_failure_keeps_rejection_status():
+    import aiohttp
+
+    class _RejectedUnreadable(_Response):
+        status = 400
+
+        async def text(self):
+            raise aiohttp.ClientPayloadError('body lost')
+
+    client = ARIClient.__new__(ARIClient)
+    client.http_url = 'http://asterisk.invalid/ari'
+    client.http_session = Mock()
+    client.http_session.request.return_value = _RejectedUnreadable()
+    result = await client.send_command('POST', 'channels/c1/variable', allow_redirects=False)
+    assert result['status'] == 400
+    assert await client.set_channel_var_result('c1', 'AMD', 'on') == (False, 400)
