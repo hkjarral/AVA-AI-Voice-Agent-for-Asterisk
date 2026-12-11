@@ -110,6 +110,8 @@ async def test_outbound_store_recovers_active_attempt_lead_context(tmp_path, mon
         "context": "sales",
         "provider": "deepgram",
         "channel_id": None,
+        "amd_status": None,
+        "amd_cause": None,
         "phone_number": "+15551230021",
         "lead_name": "Alice",
         "custom_vars_valid": True,
