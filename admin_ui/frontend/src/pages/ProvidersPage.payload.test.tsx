@@ -63,6 +63,8 @@ it.each([
     fireEvent.change(within(dialog).getByPlaceholderText('acme_google_live'), {target: {value: 'desk'}});
     fireEvent.change(within(dialog).getByRole('option', {name: 'Select capability...'}).closest('select')!, {target: {value: capability}});
     fireEvent.change(within(dialog).getByRole('option', {name: label}).closest('select')!, {target: {value: type}});
+    expect(within(dialog).getByRole('option', {name: 'Select capability...'}).closest('select')).toHaveValue(capability);
+    expect(within(dialog).queryByRole('option', {name: 'OpenAI Realtime'})).toBeNull();
     fireEvent.click(within(dialog).getByRole('button', {name: 'Create provider'}));
 
     await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/config/yaml', expect.any(Object)));

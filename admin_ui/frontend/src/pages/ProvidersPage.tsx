@@ -125,6 +125,7 @@ const ProvidersPage: React.FC = () => {
         initial: () => ({}), load: async () => ({}), active: !!editingProvider, preservesSectionNavigation: true, save: handleSaveProvider,
     });
     const providerForm = form.value ?? {};
+    const isFullProviderDraft = isFullAgentProvider(providerForm, providerForm.name || editingProvider || undefined);
     const setProviderForm = form.setValue;
     const [lastSave,setLastSave] = useState<SaveResult>();
     async function closeEditor() {
@@ -670,7 +671,7 @@ const ProvidersPage: React.FC = () => {
             throw new Error('Provider name is required.');
         }
 
-        const isFull = isFullAgentProvider(providerForm, providerForm.name);
+        const isFull = isFullProviderDraft;
         let fullAgentKind: string | null = null;
         let finalName = (providerForm.name || '').toLowerCase();
         let capabilities = Array.isArray(providerForm.capabilities) ? providerForm.capabilities : [];
@@ -1250,7 +1251,7 @@ const ProvidersPage: React.FC = () => {
                                 Test connection
                             </button>
             );return <ProviderEditor
-                backTo={`/providers?tab=${isFullAgentProvider(config.providers?.[editingProvider||''],editingProvider||'')?'full':'modular'}`} page={providerPage} name={providerLabel(editingProvider||'',providerForm)} pills={<><StatusBadge>{isFullAgentProvider(providerForm,editingProvider||'')?`Full agent · ${providerForm.type||'Provider'}`:(providerForm.type||'Provider')}</StatusBadge>{config.default_provider===editingProvider&&<StatusBadge tone="abandoned">Default</StatusBadge>}</>}
+                backTo={`/providers?tab=${isFullAgentProvider(config.providers?.[editingProvider||''],editingProvider||'')?'full':'modular'}`} page={providerPage} name={providerLabel(editingProvider||'',providerForm)} pills={<><StatusBadge>{isFullProviderDraft?`Full agent · ${providerForm.type||'Provider'}`:(providerForm.type||'Provider')}</StatusBadge>{config.default_provider===editingProvider&&<StatusBadge tone="abandoned">Default</StatusBadge>}</>}
                 isOpen={!!editingProvider}
                 headerActions={isNewProvider ? <div className="flex flex-wrap items-center gap-2">
                     <Button loading={form.saving} onClick={()=>void form.save()}>Create provider</Button>
@@ -1319,7 +1320,7 @@ const ProvidersPage: React.FC = () => {
                                     spellCheck={false}
                                 />
                             </div>
-                            {isFullAgentProvider(providerForm) && (
+                            {isFullProviderDraft && (
                                 <div className="space-y-2">
                                     <div className="flex items-center gap-1.5">
                                         <Field className="text-sm font-medium" label={<>Provider Type</>} help={
@@ -1417,7 +1418,7 @@ const ProvidersPage: React.FC = () => {
                         </div>
                     </div>
 
-                    {!isFullAgentProvider(providerForm) && (
+                    {!isFullProviderDraft && (
                         <div className="rounded-lg border border-border bg-card/40 p-4 space-y-3">
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <div className="space-y-2">
