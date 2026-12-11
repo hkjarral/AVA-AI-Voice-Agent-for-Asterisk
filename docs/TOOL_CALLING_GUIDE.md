@@ -1020,7 +1020,7 @@ When `generate_summary: true`, the tool invokes the exact configured `summary_pr
 
 Provider API keys are configured under **Admin UI → Providers**, not on the webhook. Cloud modular LLMs support provider-scoped key uploads stored as owner-only files. Provider/credential changes require an AI Engine restart; tool prompt, provider selection, word-limit, and timeout changes hot-reload for new calls.
 
-Existing webhook definitions that enable summaries but omit `summary_provider` keep the legacy `OPENAI_API_KEY` with `gpt-4o-mini` behavior for backward compatibility. Set an explicit provider to use the configurable path.
+Webhook definitions that enable summaries but omit `summary_provider` still use `OPENAI_API_KEY`. On OpenAI's native API, they use `gpt-6-luna` because [GPT-4o mini retires January 14, 2027](https://developers.openai.com/api/docs/deprecations). If `OPENAI_BASE_URL` points to a different API, the legacy model and parameters stay unchanged. Set an explicit `summary_provider` to choose a different model or provider.
 
 **Payload Variables**:
 
