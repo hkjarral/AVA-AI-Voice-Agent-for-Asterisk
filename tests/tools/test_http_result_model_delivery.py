@@ -45,6 +45,26 @@ def test_http_notification_data_remains_silent(deliver):
     assert "PRIVATE" not in json.dumps(payload)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["plain text", "\U0001f600" * 1900])
+async def test_google_http_data_uses_the_measured_encoding_on_the_wire(text):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    provider = GoogleLiveProvider(config=GoogleProviderConfig(), on_event=lambda e: None)
+    provider.websocket = SimpleNamespace(send=AsyncMock())
+    provider._ws_is_open = lambda: True
+    payload = provider._build_tool_response_payload("lookup", http_result(text))
+    message = {"toolResponse": {"functionResponses": [
+        {"id": "lookup-1", "name": "lookup", "response": payload}
+    ]}}
+    assert await provider._send_message(message)
+    wire = provider.websocket.send.call_args.args[0]
+    assert json.loads(wire) == message
+    assert json.loads(wire)["toolResponse"]["functionResponses"][0]["response"]["data"] == text
+    assert len(wire.encode("utf-8")) <= provider._tool_response_max_bytes
+
+
 @pytest.mark.parametrize("markers", [{}, {"http_tool": True, "phase": "post_call"}])
 def test_unrelated_tool_speech_and_data_filtering_are_unchanged(markers):
     result = {"status": "success", "message": "Caller-facing text", "data": {"private": "PRIVATE"}, **markers}

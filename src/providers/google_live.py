@@ -1328,7 +1328,7 @@ class GoogleLiveProvider(AIProviderInterface):
             try:
                 if "clientContent" in message or "toolResponse" in message:
                     self._stage_audio.requested(stage_purpose)
-                await self.websocket.send(json.dumps(message))
+                await self.websocket.send(json.dumps(message, ensure_ascii=False))
                 self._ws_unavailable_logged = False
                 return True
             except Exception as e:
