@@ -93,7 +93,7 @@ class WebhookConfig:
     # Summary generation (optional - uses LLM to summarize transcript)
     generate_summary: bool = False
     # Explicit configured modular LLM component (for example deepseek_llm).
-    # When omitted, the legacy OPENAI_API_KEY/gpt-4o-mini behavior is retained.
+    # When omitted, the legacy OPENAI_API_KEY path is used.
     summary_provider: Optional[str] = None
     summary_max_words: int = 100
     summary_timeout_ms: int = 15000
@@ -316,10 +316,10 @@ class GenericWebhookTool(PostCallTool):
                             }
                 else:
                     # Backward compatibility for existing configurations.
-                    request_context.summary = await self._generate_summary(context)
+                    request_context.summary, summary_model = await self._generate_summary(context)
                     summary_diagnostics = {
                         "summary_provider": "legacy_openai",
-                        "summary_model": "gpt-4o-mini",
+                        "summary_model": summary_model,
                         "summary_status": "ok" if request_context.summary else "error",
                     }
             elif context.summary:
@@ -555,64 +555,59 @@ class GenericWebhookTool(PostCallTool):
             )
             return default_prompt
 
-    async def _generate_summary(self, context: PostCallContext) -> str:
-        """
-        Generate a concise summary of the conversation using OpenAI.
-        
-        Returns:
-            Summary string, or empty string if generation fails.
-        """
+    async def _generate_summary(self, context: PostCallContext) -> tuple[str, Optional[str]]:
+        """Return the legacy OpenAI summary (or empty text) and the model used."""
         if not context.conversation_history:
-            return ""
-        
+            return "", None
+
+        model = None
         try:
             if openai is None:
                 logger.warning(f"Cannot generate summary - openai package not installed: {self.config.name}")
-                return ""
-            
-            # Format transcript for summarization
+                return "", None
+
             transcript_text = "\n".join([
                 f"{msg.get('role', 'unknown')}: {msg.get('content', '')}"
                 for msg in context.conversation_history
             ])
-            
             if not transcript_text.strip():
-                return ""
-            
-            # Use OpenAI to generate summary
+                return "", None
+
             api_key = os.environ.get('OPENAI_API_KEY')
             if not api_key:
                 logger.warning(f"Cannot generate summary - OPENAI_API_KEY not set: {self.config.name}")
-                return ""
-            
-            client = openai.AsyncOpenAI(api_key=api_key)
-            
-            max_words = self.config.summary_max_words
-            
-            response = await client.chat.completions.create(
-                model="gpt-4o-mini",
-                messages=[
-                    {
-                        "role": "system",
-                        "content": self._resolve_summary_prompt(max_words),
-                    },
-                    {
-                        "role": "user",
-                        "content": transcript_text
-                    }
-                ],
-                max_tokens=200,
-                temperature=0.3,
-            )
-            
-            summary = response.choices[0].message.content.strip() if response.choices else ""
+                return "", None
+
+            async with openai.AsyncOpenAI(api_key=api_key) as client:
+                native_openai = str(client.base_url).rstrip("/") == "https://api.openai.com/v1"
+                completion_options: Dict[str, Any]
+                if native_openai:
+                    model = "gpt-6-luna"
+                    completion_options = {"max_completion_tokens": 200, "reasoning_effort": "none"}
+                else:
+                    # The SDK may be using an operator's OPENAI_BASE_URL.
+                    model = "gpt-4o-mini"
+                    completion_options = {"max_tokens": 200, "temperature": 0.3}
+
+                response = await client.chat.completions.create(
+                    model=model,
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": self._resolve_summary_prompt(self.config.summary_max_words),
+                        },
+                        {"role": "user", "content": transcript_text},
+                    ],
+                    **completion_options,
+                )
+
+            summary = (response.choices[0].message.content or "").strip() if response.choices else ""
             logger.info(f"Generated summary for webhook: {self.config.name} length={len(summary)}")
-            return summary
-            
+            return summary, model
+
         except Exception as e:
             logger.warning(f"Failed to generate summary: {self.config.name} error={e}")
-            return ""
-
+            return "", model
 
 def create_webhook_tool(name: str, config_dict: Dict[str, Any]) -> GenericWebhookTool:
     """
