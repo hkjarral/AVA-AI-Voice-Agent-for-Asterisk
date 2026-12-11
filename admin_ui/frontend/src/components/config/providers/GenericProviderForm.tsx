@@ -51,11 +51,11 @@ const CORE_CONFIG_KEYS = [
     'api_key_env',
 ];
 
-function credentialProcedure(subtype: ProviderSubtype, config: GenericProviderFormProps['config']) {
+function credentialProcedure(subtype: ProviderSubtype, config: GenericProviderFormProps['config'], capability: SubtypeCapability) {
     const endpoint = subtype.fields.find(field => ['chat_base_url', 'llm_base_url', 'stt_base_url'].includes(field.key));
     if (!endpoint) return undefined;
     const address = config[endpoint.key] || config.base_url || endpoint.default;
-    return endpointCredentialProcedure(address);
+    return endpointCredentialProcedure(address, config.type || subtype.yamlType, capability);
 }
 
 const getManagedSubtypeKeys = (subtype?: ProviderSubtype) =>
@@ -482,7 +482,7 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
                                         providerKey={isNew ? undefined : config.name}
                                         credentialType="api-key"
                                         label={`${selectedSubtype.label} API Key`}
-                                        procedure={credentialProcedure(selectedSubtype, config)}
+                                        procedure={credentialProcedure(selectedSubtype, config, cap)}
                                         placeholder="Paste provider API key"
                                         envVarFallback={cap === 'stt' ? `${selectedSubtype.yamlType.toUpperCase()}_API_KEY` : `${String(config.name || selectedSubtype.yamlType).replace(/_llm$/i, '').toUpperCase()}_API_KEY`}
                                         inlineValue={
