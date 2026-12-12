@@ -122,22 +122,52 @@ def _ci_shell(job):
     return workflow["jobs"][job]["steps"][-1]["run"]
 
 
+def _fixture_env():
+    # Both the test setup and the workflow shell run Git. Inherited repository
+    # paths, index overrides and hooks must never redirect fixture operations.
+    return {"PATH": os.environ["PATH"], "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+
+
 def _git(repo, *args):
     return subprocess.check_output(
         ["git", "-c", "user.name=Fixture", "-c", "user.email=ci@example.invalid",
          "-c", "commit.gpgsign=false", *args],
-        cwd=repo, text=True,
+        cwd=repo, env=_fixture_env(), text=True,
     ).strip()
 
 
 def _classify(repo, base, after, **overrides):
     output = repo / "classification"
     output.write_text("")
-    env = dict(os.environ, RUNNER_TEMP=str(repo), GITHUB_OUTPUT=str(output),
+    env = dict(_fixture_env(), RUNNER_TEMP=str(repo), GITHUB_OUTPUT=str(output),
                BASE_SHA=base, AFTER_SHA=after, HEAD_SHA="", EVENT_NAME="push", FORCE_FULL="false")
     env.update(overrides)
     subprocess.run(["bash", "-c", _ci_shell("changes")], cwd=repo, env=env, check=True)
     return output.read_text().strip()
+
+
+def test_fixture_ignores_callers_git_environment(tmp_path, monkeypatch):
+    caller = tmp_path / "caller"
+    fixture = tmp_path / "fixture"
+    caller.mkdir()
+    fixture.mkdir()
+    _git(caller, "init", "-q")
+    monkeypatch.setenv("GIT_DIR", str(caller / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(caller))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(caller / ".git/index"))
+    monkeypatch.setenv("GIT_OBJECT_DIRECTORY", str(caller / ".git/objects"))
+
+    _git(fixture, "init", "-q")
+    assert (fixture / ".git").is_dir()
+    _git(fixture, "commit", "-qm", "base", "--allow-empty")
+    base = _git(fixture, "rev-parse", "HEAD")
+    (fixture / "GOVERNANCE.md").write_text("Policy")
+    _git(fixture, "add", "GOVERNANCE.md")
+    _git(fixture, "commit", "-qm", "prose")
+    head = _git(fixture, "rev-parse", "HEAD")
+    assert _classify(fixture, base, head) == "code=false"
+    assert not (caller / ".git/index").exists()
+    assert not (caller / ".git/objects" / head[:2] / head[2:]).exists()
 
 
 def test_classify_tested_merge_and_pushes(tmp_path):
