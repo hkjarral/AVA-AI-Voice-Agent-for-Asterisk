@@ -90,7 +90,7 @@ Current release: [8.0.0 release notes](releases/v8.0.0.md), [validation matrix](
 - **[Production Deployment](PRODUCTION_DEPLOYMENT.md)** - Security, networking, and best practices
 - **[Monitoring Guide](MONITORING_GUIDE.md)** - Observability and BYO Prometheus
 - **[Environment Variables](ENVIRONMENT_VARIABLES.md)** - `.env` reference (secrets + wiring)
-- **[Supported Platforms](SUPPORTED_PLATFORMS.md)** - Tiered OS support matrix
+- **[Supported Platforms](SUPPORTED_PLATFORMS.md)** - Host validation targets and legacy compatibility
 - **[CLI Tools Reference](CLI_TOOLS_GUIDE.md)** - Agent command-line utilities
 
 ## Developer Documentation

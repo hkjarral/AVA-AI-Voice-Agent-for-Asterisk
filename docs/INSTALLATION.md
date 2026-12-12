@@ -786,8 +786,8 @@ For manual installation, custom configurations, or troubleshooting, continue bel
 
 Before you begin, ensure your system meets the following requirements:
 
-- **Operating System**: A modern Linux distribution (e.g., Ubuntu 20.04+, CentOS 7+).
-- **Asterisk**: Version 18 or newer. FreePBX 15+ is also supported.
+- **Operating System**: Use maintained x86_64 Linux. See the [platform matrix](SUPPORTED_PLATFORMS.md) for Debian 12, Ubuntu 24.04 LTS, RHEL 9 and legacy FreePBX 16 compatibility.
+- **Asterisk**: Version 18 or newer with the modules required by your transport. Prefer a maintained Asterisk release. FreePBX 17 on Debian 12 is the primary FreePBX target.
 - **ARI (Asterisk REST Interface)**: Enabled and configured on your Asterisk server.
 - **Docker**: Latest stable version of Docker and Docker Compose. Podman is community-supported (aliased as `docker`) but not officially tested.
 - **Git**: Required to clone the project repository.
@@ -849,6 +849,12 @@ Before you begin, ensure your system meets the following requirements:
     sudo usermod -aG docker $USER && newgrp docker
     docker --version && docker compose version
     ```
+
+- RHEL 9 users should install Engine, Buildx and Compose v2 from the
+  [Docker RHEL repository](https://docs.docker.com/engine/install/rhel/)
+  before running the installer. The legacy RHEL-family auto-install path
+  selects the CentOS repository. Confirm `docker compose version` and
+  `docker buildx version` on the AVA host.
 
 - CentOS/Rocky/Alma:
 

@@ -320,7 +320,7 @@ remains visible in the validation matrix rather than being rewritten as a pass.
 
 - Update `CHANGELOG.md`
 - Ensure `docs/baselines/golden/` matches current known-good behavior
-- Update `docs/SUPPORTED_PLATFORMS.md` if new Tier-2 platforms were verified
+- Update `docs/SUPPORTED_PLATFORMS.md` with newly verified host and PBX combinations, including the revision and any untested paths
 
 ## Documentation Checklist (current release)
 
