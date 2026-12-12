@@ -21822,7 +21822,8 @@ class Engine:
                         else:
                             hangup_guardrail_enabled = bool(guardrail_cfg)
 
-                    if hangup_guardrail_enabled and tool_calls and any(tc.get("name") == "hangup_call" for tc in tool_calls):
+                    def caller_end_intent() -> Tuple[bool, str, str]:
+                        """Whether the caller's own words close the call: the hangup_call guardrail test."""
                         normalized_user_text = re.sub(r"\s+", " ", (transcript_text or "").strip().lower())
                         end_markers = (hangup_policy.get("markers") or {}).get("end_call", [])
                         end_markers_source = "global_hangup_policy"
@@ -21847,6 +21848,10 @@ class Engine:
                             text_contains_end_call_intent(normalized_user_text, end_markers)
                             or text_is_short_polite_closing(normalized_user_text)
                         )
+                        return has_end_intent, normalized_user_text, end_markers_source
+
+                    if hangup_guardrail_enabled and tool_calls and any(tc.get("name") == "hangup_call" for tc in tool_calls):
+                        has_end_intent, normalized_user_text, end_markers_source = caller_end_intent()
                         before_count = len(tool_calls)
                         if not has_end_intent:
                             tool_calls = [tc for tc in tool_calls if tc.get("name") != "hangup_call"]
@@ -22258,10 +22263,19 @@ class Engine:
                             if response_text:
                                 if depth and not continuation_current("tool-continuation-tts"):
                                     return True
-                                append_history(session, "assistant", response_text, history=conversation_history)
-                                session.conversation_history = list(conversation_history)
-                                await self.session_store.upsert_call(session)
-                                llm_context_history.append(_ts_msg("assistant", response_text))
+
+                                async def record_reply() -> None:
+                                    append_history(session, "assistant", response_text, history=conversation_history)
+                                    session.conversation_history = list(conversation_history)
+                                    await self.session_store.upsert_call(session)
+                                    llm_context_history.append(_ts_msg("assistant", response_text))
+
+                                streaming = self._pipeline_tts_uses_streaming(pipeline)
+                                # A chained file-mode reply is recorded once its playback starts; the
+                                # first-level reply keeps the record-then-speak order of ordinary replies.
+                                record_on_start = bool(depth) and not streaming
+                                if not record_on_start:
+                                    await record_reply()
                                 logger.info("LLM continuation response", response_chars=len(response_text), call_id=call_id)
 
                                 if not self._pipeline_output_allowed(
@@ -22271,7 +22285,7 @@ class Engine:
                                 ):
                                     return True
 
-                                if self._pipeline_tts_uses_streaming(pipeline):
+                                if streaming:
                                     try:
                                         await self._stream_pipeline_tts_text(
                                             call_id,
@@ -22286,8 +22300,6 @@ class Engine:
                                         )
                                         return True
                                 else:
-                                    # File-mode adapters are required to emit
-                                    # the file player's μ-law/8 kHz contract.
                                     tts_bytes = bytearray()
                                     async for chunk in pipeline.tts_adapter.synthesize(
                                         call_id,
@@ -22296,19 +22308,32 @@ class Engine:
                                     ):
                                         if chunk:
                                             tts_bytes.extend(chunk)
-                                    if tts_bytes:
+                                    # ARI file playback is μ-law/8 kHz; μ-law input passes through unchanged.
+                                    audio = self._pipeline_audio_for_file_playback(pipeline.tts_options, bytes(tts_bytes))
+                                    pid = None
+                                    if audio:
                                         pid = await self.playback_manager.play_audio(
                                             call_id,
-                                            bytes(tts_bytes),
+                                            audio,
                                             "pipeline-tts",
+                                            # A chained reply must not start once the caller has spoken again.
+                                            owner_check=(lambda: continuation_current("tool-continuation-playback")) if depth else None,
                                         )
-                                        duration_sec = len(tts_bytes) / 8000.0
-                                        if pid:
-                                            await self.playback_manager.wait_for_playback_end(
-                                                call_id,
-                                                pid,
-                                                timeout_sec=(duration_sec + 3.0),
-                                            )
+                                    if pid:
+                                        if record_on_start:
+                                            await record_reply()
+                                        await self.playback_manager.wait_for_playback_end(
+                                            call_id,
+                                            pid,
+                                            timeout_sec=(len(audio) / 8000.0 + 3.0),
+                                        )
+                                    else:
+                                        logger.warning(
+                                            "Pipeline tool continuation playback did not start",
+                                            call_id=call_id,
+                                            tool=name,
+                                            depth=depth,
+                                        )
 
                             for next_tc in next_calls:
                                 next_name = next_tc.get("name")
@@ -22384,6 +22409,39 @@ class Engine:
                                             exc_info=True,
                                         )
                                     continue
+                                if (
+                                    next_canonical_name == "hangup_call"
+                                    and hangup_guardrail_enabled
+                                    and not caller_end_intent()[0]
+                                ):
+                                    # Same guardrail as a hangup_call from the caller's turn.
+                                    logger.warning(
+                                        "Dropping follow-up hangup_call tool call (no end-of-call intent detected)",
+                                        call_id=call_id,
+                                        guardrail_mode=effective_mode,
+                                        depth=depth,
+                                    )
+                                    try:
+                                        await record_in_call_tool_result(
+                                            expected_session=session,
+                                            session_store=self.session_store,
+                                            call_id=call_id,
+                                            tool_call_id=next_function_call_id,
+                                            tool_name=next_name,
+                                            canonical_name=next_canonical_name,
+                                            parameters=next_args,
+                                            result={
+                                                "status": "blocked",
+                                                "message": "No end-of-call intent from the caller; not executed",
+                                            },
+                                        )
+                                    except Exception:
+                                        logger.debug(
+                                            "Failed to record blocked follow-up hangup_call",
+                                            call_id=call_id,
+                                            exc_info=True,
+                                        )
+                                    continue
                                 if not continuation_current("tool-continuation-dispatch"):
                                     return True
                                 next_tool = tool_registry.get(next_name)
@@ -22400,14 +22458,17 @@ class Engine:
                                                 {next_task},
                                                 timeout=float(slow_threshold_ms) / 1000.0,
                                             )
-                                            if not done:
+                                            if not done and continuation_current("tool-continuation-wait"):
                                                 try:
                                                     wait_bytes = bytearray()
                                                     async for chunk in pipeline.tts_adapter.synthesize(call_id, slow_message, pipeline.tts_options):
                                                         if chunk:
                                                             wait_bytes.extend(chunk)
                                                     if wait_bytes:
-                                                        wait_pid = await self.playback_manager.play_audio(call_id, bytes(wait_bytes), "pipeline-wait")
+                                                        wait_pid = await self.playback_manager.play_audio(
+                                                            call_id, bytes(wait_bytes), "pipeline-wait",
+                                                            owner_check=lambda: continuation_current("tool-continuation-wait"),
+                                                        )
                                                         if wait_pid:
                                                             await self.playback_manager.wait_for_playback_end(
                                                                 call_id,

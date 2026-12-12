@@ -209,13 +209,15 @@ The follow-up request after a tool result uses the call's own Agent prompt and t
 global LLM defaults. If that reply calls another tool, the tool must be on the same Agent tool list (others are
 recorded as `blocked` and not run), and its result is handled like the first one: a successful `speak` is said
 word for word, otherwise the result goes back to the model, which may call one more tool. Transfers and hangups
-from a follow-up keep their usual handling.
+from a follow-up keep their usual handling, and a follow-up `hangup_call` gets the same end-of-call intent check
+(hangup guardrail) as one from the caller's turn.
 
 Each tool from the caller's turn allows at most three follow-up tool runs. After that the model gets one more
 request with the remaining results and no tools; any tool it still asks for is recorded as `blocked` and not run,
 and a reply that comes with such a call is not spoken. The limit never skips a result: each tool that already ran is
 spoken or sent to the model. Follow-up work stops instead, without speaking or sending, once the caller speaks
-again or the call is ending; results of tools that already ran stay in the call's tool history.
+again or the call is ending, including a follow-up reply or slow-response message that is about to start; results
+of tools that already ran stay in the call's tool history.
 
 ## Slow Response Announcements
 
