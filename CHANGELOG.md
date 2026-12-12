@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Modular pipeline tool continuations keep the call's Agent prompt and tool list instead of the pipeline or global LLM defaults, and a tool called from a continuation is now spoken (its `speak` text) or returned to the model like a first-level tool result, in streaming and file TTS modes, instead of being dropped (#1004). Follow-up tools are limited to three runs per tool from the caller's turn; at the limit the model answers without tools and further calls are recorded as `blocked`. Follow-up dispatch and speech stop once the caller speaks again or cleanup starts, and a failed tool result without its own message is no longer described to the model as a success.
 - Keep Add/Replace secret editors open when clicked before passive effects run, while still remasking accepted credentials before paint.
 - Modular provider creation and editor controls preserve the selected role through key edits and apply the capability suffix on save, distinguishing adapters such as Deepgram STT and Local LLM from full agents. Local pipeline roles can coexist with a Local full agent while preserving the full-agent singleton restriction. Gnani credential guidance matches the OpenAI-compatible LLM probe, points to the available **Test Connection** control, and requires engine recreation before calls after environment changes.
 - The Admin connection test for Gnani Evon sends one short chat request to its configured model. Evon does not expose a model-list endpoint.

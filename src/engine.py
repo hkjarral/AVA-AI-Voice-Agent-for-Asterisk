@@ -543,6 +543,10 @@ def _transcript_body(view: dict, after: int, history_stored: bool) -> str:
 # Keys that LLM chat-completion APIs accept in message objects.
 _LLM_MSG_KEYS = {"role", "content", "name", "tool_calls", "tool_call_id"}
 
+# Follow-up tools a pipeline continuation may execute for one tool from the caller's
+# turn (#1004). Past it the model answers without tools and further calls are only recorded.
+PIPELINE_TOOL_FOLLOWUP_LIMIT = 3
+
 
 def _sanitize_for_llm(history: list) -> list:
     """Strip non-standard keys (e.g. timestamp) before sending to LLM adapters."""
@@ -22166,6 +22170,404 @@ class Engine:
                             } if recovered else None,
                         )
 
+                        from src.tools.adapters.sanitize import prepare_pipeline_tool_result
+
+                        def continuation_current(stage: str) -> bool:
+                            # A chained step is stale once the caller has spoken again or cleanup began.
+                            # Not newer_input(): plain streaming finals carry no speech generation, and
+                            # energy-only frames would suppress every follow-up.
+                            if (
+                                caller_transcripts != turn_transcripts
+                                or not transcript_queue.empty()
+                                or int(getattr(session, "barge_in_count", 0) or 0) != turn_interruptions
+                            ):
+                                logger.info("Pipeline follow-up suppressed: the caller spoke again", call_id=call_id, stage=stage)
+                                return False
+                            return self._pipeline_output_allowed(call_id, session, stage=stage)
+
+                        async def continue_after_tool(
+                            name: str,
+                            args: Dict[str, Any],
+                            function_call_id: str,
+                            result: Dict[str, Any],
+                            llm_context_history: List[Dict[str, Any]],
+                            depth: int,
+                            budget: Dict[str, int],
+                        ) -> bool:
+                            """Speak an executed tool's own words or return its result to the model (#1004).
+
+                            ``depth`` 0 is a tool from the caller's turn; deeper results come from tools the
+                            continuation called, handled the same way, depth first. ``budget`` caps follow-up
+                            executions for one turn-level tool. Returns True when the turn must end.
+                            """
+                            if depth and (
+                                result.get("error_code") == "stale_conversation"
+                                or not continuation_current("tool-continuation")
+                            ):
+                                logger.info("Chained tool result not continued: the turn is no longer current", tool=name, call_id=call_id)
+                                return True
+                            # Always start from this call's own prompt and allowlist (never the pipeline
+                            # defaults); prepare_pipeline_tool_result may add its own overrides on top.
+                            tool_result_msg, continuation_context, continuation_options = prepare_pipeline_tool_result(
+                                name, result, llm_options,
+                            )
+                            llm_context_history.append(_ts_msg(
+                                "assistant", None,
+                                tool_calls=[{"id": function_call_id, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]
+                            ))
+                            llm_context_history.append(_ts_msg(
+                                "tool", tool_result_msg,
+                                tool_call_id=function_call_id
+                            ))
+                            limited = budget["left"] <= 0
+                            spoken = result.get("speak")
+                            if (
+                                isinstance(spoken, str) and spoken.strip()
+                                and normalize_tool_terminal_status(result, name) == "success"
+                            ):
+                                # The tool supplied the caller-facing words (an MCP server's
+                                # speak_field): say them as they are and skip a model round trip.
+                                logger.info("Speaking the tool's own words", tool=name, call_id=call_id)
+                                llm_response = LLMResponse(text=spoken.strip())
+                            else:
+                                logger.info("Tool result added to LLM context, triggering continuation", tool=name, call_id=call_id, depth=depth)
+                                if limited:
+                                    # Out of follow-up budget: the model answers from the results it has, without tools.
+                                    continuation_options = {**continuation_options, "tools": []}
+                                llm_response = await self._generate_pipeline_response(
+                                    pipeline.llm_adapter,
+                                    call_id,
+                                    "",  # Empty transcript - tool result already in context
+                                    {
+                                        "prior_messages": _sanitize_for_llm(llm_context_history),
+                                        **continuation_context,
+                                    },
+                                    continuation_options,
+                                )
+                            if not llm_response:
+                                return False
+                            next_calls = list(getattr(llm_response, "tool_calls", None) or [])
+                            response_text = str(getattr(llm_response, "text", None) or "").strip()
+                            if response_text and limited and next_calls:
+                                # Its words may announce a tool that will not run: say nothing rather than claim it.
+                                logger.warning(
+                                    "Tool continuation limit reached; not speaking a reply that calls more tools",
+                                    call_id=call_id, tool=name, depth=depth,
+                                )
+                                response_text = ""
+                            if response_text:
+                                if depth and not continuation_current("tool-continuation-tts"):
+                                    return True
+                                append_history(session, "assistant", response_text, history=conversation_history)
+                                session.conversation_history = list(conversation_history)
+                                await self.session_store.upsert_call(session)
+                                llm_context_history.append(_ts_msg("assistant", response_text))
+                                logger.info("LLM continuation response", response_chars=len(response_text), call_id=call_id)
+
+                                if not self._pipeline_output_allowed(
+                                    call_id,
+                                    session,
+                                    stage="tool-continuation-tts",
+                                ):
+                                    return True
+
+                                if self._pipeline_tts_uses_streaming(pipeline):
+                                    try:
+                                        await self._stream_pipeline_tts_text(
+                                            call_id,
+                                            session,
+                                            pipeline,
+                                            response_text,
+                                        )
+                                    except _PipelinePlaybackInterrupted:
+                                        logger.info(
+                                            "Pipeline tool continuation interrupted",
+                                            call_id=call_id,
+                                        )
+                                        return True
+                                else:
+                                    # File-mode adapters are required to emit
+                                    # the file player's μ-law/8 kHz contract.
+                                    tts_bytes = bytearray()
+                                    async for chunk in pipeline.tts_adapter.synthesize(
+                                        call_id,
+                                        response_text,
+                                        pipeline.tts_options,
+                                    ):
+                                        if chunk:
+                                            tts_bytes.extend(chunk)
+                                    if tts_bytes:
+                                        pid = await self.playback_manager.play_audio(
+                                            call_id,
+                                            bytes(tts_bytes),
+                                            "pipeline-tts",
+                                        )
+                                        duration_sec = len(tts_bytes) / 8000.0
+                                        if pid:
+                                            await self.playback_manager.wait_for_playback_end(
+                                                call_id,
+                                                pid,
+                                                timeout_sec=(duration_sec + 3.0),
+                                            )
+
+                            for next_tc in next_calls:
+                                next_name = next_tc.get("name")
+                                next_args = next_tc.get("parameters") or {}
+                                next_function_call_id = stable_tool_call_id(next_tc.get("id"))
+                                next_tc["id"] = next_function_call_id
+                                tool_ctx.tool_call_id = next_function_call_id
+                                try:
+                                    next_canonical_name = tool_registry.canonicalize_tool_name(next_name)
+                                except Exception:
+                                    logger.warning(
+                                        "Failed to canonicalize follow-up tool call; rejecting",
+                                        call_id=call_id,
+                                        tool=next_name,
+                                        exc_info=True,
+                                    )
+                                    continue
+                                if next_canonical_name not in allowed_tools_canonical:
+                                    logger.info(
+                                        "Skipping disallowed follow-up tool call",
+                                        call_id=call_id,
+                                        tool=next_name,
+                                    )
+                                    try:
+                                        await record_in_call_tool_result(
+                                            expected_session=session,
+                                            session_store=self.session_store,
+                                            call_id=call_id,
+                                            tool_call_id=next_function_call_id,
+                                            tool_name=next_name,
+                                            canonical_name=next_canonical_name,
+                                            parameters=next_args,
+                                            result={
+                                                "status": "blocked",
+                                                "message": f"Tool '{next_name}' not allowed for this call",
+                                            },
+                                        )
+                                    except Exception:
+                                        logger.debug(
+                                            "Failed to record rejected follow-up tool call",
+                                            call_id=call_id,
+                                            tool=next_name,
+                                            exc_info=True,
+                                        )
+                                    continue
+                                if budget["left"] <= 0:
+                                    # Bounded chaining: record the request, never execute it.
+                                    logger.warning(
+                                        "Tool continuation limit reached; follow-up tool not executed",
+                                        call_id=call_id,
+                                        tool=next_name,
+                                        limit=PIPELINE_TOOL_FOLLOWUP_LIMIT,
+                                    )
+                                    try:
+                                        await record_in_call_tool_result(
+                                            expected_session=session,
+                                            session_store=self.session_store,
+                                            call_id=call_id,
+                                            tool_call_id=next_function_call_id,
+                                            tool_name=next_name,
+                                            canonical_name=next_canonical_name,
+                                            parameters=next_args,
+                                            result={
+                                                "status": "blocked",
+                                                "message": "Tool continuation limit reached; not executed",
+                                            },
+                                        )
+                                    except Exception:
+                                        logger.debug(
+                                            "Failed to record follow-up tool call over the limit",
+                                            call_id=call_id,
+                                            tool=next_name,
+                                            exc_info=True,
+                                        )
+                                    continue
+                                if not continuation_current("tool-continuation-dispatch"):
+                                    return True
+                                next_tool = tool_registry.get(next_name)
+                                if next_tool:
+                                    budget["left"] -= 1
+                                    logger.info("Executing follow-up tool", tool=next_name, call_id=call_id)
+                                    next_tool_start = time.time()
+                                    slow_threshold_ms = int(getattr(next_tool, "slow_response_threshold_ms", 0) or 0)
+                                    slow_message = str(getattr(next_tool, "slow_response_message", "") or "").strip()
+                                    next_task = asyncio.create_task(execute_in_call_tool(next_tool, next_args, tool_ctx, next_name))
+                                    try:
+                                        if slow_threshold_ms > 0 and slow_message:
+                                            done, _pending = await asyncio.wait(
+                                                {next_task},
+                                                timeout=float(slow_threshold_ms) / 1000.0,
+                                            )
+                                            if not done:
+                                                try:
+                                                    wait_bytes = bytearray()
+                                                    async for chunk in pipeline.tts_adapter.synthesize(call_id, slow_message, pipeline.tts_options):
+                                                        if chunk:
+                                                            wait_bytes.extend(chunk)
+                                                    if wait_bytes:
+                                                        wait_pid = await self.playback_manager.play_audio(call_id, bytes(wait_bytes), "pipeline-wait")
+                                                        if wait_pid:
+                                                            await self.playback_manager.wait_for_playback_end(
+                                                                call_id,
+                                                                wait_pid,
+                                                                timeout_sec=(len(wait_bytes) / 8000.0 + 3.0),
+                                                            )
+                                                except Exception:
+                                                    logger.debug("Failed to speak slow-response message", call_id=call_id, exc_info=True)
+                                        next_result = await next_task
+                                    except asyncio.CancelledError:
+                                        if not next_task.done():
+                                            next_task.cancel()
+                                            with contextlib.suppress(asyncio.CancelledError):
+                                                await next_task
+                                        try:
+                                            await record_in_call_tool_result(
+                                                expected_session=session,
+                                                session_store=self.session_store,
+                                                call_id=call_id,
+                                                tool_call_id=next_function_call_id,
+                                                tool_name=next_name,
+                                                canonical_name=tool_registry.canonicalize_tool_name(next_name),
+                                                parameters=next_args,
+                                                result={"status": "cancelled", "message": "Tool execution cancelled"},
+                                                duration_ms=(time.time() - next_tool_start) * 1000,
+                                            )
+                                        except Exception:
+                                            logger.warning(
+                                                "Failed to persist cancelled follow-up tool result",
+                                                call_id=call_id,
+                                                tool=next_name,
+                                                tool_call_id=next_function_call_id,
+                                                exc_info=True,
+                                            )
+                                        raise
+                                    except Exception as next_error:
+                                        try:
+                                            await record_in_call_tool_result(
+                                                expected_session=session,
+                                                session_store=self.session_store,
+                                                call_id=call_id,
+                                                tool_call_id=next_function_call_id,
+                                                tool_name=next_name,
+                                                canonical_name=tool_registry.canonicalize_tool_name(next_name),
+                                                parameters=next_args,
+                                                result={"status": "error", "message": str(next_error)},
+                                                duration_ms=(time.time() - next_tool_start) * 1000,
+                                            )
+                                        except Exception:
+                                            logger.warning(
+                                                "Failed to persist failed follow-up tool result",
+                                                call_id=call_id,
+                                                tool=next_name,
+                                                tool_call_id=next_function_call_id,
+                                                exc_info=True,
+                                            )
+                                        logger.error(
+                                            "Follow-up tool execution failed",
+                                            tool=next_name,
+                                            call_id=call_id,
+                                            error=str(next_error),
+                                            exc_info=True,
+                                        )
+                                        raise
+                                    try:
+                                        await record_in_call_tool_result(
+                                            expected_session=session,
+                                            session_store=self.session_store,
+                                            call_id=call_id,
+                                            tool_call_id=next_function_call_id,
+                                            tool_name=next_name,
+                                            canonical_name=tool_registry.canonicalize_tool_name(next_name),
+                                            parameters=next_args,
+                                            result=next_result,
+                                            duration_ms=(time.time() - next_tool_start) * 1000,
+                                        )
+                                    except Exception:
+                                        logger.warning(
+                                            "Failed to persist follow-up tool result",
+                                            call_id=call_id,
+                                            tool=next_name,
+                                            tool_call_id=next_function_call_id,
+                                            exc_info=True,
+                                        )
+                                    try:
+                                        from src.tools.telephony.deferred_transfer import get_deferred_transfer_action
+                                        next_deferred_action = get_deferred_transfer_action(next_result)
+                                    except Exception:
+                                        next_deferred_action = None
+                                    if next_deferred_action:
+                                        transfer_message = str(next_result.get("message") or "").strip()
+                                        if transfer_message:
+                                            try:
+                                                append_history(session, "assistant", transfer_message, history=conversation_history)
+                                                session.conversation_history = list(conversation_history)
+                                                await self.session_store.upsert_call(session)
+                                            except Exception:
+                                                logger.debug("Failed to record follow-up deferred transfer message", call_id=call_id, exc_info=True)
+
+                                            await self._speak_pipeline_transfer_announcement(call_id, pipeline, transfer_message, next_deferred_action)
+                                        if next_deferred_action.get("handoff"):
+                                            pending = getattr(session, "pending_deferred_transfer", None)
+                                            if isinstance(pending, dict) and pending.get("id") == next_deferred_action.get("id"):
+                                                pending["_engine_handoff_attempted"] = True
+                                                await self.session_store.upsert_call(session)
+                                        await self._commit_pending_deferred_transfer_for_call(
+                                            call_id, session, expected_action_id=next_deferred_action.get("id"),
+                                        )
+                                        return True
+                                    if next_result.get("will_hangup"):
+                                        farewell_drained = False
+                                        duration_sec = 0.0
+                                        farewell = next_result.get("message", "Goodbye!")
+                                        append_history(session, "assistant", farewell, history=conversation_history)
+                                        session.conversation_history = list(conversation_history)
+                                        await self.session_store.upsert_call(session)
+                                        farewell_drained = await self._play_pipeline_completion_farewell(call_id, pipeline, farewell)
+                                        await self._terminate_call_after_audio(
+                                            call_id,
+                                            reason="pipeline_followup_hangup_call",
+                                            call_outcome="agent_hangup",
+                                            expected_session=session,
+                                            audio_drain_confirmed=farewell_drained,
+                                            audio_already_drained=True,
+                                        )
+                                        return True
+                                    if next_canonical_name in ("blind_transfer", "live_agent_transfer") and next_result.get("status") == "success":
+                                        # Same terminal handling as a transfer from the caller's turn.
+                                        logger.info("Follow-up transfer successful, ending turn loop", tool=next_name, call_id=call_id)
+                                        return True
+                                    if await continue_after_tool(
+                                        next_name, next_args, next_function_call_id, next_result,
+                                        llm_context_history, depth + 1, budget,
+                                    ):
+                                        return True
+                                else:
+                                    try:
+                                        await record_in_call_tool_result(
+                                            expected_session=session,
+                                            session_store=self.session_store,
+                                            call_id=call_id,
+                                            tool_call_id=next_function_call_id,
+                                            tool_name=next_name,
+                                            canonical_name=tool_registry.canonicalize_tool_name(next_name),
+                                            parameters=next_args,
+                                            result={
+                                                "status": "error",
+                                                "message": f"Tool '{next_name}' not found",
+                                            },
+                                        )
+                                    except Exception:
+                                        logger.warning(
+                                            "Failed to persist missing follow-up tool result",
+                                            call_id=call_id,
+                                            tool=next_name,
+                                            tool_call_id=next_function_call_id,
+                                            exc_info=True,
+                                        )
+                            return False
+
                         for tool_call in tool_calls:
                             name = tool_call.get("name")
                             args = tool_call.get("parameters") or {}
@@ -22321,317 +22723,15 @@ class Engine:
                                     # Handle non-terminal tools (e.g., request_transcript)
                                     # Feed result back to LLM for continuation
                                     if not result.get("will_hangup") and canonical_tool not in ("blind_transfer", "live_agent_transfer"):
-                                        from src.tools.adapters.sanitize import prepare_pipeline_tool_result
-                                        tool_result_msg, continuation_context, continuation_options = prepare_pipeline_tool_result(
-                                            name, result,
-                                            llm_options if result.get("internal_notification") or "search_knowledge" in (llm_options.get("tools") or []) else pipeline.llm_options,
-                                        )
-                                        # Tool protocol messages are LLM context only. Keep
-                                        # persisted conversation_history transcript-only.
-                                        llm_context_history = list(conversation_history)
-                                        llm_context_history.append(_ts_msg(
-                                            "assistant", None,
-                                            tool_calls=[{"id": function_call_id, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]
-                                        ))
-                                        llm_context_history.append(_ts_msg(
-                                            "tool", tool_result_msg,
-                                            tool_call_id=function_call_id
-                                        ))
-                                        logger.info("Tool result added to LLM context, triggering continuation", tool=name, call_id=call_id)
-                                        
-                                        # Trigger LLM to generate follow-up response
                                         try:
-                                            context_for_llm = {
-                                                "prior_messages": _sanitize_for_llm(llm_context_history),
-                                                **continuation_context,
-                                            }
-                                            spoken = result.get("speak")
-                                            if isinstance(spoken, str) and spoken.strip():
-                                                # The tool supplied the caller-facing words (an MCP server's
-                                                # speak_field): say them as they are and skip a model round trip.
-                                                logger.info("Speaking the tool's own words", tool=name, call_id=call_id)
-                                                llm_response = LLMResponse(text=spoken.strip())
-                                            else:
-                                                llm_response = await self._generate_pipeline_response(
-                                                    pipeline.llm_adapter,
-                                                    call_id,
-                                                    "",  # Empty transcript - tool result already in context
-                                                    context_for_llm,
-                                                    continuation_options,
-                                                )
-                                            if llm_response:
-                                                # Handle text response if present
-                                                if getattr(llm_response, 'text', None):
-                                                    response_text = llm_response.text.strip()
-                                                    if response_text:
-                                                        append_history(session, "assistant", response_text, history=conversation_history)
-                                                        session.conversation_history = list(conversation_history)
-                                                        await self.session_store.upsert_call(session)
-                                                        logger.info("LLM continuation response", response_chars=len(response_text), call_id=call_id)
-
-                                                        if not self._pipeline_output_allowed(
-                                                            call_id,
-                                                            session,
-                                                            stage="tool-continuation-tts",
-                                                        ):
-                                                            return
-
-                                                        if self._pipeline_tts_uses_streaming(pipeline):
-                                                            try:
-                                                                await self._stream_pipeline_tts_text(
-                                                                    call_id,
-                                                                    session,
-                                                                    pipeline,
-                                                                    response_text,
-                                                                )
-                                                            except _PipelinePlaybackInterrupted:
-                                                                logger.info(
-                                                                    "Pipeline tool continuation interrupted",
-                                                                    call_id=call_id,
-                                                                )
-                                                                return
-                                                        else:
-                                                            # File-mode adapters are required to emit
-                                                            # the file player's μ-law/8 kHz contract.
-                                                            tts_bytes = bytearray()
-                                                            async for chunk in pipeline.tts_adapter.synthesize(
-                                                                call_id,
-                                                                response_text,
-                                                                pipeline.tts_options,
-                                                            ):
-                                                                if chunk:
-                                                                    tts_bytes.extend(chunk)
-                                                            if tts_bytes:
-                                                                pid = await self.playback_manager.play_audio(
-                                                                    call_id,
-                                                                    bytes(tts_bytes),
-                                                                    "pipeline-tts",
-                                                                )
-                                                                duration_sec = len(tts_bytes) / 8000.0
-                                                                if pid:
-                                                                    await self.playback_manager.wait_for_playback_end(
-                                                                        call_id,
-                                                                        pid,
-                                                                        timeout_sec=(duration_sec + 3.0),
-                                                                    )
-                                                
-                                                # Handle tool calls (with or without text)
-                                                if getattr(llm_response, 'tool_calls', None):
-                                                    for next_tc in llm_response.tool_calls:
-                                                        next_name = next_tc.get("name")
-                                                        next_args = next_tc.get("parameters") or {}
-                                                        next_function_call_id = stable_tool_call_id(next_tc.get("id"))
-                                                        next_tc["id"] = next_function_call_id
-                                                        tool_ctx.tool_call_id = next_function_call_id
-                                                        try:
-                                                            next_canonical_name = tool_registry.canonicalize_tool_name(next_name)
-                                                        except Exception:
-                                                            logger.warning(
-                                                                "Failed to canonicalize follow-up tool call; rejecting",
-                                                                call_id=call_id,
-                                                                tool=next_name,
-                                                                exc_info=True,
-                                                            )
-                                                            continue
-
-                                                        if allowed_tools and next_canonical_name not in allowed_tools_canonical:
-                                                            logger.info(
-                                                                "Skipping disallowed follow-up tool call",
-                                                                call_id=call_id,
-                                                                tool=next_name,
-                                                            )
-                                                            try:
-                                                                await record_in_call_tool_result(
-                                                                    expected_session=session,
-                                                                    session_store=self.session_store,
-                                                                    call_id=call_id,
-                                                                    tool_call_id=next_function_call_id,
-                                                                    tool_name=next_name,
-                                                                    canonical_name=next_canonical_name,
-                                                                    parameters=next_args,
-                                                                    result={
-                                                                        "status": "blocked",
-                                                                        "message": f"Tool '{next_name}' not allowed for this call",
-                                                                    },
-                                                                )
-                                                            except Exception:
-                                                                logger.debug(
-                                                                    "Failed to record rejected follow-up tool call",
-                                                                    call_id=call_id,
-                                                                    tool=next_name,
-                                                                    exc_info=True,
-                                                                )
-                                                            continue
-                                                        next_tool = tool_registry.get(next_name)
-                                                        if next_tool:
-                                                            logger.info("Executing follow-up tool", tool=next_name, call_id=call_id)
-                                                            next_tool_start = time.time()
-                                                            slow_threshold_ms = int(getattr(next_tool, "slow_response_threshold_ms", 0) or 0)
-                                                            slow_message = str(getattr(next_tool, "slow_response_message", "") or "").strip()
-                                                            next_task = asyncio.create_task(execute_in_call_tool(next_tool, next_args, tool_ctx, next_name))
-                                                            try:
-                                                                if slow_threshold_ms > 0 and slow_message:
-                                                                    done, _pending = await asyncio.wait(
-                                                                        {next_task},
-                                                                        timeout=float(slow_threshold_ms) / 1000.0,
-                                                                    )
-                                                                    if not done:
-                                                                        try:
-                                                                            wait_bytes = bytearray()
-                                                                            async for chunk in pipeline.tts_adapter.synthesize(call_id, slow_message, pipeline.tts_options):
-                                                                                if chunk:
-                                                                                    wait_bytes.extend(chunk)
-                                                                            if wait_bytes:
-                                                                                wait_pid = await self.playback_manager.play_audio(call_id, bytes(wait_bytes), "pipeline-wait")
-                                                                                if wait_pid:
-                                                                                    await self.playback_manager.wait_for_playback_end(
-                                                                                        call_id,
-                                                                                        wait_pid,
-                                                                                        timeout_sec=(len(wait_bytes) / 8000.0 + 3.0),
-                                                                                    )
-                                                                        except Exception:
-                                                                            logger.debug("Failed to speak slow-response message", call_id=call_id, exc_info=True)
-                                                                next_result = await next_task
-                                                            except asyncio.CancelledError:
-                                                                if not next_task.done():
-                                                                    next_task.cancel()
-                                                                    with contextlib.suppress(asyncio.CancelledError):
-                                                                        await next_task
-                                                                try:
-                                                                    await record_in_call_tool_result(
-                                                                        expected_session=session,
-                                                                        session_store=self.session_store,
-                                                                        call_id=call_id,
-                                                                        tool_call_id=next_function_call_id,
-                                                                        tool_name=next_name,
-                                                                        canonical_name=tool_registry.canonicalize_tool_name(next_name),
-                                                                        parameters=next_args,
-                                                                        result={"status": "cancelled", "message": "Tool execution cancelled"},
-                                                                        duration_ms=(time.time() - next_tool_start) * 1000,
-                                                                    )
-                                                                except Exception:
-                                                                    logger.warning(
-                                                                        "Failed to persist cancelled follow-up tool result",
-                                                                        call_id=call_id,
-                                                                        tool=next_name,
-                                                                        tool_call_id=next_function_call_id,
-                                                                        exc_info=True,
-                                                                    )
-                                                                raise
-                                                            except Exception as next_error:
-                                                                try:
-                                                                    await record_in_call_tool_result(
-                                                                        expected_session=session,
-                                                                        session_store=self.session_store,
-                                                                        call_id=call_id,
-                                                                        tool_call_id=next_function_call_id,
-                                                                        tool_name=next_name,
-                                                                        canonical_name=tool_registry.canonicalize_tool_name(next_name),
-                                                                        parameters=next_args,
-                                                                        result={"status": "error", "message": str(next_error)},
-                                                                        duration_ms=(time.time() - next_tool_start) * 1000,
-                                                                    )
-                                                                except Exception:
-                                                                    logger.warning(
-                                                                        "Failed to persist failed follow-up tool result",
-                                                                        call_id=call_id,
-                                                                        tool=next_name,
-                                                                        tool_call_id=next_function_call_id,
-                                                                        exc_info=True,
-                                                                    )
-                                                                logger.error(
-                                                                    "Follow-up tool execution failed",
-                                                                    tool=next_name,
-                                                                    call_id=call_id,
-                                                                    error=str(next_error),
-                                                                    exc_info=True,
-                                                                )
-                                                                raise
-                                                            try:
-                                                                await record_in_call_tool_result(
-                                                                    expected_session=session,
-                                                                    session_store=self.session_store,
-                                                                    call_id=call_id,
-                                                                    tool_call_id=next_function_call_id,
-                                                                    tool_name=next_name,
-                                                                    canonical_name=tool_registry.canonicalize_tool_name(next_name),
-                                                                    parameters=next_args,
-                                                                    result=next_result,
-                                                                    duration_ms=(time.time() - next_tool_start) * 1000,
-                                                                )
-                                                            except Exception:
-                                                                logger.warning(
-                                                                    "Failed to persist follow-up tool result",
-                                                                    call_id=call_id,
-                                                                    tool=next_name,
-                                                                    tool_call_id=next_function_call_id,
-                                                                    exc_info=True,
-                                                                )
-                                                            try:
-                                                                from src.tools.telephony.deferred_transfer import get_deferred_transfer_action
-                                                                next_deferred_action = get_deferred_transfer_action(next_result)
-                                                            except Exception:
-                                                                next_deferred_action = None
-                                                            if next_deferred_action:
-                                                                transfer_message = str(next_result.get("message") or "").strip()
-                                                                if transfer_message:
-                                                                    try:
-                                                                        append_history(session, "assistant", transfer_message, history=conversation_history)
-                                                                        session.conversation_history = list(conversation_history)
-                                                                        await self.session_store.upsert_call(session)
-                                                                    except Exception:
-                                                                        logger.debug("Failed to record follow-up deferred transfer message", call_id=call_id, exc_info=True)
-
-                                                                    await self._speak_pipeline_transfer_announcement(call_id, pipeline, transfer_message, next_deferred_action)
-                                                                if next_deferred_action.get("handoff"):
-                                                                    pending = getattr(session, "pending_deferred_transfer", None)
-                                                                    if isinstance(pending, dict) and pending.get("id") == next_deferred_action.get("id"):
-                                                                        pending["_engine_handoff_attempted"] = True
-                                                                        await self.session_store.upsert_call(session)
-                                                                await self._commit_pending_deferred_transfer_for_call(
-                                                                    call_id, session, expected_action_id=next_deferred_action.get("id"),
-                                                                )
-                                                                return
-                                                            if next_result.get("will_hangup"):
-                                                                farewell_drained = False
-                                                                duration_sec = 0.0
-                                                                farewell = next_result.get("message", "Goodbye!")
-                                                                append_history(session, "assistant", farewell, history=conversation_history)
-                                                                session.conversation_history = list(conversation_history)
-                                                                await self.session_store.upsert_call(session)
-                                                                farewell_drained = await self._play_pipeline_completion_farewell(call_id, pipeline, farewell)
-                                                                await self._terminate_call_after_audio(
-                                                                    call_id,
-                                                                    reason="pipeline_followup_hangup_call",
-                                                                    call_outcome="agent_hangup",
-                                                                    expected_session=session,
-                                                                    audio_drain_confirmed=farewell_drained,
-                                                                    audio_already_drained=True,
-                                                                )
-                                                                return
-                                                        else:
-                                                            try:
-                                                                await record_in_call_tool_result(
-                                                                    expected_session=session,
-                                                                    session_store=self.session_store,
-                                                                    call_id=call_id,
-                                                                    tool_call_id=next_function_call_id,
-                                                                    tool_name=next_name,
-                                                                    canonical_name=tool_registry.canonicalize_tool_name(next_name),
-                                                                    parameters=next_args,
-                                                                    result={
-                                                                        "status": "error",
-                                                                        "message": f"Tool '{next_name}' not found",
-                                                                    },
-                                                                )
-                                                            except Exception:
-                                                                logger.warning(
-                                                                    "Failed to persist missing follow-up tool result",
-                                                                    call_id=call_id,
-                                                                    tool=next_name,
-                                                                    tool_call_id=next_function_call_id,
-                                                                    exc_info=True,
-                                                                )
+                                            # Tool protocol messages are LLM context only. Keep
+                                            # persisted conversation_history transcript-only.
+                                            if await continue_after_tool(
+                                                name, args, function_call_id, result,
+                                                list(conversation_history), 0,
+                                                {"left": PIPELINE_TOOL_FOLLOWUP_LIMIT},
+                                            ):
+                                                return
                                         except Exception as e:
                                             logger.error("LLM continuation failed", error=str(e), exc_info=True)
                                 else:

@@ -20,7 +20,14 @@ def prepare_pipeline_tool_result(tool_name, result, options):
     if not result.get("internal_notification"):
         if result.get("http_tool") and result.get("phase") == "in_call" and "data" in result:
             return json.dumps(sanitize_tool_result_for_json_string(result), ensure_ascii=False), {}, options
-        return result.get("message", f"Tool {tool_name} executed successfully."), {}, options
+        if "message" in result:
+            return result["message"], {}, options
+        # A result without its own message must not read as a success it did not report.
+        from src.tools.execution_history import normalize_tool_terminal_status
+        reported = result.get("status") or result.get("error") or isinstance(result.get("success"), bool)
+        if not reported or normalize_tool_terminal_status(result, tool_name) == "success":
+            return f"Tool {tool_name} executed successfully.", {}, options
+        return f"Tool {tool_name} did not complete (status: {result.get('status') or 'unknown'}).", {}, options
     status = result.get("status")
     if status not in ("success", "ok", "failed", "error", "timeout", "cancelled", "skipped"):
         status = "error"
