@@ -3,13 +3,13 @@ name: Regression Hardening
 on:
   push:
     branches: [main, 'release/*']
-    paths:
-      - '**'
-      - '!docs/**'
-      - '!**/*.md'
-      - '!LICENSE'
-      - '!LICENSE.*'
-      - 'docs/ava-bot.md'
+    # Keep in sync with CI's prose-only list. Unknown files run the suite.
+    paths-ignore:
+      - CODE_OF_CONDUCT.md
+      - CONTRIBUTING.md
+      - GOVERNANCE.md
+      - docs/COMMUNITY_TEST_MATRIX.md
+      - docs/MILESTONE_HISTORY.md
   workflow_dispatch:
 
 concurrency:

@@ -18,65 +18,48 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: read
     outputs:
       code: ${{ steps.classify.outputs.code }}
     steps:
-      # Docs-only changes (docs/, Markdown files, LICENSE) skip the test, build
-      # and image-size jobs. Everything else, including workflow files, counts
-      # as code. When the change set cannot be determined, the full suite runs.
+      # Compare the immutable tree being tested with its base. A shallow
+      # checkout includes both parents of the GitHub PR merge commit.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
       - name: Classify changed paths
         id: classify
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
-          REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          BEFORE_SHA: ${{ github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           AFTER_SHA: ${{ github.sha }}
+          FORCE_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
         run: |
           set -euo pipefail
-          files=""
-          case "$EVENT_NAME" in
-            pull_request)
-              # The files endpoint returns at most 3,000 entries; treat an incomplete list as a code change.
-              entries=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" --jq '.[] | [.filename, (.previous_filename // "")] | @tsv')
-              expected=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.changed_files')
-              if [ "$(printf '%s\n' "$entries" | grep -c .)" -ne "$expected" ]; then
-                files="file-list-incomplete"
-              else
-                files=$(printf '%s\n' "$entries" | tr '\t' '\n')
-              fi
-              ;;
-            push)
-              if [[ "$BEFORE_SHA" =~ ^0+$ ]]; then
-                echo "code=true" >> "$GITHUB_OUTPUT"
-                echo "::notice::New branch push; running the full suite"
-                exit 0
-              fi
-              files=$(gh api "repos/${REPO}/compare/${BEFORE_SHA}...${AFTER_SHA}" --jq '.files[] | .filename, (.previous_filename // empty)')
-              if [ "$(printf '%s\n' "$files" | grep -c .)" -ge 300 ]; then
-                files="too-many-files-to-classify"
-              fi
-              ;;
-            *)
-              echo "code=true" >> "$GITHUB_OUTPUT"
-              echo "::notice::${EVENT_NAME} run; running the full suite"
-              exit 0
-              ;;
-          esac
-
-          code=false
-          [ -z "$files" ] && code=true
-          while IFS= read -r path; do
-            [ -z "$path" ] && continue
-            case "$path" in
-              docs/ava-bot.md) code=true ;;  # packaged into the Admin UI image (vite.config.ts, admin_ui/Dockerfile)
-              docs/*|*.md|LICENSE|LICENSE.*) ;;
-              *) code=true ;;
-            esac
-          done <<< "$files"
+          code=true
+          paths="$RUNNER_TEMP/ava-changed-paths"
+          # New branches, multi-commit pushes outside the shallow history,
+          # stale merge parents and unknown events keep full validation.
+          if [[ "$FORCE_FULL" == false && "$BASE_SHA" =~ ^[0-9a-f]{40}$ &&
+                "$(git rev-parse HEAD)" == "$AFTER_SHA" ]] &&
+             { [[ "$EVENT_NAME" == push ]] ||
+               [[ "$EVENT_NAME" == pull_request && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ &&
+                  "$(git rev-parse HEAD^1)" == "$BASE_SHA" &&
+                  "$(git rev-parse HEAD^2)" == "$HEAD_SHA" ]]; } &&
+             git diff --no-renames --name-only -z "$BASE_SHA" "$AFTER_SHA" -- > "$paths" &&
+             [[ -s "$paths" ]]; then
+            # Both sides of renames matter. Keep the same small prose list in
+            # regression-hardening.yml. Product help and API docs are inputs.
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                CODE_OF_CONDUCT.md|CONTRIBUTING.md|GOVERNANCE.md|docs/COMMUNITY_TEST_MATRIX.md|docs/MILESTONE_HISTORY.md)
+                  code=false ;;
+                *) code=true; break ;;
+              esac
+            done < "$paths"
+          fi
           echo "code=${code}" >> "$GITHUB_OUTPUT"
           echo "::notice::Code changes present: ${code}"
 
@@ -571,7 +554,10 @@ jobs:
           # Docs-only changes skip the code jobs; the skip is accepted only
           # when the classification itself succeeded and found no code change.
           docs_only=false
-          if [ "$CHANGES_RESULT" = "success" ] && [ "$CODE_CHANGED" != "true" ]; then
+          if [ "$CODE_CHANGED" != "true" ] && [ "$CODE_CHANGED" != "false" ]; then
+            echo "::error::Missing or invalid change classification"
+            failed=1
+          elif [ "$CHANGES_RESULT" = "success" ] && [ "$CODE_CHANGED" = "false" ]; then
             docs_only=true
           fi
 

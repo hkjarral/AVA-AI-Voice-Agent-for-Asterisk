@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - README and the 8.0 release notes link to the AVA 8.0 overview video.
-- CI classifies the changed paths first: docs-only changes (`docs/`, Markdown files, LICENSE) skip the test, build, CLI cross-compile and image-size jobs, and the regression-hardening workflow no longer runs for them; the release-documentation check runs in its own job on every change, and the PR gate accepts the skipped jobs only when the classification found no code change.
+- CI limits skipped jobs to explicitly listed prose files. Packaged help, generated schemas, API references and release documents run the code checks. Invalid classification blocks the PR gate.
+- Document Debian 12, Ubuntu 24.04 LTS and RHEL 9 validation targets and separate FreePBX 16 runtime compatibility from upgrade prerequisites.
 
 ### Fixed
 
