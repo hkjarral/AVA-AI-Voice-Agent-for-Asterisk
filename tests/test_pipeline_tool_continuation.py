@@ -1,0 +1,590 @@
+"""Modular pipeline tool continuation (#1004), run with transfer and message recovery disabled.
+
+After an in-call tool result the continuation request must carry the call's own Agent prompt and tool
+allowlist, and every follow-up tool the continuation executes must be spoken (its ``speak``) or returned
+to the model, up to a fixed follow-up budget.
+"""
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from src.config import AppConfig
+from src.core.models import CallSession
+from src.engine import PIPELINE_TOOL_FOLLOWUP_LIMIT, Engine
+from src.pipelines.base import LLMComponent, LLMResponse
+from src.tools.base import Tool, ToolCategory, ToolDefinition
+from src.tools.registry import ToolRegistry
+
+from tests.test_pipeline_runner_lifecycle import _ResultStreamingStubSTT, _StubResolution
+
+CALL = "call-continuation"
+AGENT_PROMPT = "AGENT PROMPT: after check_pin passes, call read_messages."
+ALLOWED = ["check_pin", "read_messages"]
+
+
+@pytest.fixture(autouse=True)
+def _isolate_cleanup_dedupe(monkeypatch):
+    monkeypatch.setattr("src.engine._cleanup_completed_at", {})
+
+
+class _Tool(Tool):
+    def __init__(self, name, result):
+        self.name, self.result, self.calls = name, result, []
+
+    @property
+    def definition(self):
+        return ToolDefinition(name=self.name, description=self.name, category=ToolCategory.BUSINESS)
+
+    async def execute(self, parameters, context):
+        self.calls.append(dict(parameters))
+        result = self.result(context) if callable(self.result) else self.result
+        if isinstance(result, Exception):
+            raise result
+        return dict(result)
+
+
+def _call(name, call_id):
+    return {"id": call_id, "name": name, "parameters": {}}
+
+
+class _ScriptedLLM(LLMComponent):
+    """Returns the scripted responses in order, then empty replies; records every request."""
+
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.requests = []
+
+    async def generate(self, call_id, transcript, context, options):
+        self.requests.append({"transcript": transcript, "context": context, "options": dict(options or {})})
+        if self.responses:
+            return self.responses.pop(0)
+        return LLMResponse(text="", tool_calls=[])
+
+
+class _ByteTTS:
+    async def synthesize(self, call_id, text, options):
+        yield b"\x7f" * 160
+
+
+async def _run(
+    monkeypatch, llm, tools, *, streaming=True, context_tools=ALLOWED, settle=0.3, verified=True,
+    tts=None, tts_options=None, tools_cfg=None, transcript="My PIN is ready", play_result=None,
+):
+    engine = Engine(
+        AppConfig(
+            default_provider="local",
+            providers={"local": {"enabled": True}},
+            asterisk={"host": "127.0.0.1", "port": 8088, "username": "u", "password": "p", "app_name": "a"},
+            llm={"initial_greeting": "", "prompt": "GLOBAL PROMPT", "model": "gpt-4o"},
+            pipelines={"p": {}},
+            active_pipeline="p",
+            audio_transport="audiosocket",
+        )
+    )
+    engine.pipeline_orchestrator._started = True
+    stt = _ResultStreamingStubSTT()
+    resolution = _StubResolution(
+        stt_adapter=stt, stt_options={"streaming": True, "chunk_ms": 80}, llm_adapter=llm, tts_adapter=tts or _ByteTTS()
+    )
+    resolution.tts_options = dict(tts_options or {})
+    # Pipeline defaults that differ from the Agent: a continuation must never fall back to these.
+    resolution.llm_options = {"system_prompt": "PIPELINE PROMPT", "tools": ["unlisted_tool"]}
+    monkeypatch.setattr(engine.pipeline_orchestrator, "get_pipeline", lambda *a, **k: resolution)
+    monkeypatch.setattr(
+        engine.transport_orchestrator,
+        "get_context_config",
+        lambda *a, **k: SimpleNamespace(
+            prompt=AGENT_PROMPT, greeting=None, tools=list(context_tools),
+            in_call_http_tools={}, disable_global_in_call_tools=[],
+        ),
+    )
+    monkeypatch.setattr(engine, "_pipeline_tts_uses_streaming", lambda pipeline: streaming)
+    spoken = []
+
+    async def stream_text(call_id, session, pipeline, text):
+        spoken.append(text)
+
+    played = []
+
+    async def play_audio(call_id, audio, tag, owner_check=None, **kwargs):
+        played.append((tag, bytes(audio)))
+        if owner_check is not None and not owner_check():
+            return None
+        if play_result is not None and tag in play_result:
+            return play_result[tag]
+        spoken.append(tag)
+        return f"pb-{len(spoken)}"
+
+    monkeypatch.setattr(engine, "_stream_pipeline_tts_text", stream_text)
+    monkeypatch.setattr(engine.playback_manager, "play_audio", play_audio)
+    wait_end = AsyncMock(return_value=True)
+    monkeypatch.setattr(engine.playback_manager, "wait_for_playback_end", wait_end)
+    engine.ari_client.set_channel_var = AsyncMock(return_value=True)
+
+    session = CallSession(call_id=CALL, caller_channel_id=CALL)
+    session.pipeline_name = "p"
+    session.context_name = "agent"
+    # Recovery disabled: no transfer.structured_recovery and no message_recovery.
+    session.tool_runtime_config = {"tools": dict(tools_cfg or {})}
+    registry = ToolRegistry.isolated()
+    for tool in tools:
+        registry.register_instance(tool)
+    session.tool_runtime_registry = registry
+    await engine.session_store.upsert_call(session)
+    engine.spoken, engine.played, engine.wait_end = spoken, played, wait_end
+    if tts is not None:
+        tts.session = session
+    await engine._ensure_pipeline_runner(session, forced=True)
+    await asyncio.wait_for(stt.started.wait(), timeout=2)
+    # A plain streaming STT final carries no speech generation (verified=False).
+    engine._queue_pipeline_transcript(
+        session, transcript, session.pipeline_speech_generation if verified else None
+    )
+    # Let the turn and all continuations finish (the scripted LLM answers immediately).
+    for _ in range(int(settle / 0.02)):
+        await asyncio.sleep(0.02)
+    return engine, session
+
+
+def _records(session, name):
+    return [r for r in (session.tool_calls or []) if r.get("name") == name]
+
+
+def _assistant(session):
+    return [m["content"] for m in session.conversation_history if m["role"] == "assistant"]
+
+
+def _ok_pin():
+    return _Tool("check_pin", {"status": "success", "message": "PIN ok. Next call read_messages."})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verified", [True, False])
+async def test_agent_prompt_and_tools_survive_the_continuation_after_a(monkeypatch, verified):
+    llm = _ScriptedLLM(
+        LLMResponse(text="", tool_calls=[_call("check_pin", "a1")]),
+        LLMResponse(text="", tool_calls=[_call("read_messages", "b1")]),
+        LLMResponse(text="You have one message."),
+    )
+    read = _Tool("read_messages", {"status": "success", "message": "One new message."})
+    engine, session = await _run(monkeypatch, llm, [_ok_pin(), read], verified=verified)
+    assert len(llm.requests) == 3
+    for request in llm.requests[1:]:
+        options = request["options"]
+        assert options["tools"] == ALLOWED
+        assert options["system_prompt"].startswith(AGENT_PROMPT)
+        assert "PIPELINE PROMPT" not in options["system_prompt"] and "GLOBAL PROMPT" not in options["system_prompt"]
+    assert read.calls == [{}]
+    assert engine.spoken == ["You have one message."]
+    await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+async def test_a_continuation_cannot_execute_a_tool_outside_the_captured_allowlist(monkeypatch):
+    llm = _ScriptedLLM(
+        LLMResponse(text="", tool_calls=[_call("check_pin", "a1")]),
+        LLMResponse(text="", tool_calls=[_call("unlisted_tool", "c1")]),
+    )
+    unlisted = _Tool("unlisted_tool", {"status": "success", "message": "should not run"})
+    engine, session = await _run(monkeypatch, llm, [_ok_pin(), _Tool("read_messages", {}), unlisted])
+    assert unlisted.calls == []
+    assert [r["result"] for r in _records(session, "unlisted_tool")] == ["blocked"]
+    assert len(llm.requests) == 2
+    await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_a_follow_up_tools_speak_is_played_once_and_recorded(monkeypatch, streaming):
+    speak = "Please type your PIN on the keypad, then the hash key."
+    llm = _ScriptedLLM(
+        LLMResponse(text="", tool_calls=[_call("check_pin", "a1")]),
+        LLMResponse(text="", tool_calls=[_call("read_messages", "b1")]),
+    )
+    read = _Tool("read_messages", {"status": "success", "message": "PIN step", "speak": speak})
+    engine, session = await _run(monkeypatch, llm, [_ok_pin(), read], streaming=streaming)
+    assert engine.spoken == ([speak] if streaming else ["pipeline-tts"])
+    assert _assistant(session) == [speak]
+    assert len(llm.requests) == 2  # the tool's own words skip a model round trip
+    await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_result_without_speak_reaches_the_next_request_paired_by_id(monkeypatch):
+    llm = _ScriptedLLM(
+        LLMResponse(text="", tool_calls=[_call("check_pin", "a1")]),
+        LLMResponse(text="Checking your messages.", tool_calls=[_call("read_messages", "b1")]),
+        LLMResponse(text="You have one message from Sam."),
+    )
+    read = _Tool("read_messages", {"status": "success", "message": "One message from Sam."})
+    engine, session = await _run(monkeypatch, llm, [_ok_pin(), read])
+    messages = llm.requests[2]["context"]["prior_messages"]
+    calls = [m for m in messages if m["role"] == "assistant" and m.get("tool_calls")]
+    results = [m for m in messages if m["role"] == "tool"]
+    assert [c["tool_calls"][0]["id"] for c in calls] == ["a1", "b1"]
+    assert [r["tool_call_id"] for r in results] == ["a1", "b1"]
+    assert results[-1]["content"] == "One message from Sam."
+    # Every tool message directly follows the assistant message that called it.
+    for result in results:
+        index = messages.index(result)
+        assert messages[index - 1]["tool_calls"][0]["id"] == result["tool_call_id"]
+    assert engine.spoken == ["Checking your messages.", "You have one message from Sam."]
+    assert _assistant(session) == engine.spoken
+    await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        {"status": "error"},
+        {"status": "failed", "message": "Mailbox locked."},
+        {"status": "error", "speak": "Your messages are ready."},
+    ],
+)
+async def test_follow_up_failure_results_are_not_promoted_to_success(monkeypatch, outcome):
+    llm = _ScriptedLLM(
+        LLMResponse(text="", tool_calls=[_call("check_pin", "a1")]),
+        LLMResponse(text="", tool_calls=[_call("read_messages", "b1")]),
+        LLMResponse(text="Sorry, I couldn't open your messages."),
+    )
+    engine, session = await _run(monkeypatch, llm, [_ok_pin(), _Tool("read_messages", outcome)])
+    tool_message = llm.requests[2]["context"]["prior_messages"][-1]
+    assert tool_message["role"] == "tool" and tool_message["tool_call_id"] == "b1"
+    assert "success" not in tool_message["content"].lower()
+    assert engine.spoken == ["Sorry, I couldn't open your messages."]
+    assert [r["status"] for r in _records(session, "read_messages")] == ["failure"]
+    await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_tool_that_raises_is_recorded_and_not_continued(monkeypatch):
+    llm = _ScriptedLLM(
+        LLMResponse(text="", tool_calls=[_call("check_pin", "a1")]),
+        LLMResponse(text="", tool_calls=[_call("read_messages", "b1")]),
+        LLMResponse(text="Your messages are ready."),
+    )
+    engine, session = await _run(monkeypatch, llm, [_ok_pin(), _Tool("read_messages", RuntimeError("boom"))])
+    assert [r["status"] for r in _records(session, "read_messages")] == ["failure"]
+    assert len(llm.requests) == 2
+    assert engine.spoken == []
+    await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("final_calls_again", [False, True])
+async def test_the_follow_up_budget_ends_chaining_without_dropping_completed_results(monkeypatch, final_calls_again):
+    responses = [LLMResponse(text="", tool_calls=[_call("check_pin", "a1")])]
+    responses += [
+        LLMResponse(text="", tool_calls=[_call("read_messages", f"b{i}")]) for i in range(PIPELINE_TOOL_FOLLOWUP_LIMIT)
+    ]
+    responses.append(
+        LLMResponse(text="Done, the lights are off.", tool_calls=[_call("read_messages", "over")])
+        if final_calls_again else LLMResponse(text="You have no more messages.")
+    )
+    llm = _ScriptedLLM(*responses)
+    read = _Tool("read_messages", {"status": "success", "message": "Another message."})
+    engine, session = await _run(monkeypatch, llm, [_ok_pin(), read])
+    assert len(read.calls) == PIPELINE_TOOL_FOLLOWUP_LIMIT
+    final = llm.requests[-1]
+    assert len(llm.requests) == PIPELINE_TOOL_FOLLOWUP_LIMIT + 2
+    assert final["options"]["tools"] == []
+    results = [m["tool_call_id"] for m in final["context"]["prior_messages"] if m["role"] == "tool"]
+    assert results == ["a1"] + [f"b{i}" for i in range(PIPELINE_TOOL_FOLLOWUP_LIMIT)]
+    if final_calls_again:
+        # A reply announcing a tool that will not run is not spoken, and the call is only recorded.
+        assert engine.spoken == []
+        assert [r["result"] for r in _records(session, "read_messages")][-1] == "blocked"
+    else:
+        assert engine.spoken == ["You have no more messages."]
+    assert len([r for r in _records(session, "read_messages") if r["status"] == "success"]) == PIPELINE_TOOL_FOLLOWUP_LIMIT
+    await engine._cleanup_call(CALL)
+
+
+def _interrupt(context):
+    context.expected_session.barge_in_count = int(context.expected_session.barge_in_count or 0) + 1
+    return {"status": "success", "message": "One message."}
+
+
+def _cleanup(context):
+    context.expected_session.cleanup_in_progress = True
+    return {"status": "success", "message": "One message."}
+
+
+def _replaced(context):
+    return {"status": "error", "error_code": "stale_conversation", "message": "This tool request belongs to a retired conversation."}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stale", [_interrupt, _cleanup, _replaced])
+async def test_a_stale_turn_stops_follow_up_speech_and_dispatch(monkeypatch, stale):
+    llm = _ScriptedLLM(
+        LLMResponse(text="", tool_calls=[_call("check_pin", "a1")]),
+        LLMResponse(text="", tool_calls=[_call("read_messages", "b1")]),
+        LLMResponse(text="You have one message.", tool_calls=[_call("check_pin", "a2")]),
+    )
+    pin = _ok_pin()
+    read = _Tool("read_messages", stale)
+    engine, session = await _run(monkeypatch, llm, [pin, read])
+    assert len(read.calls) == 1 and len(pin.calls) == 1
+    assert len(llm.requests) == 2
+    assert engine.spoken == []
+    if stale is not _replaced:
+        # The outcome of the tool that already ran stays recorded.
+        assert [r["status"] for r in _records(session, "read_messages")] == ["success"]
+    await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_hangup_keeps_farewell_then_terminal_ordering(monkeypatch):
+    order = []
+    llm = _ScriptedLLM(
+        LLMResponse(text="", tool_calls=[_call("check_pin", "a1")]),
+        LLMResponse(text="", tool_calls=[_call("read_messages", "b1")]),
+    )
+    hangup = _Tool("read_messages", {"status": "success", "message": "Goodbye, Sam.", "will_hangup": True})
+
+    async def farewell(self, call_id, pipeline, text):
+        order.append(("farewell", text))
+        return True
+
+    async def terminate(self, call_id, **kwargs):
+        order.append(("terminate", kwargs["reason"], kwargs["expected_session"].call_id))
+
+    monkeypatch.setattr(Engine, "_play_pipeline_completion_farewell", farewell)
+    monkeypatch.setattr(Engine, "_terminate_call_after_audio", terminate)
+    engine, session = await _run(monkeypatch, llm, [_ok_pin(), hangup])
+    assert order == [("farewell", "Goodbye, Sam."), ("terminate", "pipeline_followup_hangup_call", CALL)]
+    assert _assistant(session) == ["Goodbye, Sam."]
+    assert len(llm.requests) == 2
+    await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_deferred_transfer_keeps_announcement_then_commit_ordering(monkeypatch):
+    order = []
+    action = {"kind": "transfer", "id": "t1", "handoff": False, "commit_tool": "blind_transfer"}
+    llm = _ScriptedLLM(
+        LLMResponse(text="", tool_calls=[_call("check_pin", "a1")]),
+        LLMResponse(text="", tool_calls=[_call("read_messages", "b1")]),
+    )
+    transfer = _Tool(
+        "read_messages", {"status": "success", "message": "Connecting you now.", "deferred_transfer": action}
+    )
+
+    async def announce(self, call_id, pipeline, text, deferred_action, **kwargs):
+        order.append(("announce", text, deferred_action["id"]))
+        return True
+
+    async def commit(self, call_id, session, expected_action_id=None):
+        order.append(("commit", expected_action_id))
+
+    monkeypatch.setattr(Engine, "_speak_pipeline_transfer_announcement", announce)
+    monkeypatch.setattr(Engine, "_commit_pending_deferred_transfer_for_call", commit)
+    engine, session = await _run(monkeypatch, llm, [_ok_pin(), transfer])
+    assert order == [("announce", "Connecting you now.", "t1"), ("commit", "t1")]
+    assert _assistant(session) == ["Connecting you now."]
+    assert len(llm.requests) == 2
+    await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+async def test_a_successful_follow_up_transfer_ends_the_turn(monkeypatch):
+    llm = _ScriptedLLM(
+        LLMResponse(text="", tool_calls=[_call("check_pin", "a1")]),
+        LLMResponse(text="", tool_calls=[_call("blind_transfer", "t1")]),
+        LLMResponse(text="Anything else?"),
+    )
+    transfer = _Tool("blind_transfer", {"status": "success", "message": "Transferring"})
+    engine, session = await _run(
+        monkeypatch, llm, [_ok_pin(), transfer], context_tools=ALLOWED + ["blind_transfer"]
+    )
+    assert transfer.calls == [{}]
+    assert len(llm.requests) == 2
+    assert engine.spoken == []
+    await engine._cleanup_call(CALL)
+
+
+# --- Review round 2 -------------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_ollama_chained_requests_add_each_result_once_with_its_own_classification():
+    import copy
+    from unittest.mock import MagicMock
+
+    from src.pipelines.ollama import OllamaLLMAdapter
+
+    adapter = OllamaLLMAdapter(SimpleNamespace())
+    await adapter.open_call(CALL, {})
+    sent = []
+    response = SimpleNamespace(status=200, json=AsyncMock(return_value={"message": {"content": ""}}))
+
+    def post(url, **kwargs):
+        sent.append(copy.deepcopy(kwargs["json"]["messages"]))
+        return MagicMock(__aenter__=AsyncMock(return_value=response), __aexit__=AsyncMock(return_value=None))
+
+    adapter._session = SimpleNamespace(closed=False, post=post, close=AsyncMock())
+    question = {"role": "user", "content": "Tell Sam I called, then read my messages."}
+    notify = [
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "a1", "type": "function"}]},
+        {"role": "tool", "content": '{"status": "success", "internal_notification": true}', "tool_call_id": "a1"},
+    ]
+    lookup = [
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "b1", "type": "function"}]},
+        {"role": "tool", "content": "One message from Sam.", "tool_call_id": "b1"},
+    ]
+    try:
+        await adapter.generate(CALL, "", {"prior_messages": [question, *notify], "internal_notification": True}, {})
+        await adapter.generate(CALL, "", {"prior_messages": [question, *notify, *lookup]}, {})
+    finally:
+        await adapter.stop()
+    last = [m["content"] for m in sent[-1]]
+    assert last[0] == question["content"]
+    # The notification is sent once and stays internal; the lookup is the caller-facing result.
+    assert sum("internal_notification" in c for c in last) == 1
+    assert sum("Internal tool outcome" in c for c in last) == 1
+    assert sum("The tool returned: One message from Sam." in c for c in last) == 1
+    assert not any("The tool returned: {" in c for c in last)
+
+
+@pytest.mark.asyncio
+async def test_a_chained_reply_whose_file_playback_does_not_start_is_not_recorded(monkeypatch):
+    llm = _ScriptedLLM(
+        LLMResponse(text="", tool_calls=[_call("check_pin", "a1")]),
+        LLMResponse(text="", tool_calls=[_call("read_messages", "b1")]),
+        LLMResponse(text="You have one message."),
+    )
+    read = _Tool("read_messages", {"status": "success", "message": "One message."})
+    engine, session = await _run(
+        monkeypatch, llm, [_ok_pin(), read], streaming=False, play_result={"pipeline-tts": None}
+    )
+    assert [tag for tag, _ in engine.played] == ["pipeline-tts"]
+    assert _assistant(session) == []
+    assert len(read.calls) == 1 and len(llm.requests) == 3
+    assert [r["status"] for r in _records(session, "read_messages")] == ["success"]
+    await engine._cleanup_call(CALL)
+
+
+class _BargeInTTS(_ByteTTS):
+    """The caller speaks while ``text`` is being synthesized."""
+
+    def __init__(self, text):
+        self.text, self.session = text, None
+
+    async def synthesize(self, call_id, text, options):
+        if text == self.text:
+            self.session.barge_in_count = int(self.session.barge_in_count or 0) + 1
+        yield b"\x7f" * 160
+
+
+@pytest.mark.asyncio
+async def test_a_chained_file_reply_is_not_started_once_the_caller_speaks_during_synthesis(monkeypatch):
+    llm = _ScriptedLLM(
+        LLMResponse(text="", tool_calls=[_call("check_pin", "a1")]),
+        LLMResponse(text="", tool_calls=[_call("read_messages", "b1")]),
+        LLMResponse(text="You have one message."),
+    )
+    read = _Tool("read_messages", {"status": "success", "message": "One message."})
+    engine, session = await _run(
+        monkeypatch, llm, [_ok_pin(), read], streaming=False, tts=_BargeInTTS("You have one message.")
+    )
+    assert [tag for tag, _ in engine.played] == ["pipeline-tts"]
+    assert engine.spoken == []
+    assert _assistant(session) == []
+    assert [r["status"] for r in _records(session, "read_messages")] == ["success"]
+    await engine._cleanup_call(CALL)
+
+
+class _WidebandTTS(_ByteTTS):
+    async def synthesize(self, call_id, text, options):
+        yield b"\x00\x10" * 320  # 20 ms of PCM16 at 16 kHz
+
+
+@pytest.mark.asyncio
+async def test_a_wideband_continuation_reply_is_converted_to_mulaw_for_file_playback(monkeypatch):
+    llm = _ScriptedLLM(
+        LLMResponse(text="", tool_calls=[_call("check_pin", "a1")]),
+        LLMResponse(text="", tool_calls=[_call("read_messages", "b1")]),
+        LLMResponse(text="You have one message."),
+    )
+    read = _Tool("read_messages", {"status": "success", "message": "One message."})
+    engine, session = await _run(
+        monkeypatch, llm, [_ok_pin(), read], streaming=False, tts=_WidebandTTS(),
+        tts_options={"format": {"encoding": "slin16", "sample_rate": 16000}},
+    )
+    assert [(tag, len(audio)) for tag, audio in engine.played] == [("pipeline-tts", 160)]
+    assert engine.wait_end.await_args.kwargs["timeout_sec"] == pytest.approx(160 / 8000.0 + 3.0)
+    assert _assistant(session) == ["You have one message."]
+    await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode,transcript,runs",
+    [("strict", "Please check my messages", False), ("strict", "Thanks, goodbye", True), ("relaxed", "Please check my messages", True)],
+)
+async def test_a_chained_hangup_call_gets_the_caller_turn_intent_check(monkeypatch, mode, transcript, runs):
+    llm = _ScriptedLLM(
+        LLMResponse(text="", tool_calls=[_call("check_pin", "a1")]),
+        LLMResponse(text="", tool_calls=[_call("read_messages", "b1")]),
+        LLMResponse(text="", tool_calls=[_call("hangup_call", "h1")]),
+        LLMResponse(text="Anything else?"),
+    )
+    hangup = _Tool("hangup_call", {"status": "success", "message": "Goodbye.", "will_hangup": True})
+    terminated = []
+
+    async def farewell(self, call_id, pipeline, text):
+        return True
+
+    async def terminate(self, call_id, **kwargs):
+        terminated.append(kwargs["reason"])
+
+    monkeypatch.setattr(Engine, "_play_pipeline_completion_farewell", farewell)
+    monkeypatch.setattr(Engine, "_terminate_call_after_audio", terminate)
+    engine, session = await _run(
+        monkeypatch, llm, [_ok_pin(), _Tool("read_messages", {"status": "success", "message": "One message."}), hangup],
+        context_tools=ALLOWED + ["hangup_call"], transcript=transcript,
+        tools_cfg={"hangup_call": {"policy": {"mode": mode}}},
+    )
+    if runs:
+        assert hangup.calls == [{}]
+        assert terminated == ["pipeline_followup_hangup_call"]
+    else:
+        assert hangup.calls == []
+        assert terminated == []
+        assert [r["result"] for r in _records(session, "hangup_call")] == ["blocked"]
+    await engine._cleanup_call(CALL)
+
+
+class _SlowTool(_Tool):
+    slow_response_threshold_ms = 10
+    slow_response_message = "One moment please."
+
+    def __init__(self, name, result, caller_speaks):
+        super().__init__(name, result)
+        self.caller_speaks = caller_speaks
+
+    async def execute(self, parameters, context):
+        if self.caller_speaks:
+            context.expected_session.barge_in_count = int(context.expected_session.barge_in_count or 0) + 1
+        await asyncio.sleep(0.05)
+        return await super().execute(parameters, context)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller_speaks", [False, True])
+async def test_a_follow_up_wait_message_is_not_spoken_for_a_superseded_turn(monkeypatch, caller_speaks):
+    llm = _ScriptedLLM(
+        LLMResponse(text="", tool_calls=[_call("check_pin", "a1")]),
+        LLMResponse(text="", tool_calls=[_call("read_messages", "b1")]),
+        LLMResponse(text="You have one message."),
+    )
+    read = _SlowTool("read_messages", {"status": "success", "message": "One message."}, caller_speaks)
+    engine, session = await _run(monkeypatch, llm, [_ok_pin(), read])
+    assert ("pipeline-wait" in engine.spoken) is not caller_speaks
+    assert [r["status"] for r in _records(session, "read_messages")] == ["success"]
+    await engine._cleanup_call(CALL)
