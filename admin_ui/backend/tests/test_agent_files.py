@@ -392,6 +392,52 @@ def test_import_preserves_all_preexisting_m4_snapshot_selectors(site):
     assert [row for row in after if key(row) in previous_keys] == before
 
 
+def test_inspect_waits_for_initial_schema_lock_without_writing(site, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+    from threading import Timer
+    from services.agent_files import inspect_import
+
+    _, path, _ = site
+    doc = portable()
+    expected = inspect_import(doc).etag()
+    assert not path.exists()
+    connect = sqlite3.connect
+    with closing(connect(path, check_same_thread=False)) as creator:
+        # The creator holds an exclusive lock before creating the first table.
+        creator.execute("BEGIN EXCLUSIVE")
+        release = Timer(0.1, creator.rollback)
+
+        class Reader(sqlite3.Connection):
+            def execute(self, sql, *args):
+                if "sqlite_master" in sql and not release.ident:
+                    release.start()
+                return super().execute(sql, *args)
+
+        def open_reader(*args, **kwargs):
+            return connect(*args, factory=Reader, **kwargs)
+
+        monkeypatch.setattr(sqlite3, "connect", open_reader)
+        try:
+            assert inspect_import(doc).etag() == expected
+        finally:
+            if release.ident is not None:
+                release.join()
+        assert creator.execute("SELECT name FROM sqlite_master").fetchall() == []
+
+
+def test_inspect_does_not_treat_a_broken_agent_schema_as_empty(site):
+    import sqlite3
+    from contextlib import closing
+    from services.agent_files import inspect_import
+
+    _, path, _ = site
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE agents(slug TEXT)")
+    with pytest.raises(sqlite3.OperationalError, match="display_name"):
+        inspect_import(portable())
+
+
 def test_first_parallel_imports_never_promote_default(site):
 
     _, path, _ = site

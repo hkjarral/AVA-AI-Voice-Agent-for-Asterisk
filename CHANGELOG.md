@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Handle simultaneous first Agent file imports while the database schema is being created. Imported agents remain inactive.
 - Update Local AI to llama-cpp-python 0.3.38, Faster-Whisper 1.2.1 and SoXR 1.2.0. Rebuild the image to install the updated libraries.
 - Update the Admin icon library to Lucide React 1.89.0. Some icon shapes have changed.
 - Update Admin dependencies and shared Python pins, use Monaco’s local package exports for YAML and email editors, and align CI evidence uploads on v7.
