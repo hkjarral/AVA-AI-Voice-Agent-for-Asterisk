@@ -59,7 +59,7 @@ def test_wire_conversion_frame_size_and_silence(codec, rate, size):
         audioop.lin2ulaw(pcm, 2) if codec == "ulaw"
         else audioop.lin2alaw(pcm, 2) if codec == "alaw" else pcm
     )
-    assert mgr._process_websocket_chunk("call", pcm) == expected
+    assert mgr._process_wire_chunk("call", pcm) == expected
     assert mgr._frame_size_bytes("call") == size
     assert mgr._silence_byte(codec) == (
         b"\xff" if codec == "ulaw" else b"\xd5" if codec == "alaw" else b"\x00"
@@ -73,19 +73,19 @@ def test_companded_provider_input_is_decoded_and_matching_wire_is_preserved(code
     info["source_encoding"] = codec
     encoded = bytes(range(256))
     expected = audioop.ulaw2lin(encoded, 2) if codec == "ulaw" else audioop.alaw2lin(encoded, 2)
-    assert mgr._process_websocket_chunk("call", encoded) == expected
+    assert mgr._process_wire_chunk("call", encoded) == expected
     info["target_format"] = codec
-    assert mgr._process_websocket_chunk("call", encoded) == encoded
+    assert mgr._process_wire_chunk("call", encoded) == encoded
 
 
 def test_pcm_split_sample_preserved_across_chunks_and_calls():
     mgr, _, _ = manager("slin")
     pcm = struct.pack("<hh", 0x1234, -1234)
-    first = mgr._process_websocket_chunk("call", pcm[:3])
-    second = mgr._process_websocket_chunk("call", pcm[3:])
+    first = mgr._process_wire_chunk("call", pcm[:3])
+    second = mgr._process_wire_chunk("call", pcm[3:])
     assert first + second == pcm
     mgr.active_streams["other"] = dict(mgr.active_streams["call"])
-    assert mgr._process_websocket_chunk("other", pcm) == pcm
+    assert mgr._process_wire_chunk("other", pcm) == pcm
 
 
 @pytest.mark.parametrize("codec", ["ulaw", "alaw"])
@@ -96,7 +96,7 @@ def test_companded_diagnostic_taps_do_not_change_the_wire_fast_path(codec):
     info["diag_enabled"] = True
     mgr.diag_enable_taps = True
     encoded = bytes(range(256))
-    assert mgr._process_websocket_chunk("call", encoded) == encoded
+    assert mgr._process_wire_chunk("call", encoded) == encoded
     decoded = audioop.ulaw2lin(encoded, 2) if codec == "ulaw" else audioop.alaw2lin(encoded, 2)
     assert bytes(info["tap_pre_pcm16"]) == bytes(info["tap_post_pcm16"]) == decoded
     assert info["tap_rate"] == 8000
@@ -383,4 +383,23 @@ def test_unknown_source_encoding_is_treated_as_pcm16_like_audiosocket():
     mgr.active_streams["call"]["source_encoding"] = "pcm"
     pcm = struct.pack("<hhhh", -16000, -1000, 1000, 16000)
 
-    assert mgr._process_websocket_chunk("call", pcm) == audioop.lin2ulaw(pcm, 2)
+    assert mgr._process_wire_chunk("call", pcm) == audioop.lin2ulaw(pcm, 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("codec", ["ulaw", "alaw"])
+async def test_rtp_converts_before_packetization_and_preserves_matching_g711(codec):
+    mgr, _, _ = manager(codec)
+    mgr.audio_transport = "externalmedia"
+    info = mgr.active_streams["call"]
+    info.update(source_encoding="slin16", source_sample_rate=16000)
+    pcm = struct.pack("<hhhh", -14000, 2700, 6000, -8000) * 80
+    # Split inside a PCM sample, as a streaming provider may do.
+    frame = await mgr._process_audio_chunk("call", pcm[:323])
+    frame += await mgr._process_audio_chunk("call", pcm[323:])
+    expected = audioop.ratecv(pcm, 2, 1, 16000, 8000, None)[0]
+    encode = audioop.lin2ulaw if codec == "ulaw" else audioop.lin2alaw
+    assert frame == encode(expected, 2)
+    assert len(frame) == mgr._frame_size_bytes("call") == 160
+    info.update(source_encoding=codec, source_sample_rate=8000)
+    assert await mgr._process_audio_chunk("call", frame) == frame

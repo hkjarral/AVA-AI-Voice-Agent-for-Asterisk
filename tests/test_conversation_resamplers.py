@@ -397,3 +397,24 @@ async def test_cancelled_caller_attachment_releases_private_bridge_and_lock(engi
     assert not engine._caller_admission_locks
     assert "cancel-attach" not in engine.bridges
     assert await engine.session_store.list_active_calls() == []
+
+
+@pytest.mark.parametrize("rate", [8000, 16000])
+async def test_externalmedia_stt_queue_has_continuous_16k_pcm_per_call(engine, rate):
+    engine.rtp_server = SimpleNamespace(sample_rate=rate, owns_media_source=lambda *_: True)
+    for key in ("first", "second"):
+        await register(engine, key)
+        engine._pipeline_forced[key] = True
+        engine._pipeline_queues[key] = asyncio.Queue()
+    for value in (1000, -2000):
+        for key, sign in (("first", 1), ("second", -1)):
+            await engine._on_rtp_audio(key, 123, pcm(sign * value, rate))
+    for key, sign in (("first", 1), ("second", -1)):
+        q = engine._pipeline_queues[key]
+        source = pcm(sign * 1000, rate) + pcm(sign * -2000, rate)
+        expected = source
+        if rate == 8000:
+            first, state = resample_audio(source[:320], rate, 16000)
+            expected = first + resample_audio(source[320:], rate, 16000, state=state)[0]
+        assert q.get_nowait() + q.get_nowait() == expected
+        await engine.session_store.remove_call(key)
