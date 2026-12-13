@@ -1,7 +1,8 @@
 import HelpTooltip from '../ui/HelpTooltip';
 import { Toggle } from '@/components/ui';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import Editor from '@monaco-editor/react';
+import type { OnMount } from '@monaco-editor/react';
+import { LocalEditor } from '../ui/LocalEditor';
 import { toast } from 'sonner';
 import axios from 'axios';
 import { Modal } from '../ui/Modal';
@@ -58,8 +59,8 @@ const EmailTemplateSession = ({
 
     const [activeTab, setActiveTab] = useState<'template' | 'preview'>('template');
 
-    const editorRef = useRef<any>(null);
-    const monacoRef = useRef<any>(null);
+    const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
+    const plainRef = useRef<HTMLTextAreaElement>(null);
 
     const effectiveDefault = (defaultTemplate || '').trim();
 
@@ -76,6 +77,14 @@ const EmailTemplateSession = ({
     }, [variableNames]);
 
     const insertAtCursor = (text: string) => {
+        if (!customize || savePending.current) return;
+        const plain = plainRef.current;
+        if (plain) {
+            plain.focus();
+            plain.setRangeText(text, plain.selectionStart, plain.selectionEnd, 'end');
+            setDraft(plain.value);
+            return;
+        }
         const editor = editorRef.current;
         if (!editor) return;
         const selection = editor.getSelection();
@@ -262,6 +271,7 @@ const EmailTemplateSession = ({
                             {variableChips.map((v) => (
                                 <button
                                     key={v}
+                                    disabled={editorReadOnly}
                                     type="button"
                                     className="px-2 py-1 text-xs border rounded hover:bg-accent font-mono"
                                     onClick={() => insertAtCursor(`{{ ${v} }}`)}
@@ -278,20 +288,18 @@ const EmailTemplateSession = ({
                     {/* Editor */}
                     <div className={activeTab === 'preview' ? 'hidden lg:block' : ''}>
                         <div className="border border-border rounded-lg overflow-hidden h-[60vh]">
-                            <Editor
-                                height="100%"
+                            <LocalEditor
+                                plainRef={plainRef}
                                 defaultLanguage="html"
                                 theme="vs-dark"
                                 value={editorValue}
-                                onMount={(editor, monaco) => {
-                                    editorRef.current = editor;
-                                    monacoRef.current = monaco;
-                                }}
+                                onMount={editor => { editorRef.current = editor; }}
                                 onChange={(value) => {
                                     if (!customize || savePending.current) return;
                                     setDraft(value || '');
                                 }}
                                 options={{
+                                    ariaLabel: 'Template source',
                                     minimap: { enabled: false },
                                     fontSize: 12,
                                     scrollBeyondLastLine: false,
