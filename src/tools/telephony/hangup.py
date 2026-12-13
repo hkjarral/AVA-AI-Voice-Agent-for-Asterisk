@@ -105,7 +105,9 @@ class HangupCallTool(Tool):
             # First accepted terminal request wins, including a deliberate decline.
             from src.core.session_store import SessionStore
             if isinstance(context.session_store, SessionStore):
-                if not await context.session_store.arm_completion(session, selected):
+                if not await context.session_store.arm_completion(
+                    session, selected, turn_check=getattr(context, "turn_check", None),
+                ):
                     return {"status": "error", "message": "The call is no longer available for completion."}
             else:
                 if not getattr(session, "completion_action", None):

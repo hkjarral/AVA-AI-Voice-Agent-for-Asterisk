@@ -467,6 +467,8 @@ class StreamingPlaybackManager:
         target_encoding: Optional[str] = None,
         target_sample_rate: Optional[int] = None,
         stage_purpose: Optional[str] = None,
+        reuse_existing: bool = True,
+        source_owner_check: Optional[Callable[[], bool]] = None,
     ) -> Optional[str]:
         """
         Start streaming audio playback for a call.
@@ -477,6 +479,8 @@ class StreamingPlaybackManager:
             playback_type: Type of playback (greeting, response, etc.)
             source_encoding: Provider audio encoding reported for this stream.
             source_sample_rate: Provider audio sample rate for this stream.
+            reuse_existing: False waits for an older source to drain before binding this queue.
+            source_owner_check: Optional caller-turn ownership guard while waiting for that source.
         
         Returns:
             stream_id if successful, None if failed
@@ -494,8 +498,24 @@ class StreamingPlaybackManager:
             cleanup_deadline = (
                 asyncio.get_running_loop().time() + cleanup_timeout_sec
             )
+            source_deadline = asyncio.get_running_loop().time() + 120.0
+            pending_source = None
             while True:
+                if source_owner_check is not None and not source_owner_check():
+                    return None
+                if not reuse_existing and asyncio.get_running_loop().time() >= source_deadline:
+                    return None
                 existing_info = self.active_streams.get(call_id)
+                if not reuse_existing:
+                    if pending_source is None:
+                        pending_source = existing_info
+                    elif existing_info and existing_info is not pending_source:
+                        # Another turn owns the replacement. Never drain or abort it.
+                        return None
+                    # Cleanup drops the stream entry before resetting the session flags.
+                    if call_id in self._cleanup_in_progress:
+                        await asyncio.sleep(0.01)
+                        continue
                 if not existing_info:
                     break
                 existing = str(existing_info.get('stream_id') or '')
@@ -504,6 +524,12 @@ class StreamingPlaybackManager:
                     and call_id not in self._cleanup_in_progress
                     and self.is_stream_active(call_id, existing)
                 ):
+                    if not reuse_existing and existing_info.get('audio_source_queue') is not audio_chunks:
+                        # Pipeline continuations have a fresh source queue. Returning the
+                        # previous ID would leave that queue without a consumer. Wait for
+                        # its producer/drain without aborting it or a later replacement.
+                        await asyncio.sleep(0.01)
+                        continue
                     logger.debug(
                         "Streaming already active for call",
                         call_id=call_id,
@@ -512,6 +538,8 @@ class StreamingPlaybackManager:
                     return existing
                 if call_id not in self._cleanup_in_progress and existing:
                     await self._cleanup_stream(call_id, existing)
+                    if not reuse_existing and self.active_streams.get(call_id) is existing_info:
+                        return None
                     continue
                 if asyncio.get_running_loop().time() >= cleanup_deadline:
                     logger.error(
@@ -524,6 +552,10 @@ class StreamingPlaybackManager:
 
             # Get session to determine target channel
             session = await self.session_store.get_by_call_id(call_id)
+            if not reuse_existing and (call_id in self.active_streams or call_id in self._cleanup_in_progress):
+                return None
+            if source_owner_check is not None and not source_owner_check():
+                return None
             if not session:
                 logger.error("Cannot start streaming - call session not found",
                            call_id=call_id)

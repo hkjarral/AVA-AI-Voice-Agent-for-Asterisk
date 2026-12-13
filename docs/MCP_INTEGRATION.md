@@ -203,6 +203,36 @@ A matching tool result:
 {"ok": true, "speak": "You're booked in for 3 pm on Tuesday."}
 ```
 
+### Tools Called From a Follow-up Reply
+
+The follow-up request after a tool result uses the call's own Agent prompt and tool list, not the pipeline or
+global LLM defaults. If that reply calls another tool, the tool must be on the same Agent tool list (others are
+recorded as `blocked` and not run), and its result is handled like the first one: a successful `speak` is said
+word for word, otherwise the result goes back to the model, which may call one more tool. Transfers and hangups
+from a follow-up keep their usual handling, and a follow-up `hangup_call` gets the same end-of-call intent check
+(hangup guardrail) as one from the caller's turn.
+
+When a follow-up requests several tools together, the engine runs them in order and sends their results
+back together before asking the model for another action. A successful direct reply is spoken once and
+kept in the transcript. Its raw payload stays out of later requests. A terminal action ends the turn.
+Within the turn, a repeated tool-call ID does not run again. Distinct IDs represent separate requests.
+This check does not deduplicate business operations across turns or restarts.
+
+Each tool from the caller's turn allows at most three follow-up tool runs. At the limit, the model
+receives the completed results with tools disabled. Further requests are recorded as `blocked`.
+The engine withholds any reply that announces a blocked or repeated action. If the model returns
+only disallowed calls or a hangup without the required caller intent, the engine asks once for a
+text answer with tools disabled. A further tool request cannot execute or trigger another attempt.
+
+If a follow-up raises an exception, the engine reports the outcome as unknown. It skips the remaining
+calls in that batch, returns earlier results and the uncertainty to the model with tools disabled,
+and never retries the action. The caller may need to check whether a write took effect.
+
+New caller speech, a change of session or cleanup stops further dispatch and playback. The engine
+keeps completed outcomes in the original call's tool history. A follow-up waits for the previous
+audio stream to drain before using a fresh playback queue. If a tool finishes while the engine is
+preparing a waiting message, it skips that announcement.
+
 ## Slow Response Announcements
 
 Some MCP tools may take seconds. For good caller UX, support a “please wait” announcement:

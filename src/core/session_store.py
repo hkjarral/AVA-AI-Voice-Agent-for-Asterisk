@@ -15,7 +15,7 @@ from collections import OrderedDict
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Optional, Dict, Set, List
+from typing import Any, Callable, Optional, Dict, Set, List
 import structlog
 
 from src.core.models import CallSession, PlaybackRef, ProviderSession, canonical_agent_slug, recovery_input_matches
@@ -438,6 +438,14 @@ class SessionStore:
         async with self._lock:
             return self._sessions_by_call_id.get(call_id)
 
+    def is_current_call(self, session: CallSession) -> bool:
+        """Synchronous ownership check for playback callbacks on the store's event loop."""
+        return (
+            self._sessions_by_call_id.get(session.call_id) is session
+            and not session.cleanup_in_progress
+            and not session.cleanup_completed
+        )
+
     async def update_tool_session(self, session: CallSession, values: dict) -> bool:
         """Mutate the captured tool owner without re-registering a retired session."""
         async with self._lock:
@@ -447,8 +455,12 @@ class SessionStore:
                 setattr(session, key, value)
             return True
 
-    async def arm_completion(self, session: CallSession, selected: dict) -> bool:
+    async def arm_completion(
+        self, session: CallSession, selected: dict, *, turn_check: Optional[Callable[[], bool]] = None,
+    ) -> bool:
         async with self._lock:
+            if turn_check is not None and not turn_check():
+                return False
             action = session.current_action or {}
             if (self._sessions_by_call_id.get(session.call_id) is not session
                     or session.cleanup_in_progress or session.cleanup_completed
