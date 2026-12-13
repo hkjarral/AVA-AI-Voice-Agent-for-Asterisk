@@ -15,6 +15,9 @@ Describe the changes in this PR. What problem does it solve or what feature does
 
 If you used an AI coding assistant primed with `AVA.mdc` (the project's AI-assistant context file) to plan this work, summarize the agreed plan briefly.
 
+For changes to state or external effects, which existing component owns them?
+What fails safely if setup, retry or cleanup is interrupted?
+
 ## Testing
 
 List the tests and checks you performed:
@@ -27,7 +30,7 @@ List the tests and checks you performed:
 
 For telephony changes, include:
 
-- Test call IDs:
+- Sanitized evidence references (keep raw call IDs and logs private):
   - 
 - Providers/pipelines involved:
   - 

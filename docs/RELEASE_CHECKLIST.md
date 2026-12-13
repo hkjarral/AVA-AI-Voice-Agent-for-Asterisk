@@ -2,6 +2,30 @@
 
 CI is the hard gate for code quality (unit tests + lint/compile checks). Real-call “golden baselines” are the hard gate for **behavior**.
 
+## Rehearse before preparing a tag
+
+In a clean, trusted checkout with local release tags, Python 3.11 and GitHub CLI
+read access, run the following example with the proposed and previous versions.
+Keep the output private and outside the checkout.
+
+~~~sh
+python3 -m scripts.maintainer_report release --target 8.0.1 --previous 8.0.0
+~~~
+
+The report links squash PRs, lists exact push attempts and job outcomes, runs
+the existing documentation checks, and previews version edits without writing
+them. Treat a missing scan, inaccessible alert inventory, skipped job or absent
+runtime record as an evidence gap. The documentation checks examine the current
+checkout. A pass for a previous version cannot qualify the proposed version.
+The report always holds for human review. A successful command indicates
+collection completed and may include blockers.
+
+Read the proposed notes against merged changes, check attribution and preserve
+independent version, migration and source-floor tests. Verify public ancestry,
+the tested tree, reviewed head and exact-candidate matrix before deciding on
+publication. Use the [maintainer workflow](contributing/PULL_REQUEST_WORKFLOW.md#local-maintainer-reports)
+to record security decisions. Repeat the checks below on the final revision.
+
 ## CI Gate (Must Pass)
 
 Select and record an exact release candidate on the reviewed release branch. Verify that commit's
@@ -21,18 +45,11 @@ checks and tag it only after the applicable release gates pass.
 
 Use the [8.0.0 matrix](baselines/golden/v8.0.0-validation-matrix.md) and
 [release security disposition](releases/v8.0.0.md#security-disposition).
-Record exact reviewed source, all required public CI/checks and contributor
-regressions, release artifacts and tag-time image scans before completing the
-publication facts. Known dependency alerts remain disclosed for 8.0.1.
-
-For this release, originated-call qualification is **NOT RUN** until actual
-results are entered in the matrix. After execution, label those calls **SMOKE**
-only: ARI, transport, greeting TTS and history creation, with no caller speech.
-The live caller ladder is **NOT RUN** until actually exercised. Do not relabel
-older-version calls as 8.0 PASS. Live-call qualification is pending and will be
-recorded in the matrix.
-Record actual backup coverage explicitly; file-level backup is not a VM snapshot.
-Final public matrix facts and published digests must be filled from actual runs.
+The matrix records the actual December results and their revisions. Preserve
+the distinction between originated **SMOKE** calls without caller speech,
+live qualification and **NOT RUN** cases. Keep file backups distinct from VM
+snapshots and a restore dry run distinct from a completed restore. Recheck
+all dependency dispositions for the next release.
 
 ### v7.7.7 release gates
 

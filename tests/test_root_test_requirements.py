@@ -1,21 +1,14 @@
 """The CI test union retains complete constraints and refuses silent pin drift."""
 from pathlib import Path
-import shutil
 
 import pytest
-from scripts.root_test_requirements import requirements, TEST_OVERRIDES
+from scripts.root_test_requirements import MANIFESTS, requirements, TEST_OVERRIDES, union
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_complete_canonical_union_preserves_extras_and_compatible_constraints():
     result = requirements(ROOT)
-    assert 'ruamel.yaml==0.19.1' in result
-    assert 'markitdown[pdf,docx,xlsx]==0.1.9' in result
-    assert 'passlib[bcrypt]==1.7.4' in result
-    assert 'pydantic>=2.13.4' in result and 'pydantic==2.14.3' in result
-    assert 'google-api-python-client>=2.198.0' in result
-    assert 'google-api-python-client>=2.201.0' in result
     for relative in ('requirements.txt', 'requirements-dev.txt', 'admin_ui/backend/requirements.txt'):
         for raw in (ROOT / relative).read_text().splitlines():
             line = raw.split('#', 1)[0].strip()
@@ -25,13 +18,31 @@ def test_complete_canonical_union_preserves_extras_and_compatible_constraints():
         assert core in result and admin not in result
 
 
-@pytest.mark.parametrize('relative', ['requirements.txt', 'admin_ui/backend/requirements.txt'])
-def test_changed_conflicting_pin_requires_explicit_review(tmp_path, relative):
-    for source in ['requirements.txt', 'requirements-dev.txt', 'admin_ui/backend/requirements.txt']:
-        target = tmp_path / source
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / source, target)
-    target = tmp_path / relative
-    target.write_text(target.read_text().replace('aiohttp==3.14.', 'aiohttp==3.15.'))
-    with pytest.raises(ValueError, match='pin precedence: aiohttp'):
-        requirements(tmp_path)
+def examples():
+    root, dev, admin = MANIFESTS
+    return {
+        root: "\n".join(pair[0] for pair in TEST_OVERRIDES.values()) + "\nExample.Lib[io]==1.0",
+        dev: "Other>=2",
+        admin: "\n".join(pair[1] for pair in TEST_OVERRIDES.values()) + "\nexample_lib==1.0.0\nOther==3",
+    }
+
+
+def test_union_keeps_extras_compatible_pins_and_ranges():
+    assert set(union(examples())) >= {"Example.Lib[io]==1.0", "example_lib==1.0.0", "Other>=2", "Other==3"}
+
+
+@pytest.mark.parametrize("relative", [MANIFESTS[0], MANIFESTS[2]])
+def test_changed_conflicting_pin_requires_explicit_review(relative):
+    inputs = examples()
+    inputs[relative] = inputs[relative].replace("aiohttp==", "aiohttp>=1,==")
+    with pytest.raises(ValueError, match="pin precedence: aiohttp"):
+        union(inputs)
+
+
+def test_conflict_lists_every_source_before_resolution():
+    inputs = examples()
+    inputs[MANIFESTS[1]] += "\nexample-LIB == 2\nOther==4"
+    with pytest.raises(ValueError, match="example-lib") as error:
+        union(inputs)
+    assert all(path in str(error.value) for path in MANIFESTS)
+    assert "other:" in str(error.value)
