@@ -51,11 +51,16 @@ def test_storage_capacity_groups_real_devices_and_adds_backup_once():
                 "project_device": 8, "docker_device": 7,
                 "external_stores": [{"device": 8, "free": 20*p.G}, {"device": 8, "free": 20*p.G}, {"device": 9, "free": 10*p.G}]}
     p.assess(p.requirements(["ai_engine"]), measured)
-    measured["external_stores"][0]["free"] = 10*p.G
+    # The engine plus build headroom needs 5 GiB. Only the project
+    # device also needs the 3 GiB backup, even with two store entries.
+    measured["external_stores"][0]["free"] = 8*p.G
+    measured["external_stores"][2]["free"] = 5*p.G
+    p.assess(p.requirements(["ai_engine"]), measured)
+    measured["external_stores"][0]["free"] -= 1
     with pytest.raises(p.Refusal, match="external containerd"):
         p.assess(p.requirements(["ai_engine"]), measured)
     measured["external_stores"][0]["free"] = 20*p.G
-    measured["external_stores"][2]["free"] = 7*p.G
+    measured["external_stores"][2]["free"] -= 1
     with pytest.raises(p.Refusal, match="external containerd"):
         p.assess(p.requirements(["ai_engine"]), measured)
 
@@ -111,7 +116,12 @@ def test_runtime_reads_current_capacity_not_evidence_claim(tmp_path, monkeypatch
     prefix, evidence = runtime_fixture(tmp_path, monkeypatch)
     monkeypatch.setattr(p, "free", lambda path: 77*p.G)
     result = p.verify_external_runtime(evidence, str(prefix))
-    assert len(result) == 1 and all(item["free"] == 77*p.G for item in result)
+    assert len(result) == len(evidence["stores"]) > 0
+    assert all(item["free"] == 77*p.G for item in result)
+    rows = p.capacity_report(p.requirements([]), {
+        "external_stores": result, "docker_free": 77*p.G, "project_free": 77*p.G,
+    })["filesystems"]
+    assert sum(row["kind"] == "containerd" for row in rows) == 1
     assert "free" not in str(evidence)
 
 
@@ -149,10 +159,13 @@ def test_normal_nonroot_host_falls_back_to_installed_admin_helper(monkeypatch):
     monkeypatch.setattr(p, "command", lambda *a: p.json.dumps(info))
     monkeypatch.setattr(p, "measure_local", lambda *a: (_ for _ in ()).throw(p.LocalExternalEvidenceUnavailable()))
     called = []
-    measured = {"docker_free": 20*p.G, "project_free": 20*p.G}
+    exists = p.os.path.exists
+    monkeypatch.setattr(p.os.path, "exists", lambda path: path != "/.dockerenv" and exists(path))
+    measured = {"docker_free": 20*p.G, "project_free": 20*p.G,
+                "external_stores": [{"device": 8, "free": 20*p.G}]}
     monkeypatch.setattr(p, "measure_external_host", lambda *a: called.append(a) or measured)
     monkeypatch.setattr(p, "check_spool", lambda *a: None)
-    assert p.run("/install", []) == measured
+    assert p.run("/install", [])["capacity"]["external_verified"] is True
     assert called == [(info, "/install")]
 
 
@@ -168,9 +181,10 @@ def test_775_admin_image_receives_candidate_source_and_only_metadata_file_binds(
         if args[:2] == ["docker", "inspect"]:
             return p.json.dumps([{"Image": image, "Config": {"Labels": {"com.docker.compose.service": "admin_ui"}}, "Mounts": [{"Source": "/install", "Destination": "/app/project"}]}])
         calls.append(args)
-        assert args[args.index("-c")+1] == injected
+        assert kwargs["input"] == injected
         assert image in args and "--pull=never" in args and "--cap-drop=ALL" in args
         mode = args[args.index("--helper")+1]
+        assert ("--memory=64m" in args) == (mode != "measure")
         if mode == "storage-discover":
             return p.json.dumps({"evidence": evidence, "digest": "a"*64})
         if mode == "measure":

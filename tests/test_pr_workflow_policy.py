@@ -268,13 +268,16 @@ def test_main_push_retains_recovery_checks_and_profiles_both_suites():
 
     root = commands(ci, "build")
     shadow = commands(fallback, "python")
-    for group in (root, shadow):
+    probes = "pytest -q cli/internal/updatepreflight/probe_test.py cli/internal/updatepreflight/external_storage_test.py"
+    assert root.count(probes) == 1
+
+    def coverage_suite(group):
         assert "python scripts/ci_coverage_summary.py" in group
-        suite, = (step for step in group if step.startswith("pytest "))
+        suite, = (step for step in group if step.startswith("pytest ") and step != probes)
         assert "--cov-fail-under=26.5" in suite and "--cov-report=json" in suite
-    assert next(step for step in root if step.startswith("pytest ")).replace(" --durations=30", "") == next(
-        step for step in shadow if step.startswith("pytest ")
-    )
+        return suite
+
+    assert coverage_suite(root).replace(" --durations=30", "") == coverage_suite(shadow)
     assert any("--durations=30" in step for step in root)
     assert any("--durations=30" in step for step in commands(ci, "admin-backend-tests"))
     assert set(commands(fallback, "docker-build")) <= set(commands(ci, "image-size"))

@@ -149,6 +149,9 @@ jobs:
           go mod download
           git diff --exit-code -- go.mod go.sum
 
+      - name: Check embedded updater probes
+        run: pytest -q cli/internal/updatepreflight/probe_test.py cli/internal/updatepreflight/external_storage_test.py
+
       - name: Run tests with coverage
         env:
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/admin_ui/backend
