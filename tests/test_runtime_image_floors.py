@@ -1,5 +1,6 @@
 """Exercise the runtime package checks without touching host packages."""
 import os
+import shutil
 from pathlib import Path
 import subprocess
 
@@ -56,3 +57,25 @@ def test_plugins_built_and_verified_in_both_consumers(path):
     script = (ROOT / 'updater/build-docker-plugins.sh').read_text()
     assert 'verify_dep /out/docker-buildx github.com/moby/go-archive v0.3.3' in script
     assert 'verify_dep /out/docker-compose golang.org/x/net v0.62.0' in script
+
+
+@pytest.mark.parametrize('path', BOOKWORM)
+def test_bsdutils_epoch_with_real_dpkg(path, tmp_path):
+    dpkg = shutil.which("dpkg")
+    if not dpkg:
+        pytest.skip("requires Debian dpkg")
+    (tmp_path / 'dpkg').symlink_to(dpkg)
+    query = tmp_path / 'dpkg-query'
+    query.write_text("""#!/bin/sh
+case "$3" in
+    bsdutils) echo "$CANDIDATE" ;;
+    *) echo '2.38.1-5+deb12u4' ;;
+esac
+""")
+    query.chmod(0o755)
+    source = (ROOT / path).read_text().replace('\\\n', ' ')
+    loop = 'for package in bsdutils ' + source.split('for package in bsdutils ')[1].split('&& for requirement')[0]
+    for candidate, ok in [('1:2.38.1-5+deb12u3', False), ('1:2.38.1-5+deb12u4', True)]:
+        result = subprocess.run(['/bin/sh', '-c', loop], cwd=tmp_path, capture_output=True,
+                                env={'PATH': os.fspath(tmp_path), 'CANDIDATE': candidate})
+        assert (result.returncode == 0) == ok, (candidate, result.stderr)

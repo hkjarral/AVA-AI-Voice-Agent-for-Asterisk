@@ -37,7 +37,9 @@ RUN apt-get -o Acquire::Retries=5 update \
         dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$package")" ge '2.36-9+deb12u15' || exit 1; \
     done \
     && for package in bsdutils libblkid1 libmount1 libsmartcols1 libuuid1 mount util-linux util-linux-extra; do \
-        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$package")" ge '2.38.1-5+deb12u4' || exit 1; \
+        minimum='2.38.1-5+deb12u4'; \
+        if [ "$package" = bsdutils ]; then minimum="1:$minimum"; fi; \
+        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$package")" ge "$minimum" || exit 1; \
     done \
     && for requirement in \
         'zlib1g=1:1.2.13.dfsg-1+deb12u1' \
