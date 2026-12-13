@@ -290,6 +290,7 @@ async def test_late_stasis_setup_releases_only_its_own_bridge(engine, at):
     key = "late-registration"
     winner = CallSession(key, key, bridge_id="winner")
     history = winner.resamplers
+    engine.bridges[key] = winner.bridge_id
     engine.ari_client.answer_channel = AsyncMock(return_value=True)
     engine._originate_audiosocket_channel_hybrid = AsyncMock()
     engine._cleanup_call = AsyncMock()
@@ -308,6 +309,7 @@ async def test_late_stasis_setup_releases_only_its_own_bridge(engine, at):
     await engine._handle_caller_stasis_start_hybrid(key, {"id": key})
     assert engine.session_store.is_current_call(winner)
     assert winner.resamplers is history
+    assert engine.bridges[key] == winner.bridge_id
     if at == "create":
         engine.ari_client.add_channel_to_bridge.assert_not_awaited()
     engine.ari_client.destroy_bridge.assert_awaited_once_with("loser")
@@ -336,3 +338,62 @@ async def test_expiry_revalidates_identity_and_counts_only_removed_calls(engine,
     assert replacement.resamplers is not None
     assert original.resamplers is other.resamplers is None
     assert await store.list_active_calls() == ["expires"]
+
+
+async def test_concurrent_stasis_attachment_serializes_only_the_same_caller(engine, monkeypatch):
+    # Pause the first attach before registration. A second attach would actually
+    # move the caller in Asterisk, even if its later store write is rejected.
+    first, other = "simultaneous", "independent"
+    attaching, release = asyncio.Event(), asyncio.Event()
+    engine.ari_client.answer_channel = AsyncMock(return_value=True)
+    engine.ari_client.create_bridge = AsyncMock(side_effect=["primary", "independent", "duplicate"])
+    attached = {}
+
+    async def attach(bridge, channel):
+        if bridge == "primary":
+            attaching.set()
+            await release.wait()
+        attached[channel] = bridge
+        return True
+
+    engine.ari_client.add_channel_to_bridge = AsyncMock(side_effect=attach)
+    engine._cleanup_call = AsyncMock()
+    engine._originate_audiosocket_channel_hybrid = AsyncMock()
+    engine._called_number_cache = {first: "test", other: "test"}
+    engine._select_stasis_destination = AsyncMock(return_value=True)
+    for method in ("_setup_selected_call_media", "_hydrate_transport_from_dialplan",
+                   "_detect_caller_codec", "_hydrate_vicidial_session", "_resolve_audio_profile"):
+        monkeypatch.setattr(engine, method, AsyncMock(), raising=False)
+    monkeypatch.setattr(engine_module, "_call_start_times", {})
+
+    async def start(key):
+        await engine._handle_caller_stasis_start_hybrid(key, {"id": key})
+
+    task = asyncio.create_task(start(first))
+    await asyncio.wait_for(attaching.wait(), 2)
+    duplicate = asyncio.create_task(start(first))
+    try:
+        await asyncio.wait_for(start(other), 2)
+        assert other in attached
+        assert first not in attached
+    finally:
+        release.set()
+        await asyncio.wait_for(asyncio.gather(task, duplicate), 2)
+    assert engine.ari_client.add_channel_to_bridge.await_count == 2
+    for key in (first, other):
+        session = await engine.session_store.get_by_call_id(key)
+        assert session.bridge_id == attached[key] == engine.bridges[key]
+    assert not engine._caller_admission_locks
+    engine._cleanup_call.assert_not_awaited()
+
+
+async def test_cancelled_caller_attachment_releases_private_bridge_and_lock(engine):
+    engine.ari_client.answer_channel = AsyncMock(return_value=True)
+    engine.ari_client.create_bridge = AsyncMock(return_value="private")
+    engine.ari_client.add_channel_to_bridge = AsyncMock(side_effect=asyncio.CancelledError)
+    with pytest.raises(asyncio.CancelledError):
+        await engine._handle_caller_stasis_start_hybrid("cancel-attach", {"id": "cancel-attach"})
+    engine.ari_client.destroy_bridge.assert_awaited_once_with("private")
+    assert not engine._caller_admission_locks
+    assert "cancel-attach" not in engine.bridges
+    assert await engine.session_store.list_active_calls() == []

@@ -947,6 +947,7 @@ class Engine:
         self.pending_websocket_channels: Dict[str, str] = {}  # media_channel_id -> caller_channel_id
         self.websocket_media_channels: Dict[str, str] = {}  # active/pending media_channel_id -> caller_channel_id
         self._websocket_setup_locks = WeakValueDictionary()
+        self._caller_admission_locks = WeakValueDictionary()
         self._websocket_input_rejections: Dict[str, int] = {}
         self._audio_rx_debug: Dict[str, int] = {}
         self._keepalive_tasks: Dict[str, asyncio.Task] = {}
@@ -8488,6 +8489,13 @@ class Engine:
         except ValueError:
             return None
 
+    def _caller_admission_lock(self, channel_id: str) -> asyncio.Lock:
+        # Holders and waiters keep the lock alive across cleanup and re-entry.
+        locks = getattr(self, "_caller_admission_locks", None)
+        if locks is None:
+            locks = self._caller_admission_locks = WeakValueDictionary()
+        return locks.setdefault(channel_id, asyncio.Lock())
+
     async def _handle_caller_stasis_start_hybrid(self, caller_channel_id: str, channel: dict, *, oneshot: bool = False):
         """Handle caller channel entering Stasis - Hybrid ARI approach."""
         caller_info = channel.get('caller', {})
@@ -8607,107 +8615,115 @@ class Engine:
             else:
                 logger.info("🎯 HYBRID ARI - Step 1: Skipping answer (outbound)", channel_id=caller_channel_id)
             
-            # Create bridge immediately (use default bridge_type to prevent simple_bridge optimization)
-            logger.info("🎯 HYBRID ARI - Step 2: Creating bridge immediately", channel_id=caller_channel_id)
-            bridge_id = await self.ari_client.create_bridge()  # Uses default: mixing,dtmf_events,proxy_media
-            if not bridge_id:
-                raise RuntimeError("Failed to create mixing bridge")
-            logger.info("🎯 HYBRID ARI - Step 2: ✅ Bridge created", 
-                       channel_id=caller_channel_id, 
-                       bridge_id=bridge_id)
-            
-            # A different Stasis entry may have registered while ARI created this bridge.
-            if await self.session_store.get_by_call_id(caller_channel_id) is not None:
-                with contextlib.suppress(Exception):
-                    await self.ari_client.destroy_bridge(bridge_id)
-                return
-            # Add caller to bridge
-            logger.info("🎯 HYBRID ARI - Step 3: Adding caller to bridge", 
-                       channel_id=caller_channel_id, 
-                       bridge_id=bridge_id)
-            caller_success = await self.ari_client.add_channel_to_bridge(bridge_id, caller_channel_id)
-            if not caller_success:
-                raise RuntimeError("Failed to add caller channel to bridge")
-            logger.info("🎯 HYBRID ARI - Step 3: ✅ Caller added to bridge", 
-                       channel_id=caller_channel_id, 
-                       bridge_id=bridge_id)
-            self.bridges[caller_channel_id] = bridge_id
-            
-            # Create CallSession and store in SessionStore
-            session = CallSession(
-                call_id=caller_channel_id,
-                caller_channel_id=caller_channel_id,
-                caller_name=caller_info.get('name'),
-                caller_number=caller_info.get('number'),
-                bridge_id=bridge_id,
-                provider_name=self.config.default_provider,
-                provider_kind=self._get_provider_kind(self.config.default_provider) or self.config.default_provider,
-                audio_capture_enabled=True,  # FIX #1: Start with capture enabled, only disable when TTS actually starts
-                status="connected",
-                start_time=datetime.now(timezone.utc),  # Track call start time (UTC for consistent storage)
-                start_monotonic=time.monotonic(),
-            )
-            # Every AI conversation has an independent durable History key,
-            # including first entry. Do not rely on a best-effort PBX variable.
-            session.history_call_id = f"{caller_channel_id}:{session.conversation_id}"
-            session._stasis_entry_id = channel.get("_stasis_entry_id")
-            if answered:
-                session.stage_events.mark("caller_answered", source="asterisk")
-            session.tool_runtime_generation = getattr(self, "_tool_generation", None)
-            if is_outbound and not oneshot:
-                authoritative = self._outbound_attempt_meta_by_channel_id.get(caller_channel_id)
-                if authoritative and "completion_result" not in authoritative:
-                    self._apply_outbound_session_metadata(session, {
-                        "AAVA_ATTEMPT_ID": str(authoritative.get("attempt_id") or ""),
-                        "AAVA_CAMPAIGN_ID": str(authoritative.get("campaign_id") or ""),
-                        "AAVA_LEAD_ID": str(authoritative.get("lead_id") or ""),
-                        "AAVA_OUTBOUND_PHONE": str(authoritative.get("phone_number") or ""),
-                    })
-                    session._outbound_action_owner = authoritative.get("action_owner")
-                    session._outbound_attempt_owner = authoritative
-            state = await self.session_store.oneshot(caller_channel_id) if oneshot else None
-            frozen_oneshot = state.get("override") if state else None
-            if oneshot and not frozen_oneshot:
-                raise ValueError("Approved outbound call was released during startup")
-            if frozen_oneshot:
-                session.oneshot_attempt_id = caller_channel_id
-                session.oneshot_tools = frozen_oneshot["agent_tools"]
-                session.oneshot_tool_configs = frozen_oneshot["agent_tool_configs"]
-                session.oneshot_hangup_policy = frozen_oneshot["agent_hangup_policy"]
-            self._resolve_session_tool_runtime(session)
-            session.is_outbound = bool(is_outbound)
-            from .core.oneshot_admission import text_overrides as oneshot_text
-            if oneshot:
-                session.provider_overrides.update(await oneshot_text(self, caller_channel_id))
-            # Per-provider VAD decision: local VAD active only when appropriate for this provider
-            use_local = self._should_use_local_vad(session.provider_name)
-            session.enhanced_vad_enabled = bool(self.vad_manager) and use_local
-            if self.vad_manager and not use_local:
-                logger.info(
-                    "Provider handles VAD natively; local VAD inactive for this call",
-                    call_id=session.call_id,
-                    provider=session.provider_name,
-                    vad_mode=getattr(self, "_vad_mode", "auto"),
-                )
-            try:
-                # Preserve call-start configuration even when a later setup step
-                # fails before effective provider/profile resolution completes.
-                session.diagnostics_snapshot = build_call_diagnostics_snapshot(
-                    self.config,
-                    session,
-                )
-            except Exception:
-                logger.debug(
-                    "Failed to capture initial call diagnostics snapshot",
+            # Adding a caller to a second bridge can detach it from the first.
+            # Serialize that ARI side effect with registration for this channel only.
+            async with self._caller_admission_lock(caller_channel_id):
+                if await self.session_store.get_by_call_id(caller_channel_id) is not None:
+                    return
+                # Create bridge immediately (use default bridge_type to prevent simple_bridge optimization)
+                logger.info("🎯 HYBRID ARI - Step 2: Creating bridge immediately", channel_id=caller_channel_id)
+                bridge_id = await self.ari_client.create_bridge()  # Uses default: mixing,dtmf_events,proxy_media
+                if not bridge_id:
+                    raise RuntimeError("Failed to create mixing bridge")
+                logger.info("🎯 HYBRID ARI - Step 2: ✅ Bridge created",
+                           channel_id=caller_channel_id,
+                           bridge_id=bridge_id)
+
+                # A different Stasis entry may have registered while ARI created this bridge.
+                if await self.session_store.get_by_call_id(caller_channel_id) is not None:
+                    with contextlib.suppress(Exception):
+                        await self.ari_client.destroy_bridge(bridge_id)
+                    return
+                # Add caller to bridge
+                logger.info("🎯 HYBRID ARI - Step 3: Adding caller to bridge",
+                           channel_id=caller_channel_id,
+                           bridge_id=bridge_id)
+                caller_success = await self.ari_client.add_channel_to_bridge(bridge_id, caller_channel_id)
+                if not caller_success:
+                    raise RuntimeError("Failed to add caller channel to bridge")
+                logger.info("🎯 HYBRID ARI - Step 3: ✅ Caller added to bridge",
+                           channel_id=caller_channel_id,
+                           bridge_id=bridge_id)
+
+                # Create CallSession and store in SessionStore
+                session = CallSession(
                     call_id=caller_channel_id,
-                    exc_info=True,
+                    caller_channel_id=caller_channel_id,
+                    caller_name=caller_info.get('name'),
+                    caller_number=caller_info.get('number'),
+                    bridge_id=bridge_id,
+                    provider_name=self.config.default_provider,
+                    provider_kind=self._get_provider_kind(self.config.default_provider) or self.config.default_provider,
+                    audio_capture_enabled=True,  # FIX #1: Start with capture enabled, only disable when TTS actually starts
+                    status="connected",
+                    start_time=datetime.now(timezone.utc),  # Track call start time (UTC for consistent storage)
+                    start_monotonic=time.monotonic(),
                 )
-            if await self._save_session(session, new=True) is False:
-                # Lost the registration race. Only the privately created bridge
-                # belongs to this setup. Never tear down the winning caller.
-                with contextlib.suppress(Exception):
-                    await self.ari_client.destroy_bridge(bridge_id)
-                return
+                # Every AI conversation has an independent durable History key,
+                # including first entry. Do not rely on a best-effort PBX variable.
+                session.history_call_id = f"{caller_channel_id}:{session.conversation_id}"
+                session._stasis_entry_id = channel.get("_stasis_entry_id")
+                if answered:
+                    session.stage_events.mark("caller_answered", source="asterisk")
+                session.tool_runtime_generation = getattr(self, "_tool_generation", None)
+                if is_outbound and not oneshot:
+                    authoritative = self._outbound_attempt_meta_by_channel_id.get(caller_channel_id)
+                    if authoritative and "completion_result" not in authoritative:
+                        self._apply_outbound_session_metadata(session, {
+                            "AAVA_ATTEMPT_ID": str(authoritative.get("attempt_id") or ""),
+                            "AAVA_CAMPAIGN_ID": str(authoritative.get("campaign_id") or ""),
+                            "AAVA_LEAD_ID": str(authoritative.get("lead_id") or ""),
+                            "AAVA_OUTBOUND_PHONE": str(authoritative.get("phone_number") or ""),
+                        })
+                        session._outbound_action_owner = authoritative.get("action_owner")
+                        session._outbound_attempt_owner = authoritative
+                state = await self.session_store.oneshot(caller_channel_id) if oneshot else None
+                frozen_oneshot = state.get("override") if state else None
+                if oneshot and not frozen_oneshot:
+                    raise ValueError("Approved outbound call was released during startup")
+                if frozen_oneshot:
+                    session.oneshot_attempt_id = caller_channel_id
+                    session.oneshot_tools = frozen_oneshot["agent_tools"]
+                    session.oneshot_tool_configs = frozen_oneshot["agent_tool_configs"]
+                    session.oneshot_hangup_policy = frozen_oneshot["agent_hangup_policy"]
+                self._resolve_session_tool_runtime(session)
+                session.is_outbound = bool(is_outbound)
+                from .core.oneshot_admission import text_overrides as oneshot_text
+                if oneshot:
+                    session.provider_overrides.update(await oneshot_text(self, caller_channel_id))
+                # Per-provider VAD decision: local VAD active only when appropriate for this provider
+                use_local = self._should_use_local_vad(session.provider_name)
+                session.enhanced_vad_enabled = bool(self.vad_manager) and use_local
+                if self.vad_manager and not use_local:
+                    logger.info(
+                        "Provider handles VAD natively; local VAD inactive for this call",
+                        call_id=session.call_id,
+                        provider=session.provider_name,
+                        vad_mode=getattr(self, "_vad_mode", "auto"),
+                    )
+                try:
+                    # Preserve call-start configuration even when a later setup step
+                    # fails before effective provider/profile resolution completes.
+                    session.diagnostics_snapshot = build_call_diagnostics_snapshot(
+                        self.config,
+                        session,
+                    )
+                except Exception:
+                    logger.debug(
+                        "Failed to capture initial call diagnostics snapshot",
+                        call_id=caller_channel_id,
+                        exc_info=True,
+                    )
+                if await self._save_session(session, new=True) is False:
+                    # Lost the registration race. Only the privately created bridge
+                    # belongs to this setup. Never tear down the winning caller.
+                    with contextlib.suppress(Exception):
+                        await self.ari_client.destroy_bridge(bridge_id)
+                    return
+
+                if session.resamplers is None:
+                    return
+                self.bridges[caller_channel_id] = bridge_id
 
             # Read called_number: cache (from ChannelVarSet events) > GET request > "unknown"
             # The cache is populated from DIALED_NUMBER and __FROM_DID ChannelVarSet events
@@ -9187,6 +9203,15 @@ class Engine:
                 logger.info("🎯 HYBRID ARI - Step 5: Originating AudioSocket channel", channel_id=caller_channel_id)
                 await self._originate_audiosocket_channel_hybrid(caller_channel_id)
             
+        except asyncio.CancelledError:
+            # A cancelled setup may have created a private bridge before registration.
+            if bridge_id and (session is None or (
+                session.resamplers is not None
+                and await self.session_store.get_by_call_id(caller_channel_id) is not session
+            )):
+                with contextlib.suppress(Exception):
+                    await self.ari_client.destroy_bridge(bridge_id)
+            raise
         except Exception as e:
             logger.error("🎯 HYBRID ARI - Failed to handle caller StasisStart", 
                         caller_channel_id=caller_channel_id, 
