@@ -31,6 +31,31 @@ The stable `PR gate` check aggregates the CI jobs. It accepts an intentionally s
 
 Path-scoped security and image workflows continue to run when their files change. All PR workflows use per-PR concurrency so a newer commit cancels a superseded run instead of consuming runner time in parallel.
 
+### Main pushes and manual regression checks
+
+CI owns the main push checks. Regression Hardening remains available via
+**Run workflow** for an independent rerun and still runs on eligible
+`release/*` pushes. A manual run has its own `regression-coverage-reports`
+artifact. Use `coverage-reports` from CI for an ordinary push. Both retain the
+XML and HTML root reports for 30 days. No in-repository automation consumed
+the duplicate artifact at consolidation.
+
+Ten successful, first-attempt main pushes from `40fac36f` through `cf441b6e`
+had matching root selection, pass, skip and deselection counts, reported
+coverage (72.72–73.41%) and frontend pass counts across both workflows.
+Both used Ubuntu, Python 3.11, Node 22 and Go 1.26. Both built the engine
+and the same minimal Local AI profile. CI also performs recovery and size
+checks. CI now retains the explicit native Go build alongside Go tests,
+pinned parser fixtures and cross-builds, and applies the stricter 26.5%
+coverage floor. The job duration sum for the second workflow was about 238
+runner-minutes over those ten pushes. This is a historical comparison.
+It excludes failed and repeated runs and does not predict PR latency.
+
+For drift, compare both workflows on the same trusted SHA using manual
+dispatch. Check commands, dependency setup, runner versions, test results,
+artifacts and their consumers. Restore `main` to the Regression Hardening
+push branches if a required check is missing while the difference is resolved.
+
 ## Review commands
 
 - `codex-review` label — run the opt-in Codex Targeted Review workflow. Use this only on a frozen head when a targeted AI review is useful.

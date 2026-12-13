@@ -2,7 +2,8 @@ name: Regression Hardening
 
 on:
   push:
-    branches: [main, 'release/*']
+    # Main runs the same checks in CI. Preserve the maintenance branch and manual fallback.
+    branches: ['release/*']
     # Keep in sync with CI's prose-only list. Unknown files run the suite.
     paths-ignore:
       - CODE_OF_CONDUCT.md
@@ -86,28 +87,7 @@ jobs:
 
       - name: Coverage summary
         if: always()
-        run: |
-          python3 - <<'PY'
-          import json, os, pathlib
-
-          cov_path = pathlib.Path("coverage.json")
-          if not cov_path.exists():
-              raise SystemExit(0)
-
-          cov = json.loads(cov_path.read_text())["totals"]["percent_covered"]
-          line = (
-              f"📊 **Test Coverage: {cov:.2f}%**\n"
-              "✅ Threshold: 26.5% (baseline)\n"
-              "🎯 Target: 30% → 40%\n"
-          )
-
-          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-          if summary_path:
-              with open(summary_path, "a", encoding="utf-8") as f:
-                  f.write(line)
-          else:
-              print(line)
-          PY
+        run: python scripts/ci_coverage_summary.py
 
   cli:
     name: CLI Build & Tests

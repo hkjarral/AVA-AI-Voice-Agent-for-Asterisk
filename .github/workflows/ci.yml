@@ -153,14 +153,14 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/admin_ui/backend
         run: |
-          pytest -v \
+          pytest -v --durations=30 \
             -k "not integration and not test_deepgram_stt_adapter_transcribes and not test_resolve_stream_targets and not test_output_rate_drift_adjusts_active_rate and not test_session_requests_g711_when_target_mulaw" \
             --cov=src \
             --cov-report=term-missing \
             --cov-report=xml \
             --cov-report=html \
             --cov-report=json \
-            --cov-fail-under=26.0 \
+            --cov-fail-under=26.5 \
             --maxfail=10 \
             --tb=short
 
@@ -176,32 +176,7 @@ jobs:
 
       - name: Coverage summary
         if: always()
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import pathlib
-          import sys
-
-          p = pathlib.Path("coverage.json")
-          if not p.exists():
-              sys.exit(0)
-          cov = json.loads(p.read_text())["totals"]["percent_covered"]
-          threshold = 26.0
-
-          msg = [
-              f"📊 **Test Coverage: {cov:.2f}%**",
-              f"✅ Threshold: {threshold}% (current baseline)",
-              "🎯 Next Target: 30%, Ultimate: 40%",
-              "✓ Coverage meets threshold" if cov >= threshold else "✗ Coverage below threshold",
-          ]
-          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-          if summary_path:
-              with open(summary_path, "a", encoding="utf-8") as f:
-                  f.write("\n".join(msg) + "\n")
-          else:
-              print("\n".join(msg))
-          PY
+        run: python scripts/ci_coverage_summary.py
 
   # ─────────────────────────────────────────────────────────────────────────────
   # Admin UI backend tests (admin_ui/backend/tests)
@@ -241,11 +216,9 @@ jobs:
       - name: Run Admin backend tests
         run: |
           cd admin_ui/backend
-          PYTHONPATH=. pytest tests ../../tests/test_admin_call_recordings.py -q
+          PYTHONPATH=. pytest tests ../../tests/test_admin_call_recordings.py -q --durations=30
 
-  # Frontend checks must gate pull requests. The extended regression workflow
-  # runs after pushes to main, which is too late to stop a broken
-  # Admin UI from merging.
+  # Keep frontend tests and the production build inside the required gate.
   admin-frontend-tests:
     name: Admin UI frontend checks
     needs: changes
@@ -509,6 +482,10 @@ jobs:
       - name: Run CLI tests
         working-directory: cli
         run: go test ./...
+
+      - name: Native CLI build
+        working-directory: cli
+        run: go build ./...
 
   # Branch protection requires this stable aggregate check instead of every
   # implementation job. Drafts may skip the Docker build; ready/full-ci PRs,
