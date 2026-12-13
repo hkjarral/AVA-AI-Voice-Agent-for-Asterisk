@@ -38,6 +38,12 @@ RUN CGO_ENABLED=0 go build \
 FROM scratch AS cli-artifact
 COPY --from=agent-builder /out/agent /agent
 
+FROM golang:1.26-bookworm AS docker-plugins
+COPY updater/build-docker-plugins.sh /build-docker-plugins.sh
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    GOMAXPROCS=2 sh /build-docker-plugins.sh
+
 FROM debian:bookworm-slim
 
 # These labels describe the same ARG compiled into the agent binary above.
@@ -65,9 +71,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && chmod a+r /etc/apt/keyrings/docker.gpg \
     && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian $(. /etc/os-release && echo \"$VERSION_CODENAME\") stable" > /etc/apt/sources.list.d/docker.list \
     && apt-get update \
-    && apt-get install -y --no-install-recommends docker-ce-cli docker-compose-plugin docker-buildx-plugin \
+    && apt-get install -y --no-install-recommends docker-ce-cli \
     && apt-get install -y --no-install-recommends --only-upgrade \
+        libc6 libc-bin bsdutils libblkid1 libmount1 libsmartcols1 libuuid1 mount util-linux util-linux-extra \
         zlib1g libzstd1 libpam0g libpam-modules libpam-modules-bin libpam-runtime \
+    && for package in libc6 libc-bin; do \
+        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$package")" ge '2.36-9+deb12u15' || exit 1; \
+    done \
+    && for package in bsdutils libblkid1 libmount1 libsmartcols1 libuuid1 mount util-linux util-linux-extra; do \
+        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$package")" ge '2.38.1-5+deb12u4' || exit 1; \
+    done \
     && for requirement in \
         'zlib1g=1:1.2.13.dfsg-1+deb12u1' \
         'libzstd1=1.5.4+dfsg2-5+deb12u1' \
@@ -84,6 +97,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     done \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
+
+COPY --from=docker-plugins /out/ /usr/libexec/docker/cli-plugins/
+RUN docker buildx version && docker compose version
 
 WORKDIR /runner
 

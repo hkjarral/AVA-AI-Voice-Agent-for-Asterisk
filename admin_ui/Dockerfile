@@ -10,6 +10,12 @@ COPY admin_ui/frontend/ .
 RUN npm run build
 # Note: devDependencies are only in builder stage, not in final image
 
+FROM golang:1.26-bookworm AS docker-plugins
+COPY updater/build-docker-plugins.sh /build-docker-plugins.sh
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    GOMAXPROCS=2 sh /build-docker-plugins.sh
+
 # Stage 2: Backend + Runtime
 FROM python:3.11-slim-bookworm
 ENV ENABLE_API_DOCS=false
@@ -38,9 +44,16 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && chmod a+r /etc/apt/keyrings/docker.gpg \
     && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list \
     && apt-get update \
-    && apt-get install -y --no-install-recommends docker-ce-cli docker-compose-plugin docker-buildx-plugin \
+    && apt-get install -y --no-install-recommends docker-ce-cli \
     && apt-get install -y --no-install-recommends --only-upgrade \
+        libc6 libc-bin bsdutils libblkid1 libmount1 libsmartcols1 libuuid1 mount util-linux util-linux-extra \
         zlib1g libzstd1 libpam0g libpam-modules libpam-modules-bin libpam-runtime \
+    && for package in libc6 libc-bin; do \
+        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$package")" ge '2.36-9+deb12u15' || exit 1; \
+    done \
+    && for package in bsdutils libblkid1 libmount1 libsmartcols1 libuuid1 mount util-linux util-linux-extra; do \
+        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$package")" ge '2.38.1-5+deb12u4' || exit 1; \
+    done \
     && for requirement in \
         'zlib1g=1:1.2.13.dfsg-1+deb12u1' \
         'libzstd1=1.5.4+dfsg2-5+deb12u1' \
@@ -58,6 +71,9 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
+COPY --from=docker-plugins /out/ /usr/libexec/docker/cli-plugins/
+RUN docker buildx version && docker compose version
+
 # Create non-root user (UID 1000) matching ai_engine's appuser
 # This fixes SQLite permission issues when both containers write to shared ./data volume
 # Docker socket access provided via group_add in docker-compose.yml
@@ -74,7 +90,7 @@ RUN useradd --create-home -u 1000 appuser \
 
 # Install Python dependencies (bcrypt has manylinux wheels, no gcc needed)
 COPY admin_ui/backend/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt setuptools==80.10.2 && pip check
 
 # Package the shared build runner independently of the mounted/rollback source.
 COPY cli/internal/buildpolicy/compose-build.sh /usr/local/bin/aava-compose-build
