@@ -3,7 +3,10 @@ FROM python:3.11-slim-trixie
 # Require fixed Debian runtime libraries, including when the floating base is stale.
 RUN apt-get -o Acquire::Retries=5 update \
     && apt-get install -y --no-install-recommends --only-upgrade \
-        libssl3t64 openssl openssl-provider-legacy libzstd1 \
+        libc6 libc-bin libssl3t64 openssl openssl-provider-legacy libzstd1 \
+    && for package in libc6 libc-bin; do \
+        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$package")" ge '2.41-12+deb13u6' || exit 1; \
+    done \
     && for AAVA_SSL_PACKAGE in libssl3t64 openssl openssl-provider-legacy; do \
         AAVA_SSL_VERSION="$(dpkg-query -W -f='${Version}' "$AAVA_SSL_PACKAGE")" || exit 1; \
         echo "$AAVA_SSL_PACKAGE=$AAVA_SSL_VERSION"; \
