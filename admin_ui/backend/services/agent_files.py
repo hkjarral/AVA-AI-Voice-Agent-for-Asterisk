@@ -366,7 +366,7 @@ def parse_body(raw):
 
 
 def _read(slug):
-    with _agent_reader() as db:
+    with _agent_reader(wait_for_schema=True) as db:
         row = (
             db.execute("SELECT * FROM agents WHERE slug=?", (slug,)).fetchone()
             if db
@@ -641,7 +641,7 @@ def _preview(agent, settings_to_write, missing_engine, missing_tools, db):
 
 def inspect_import(doc):
     prepared = _prepare(doc)
-    with _agent_reader() as db:
+    with _agent_reader(wait_for_schema=True) as db:
         return _preview(*prepared, db)
 
 
@@ -659,7 +659,7 @@ def import_agent(doc, *, actor, if_match=None):
     with writer_lock(journal_path()), ExitStack() as resources:
         prepared = _prepare(doc)
         # A stale precondition must leave an empty installation untouched.
-        with _agent_reader() as db:
+        with _agent_reader(wait_for_schema=True) as db:
             _check_review(_preview(*prepared, db), if_match)
         store = resources.enter_context(_store_for_agent_write())
 
