@@ -3776,6 +3776,10 @@ class StreamingPlaybackManager:
             return data
         if encoding == "alaw":
             data = audioop.alaw2lin(data, 2)
+        elif len(data) % 2:
+            # All queued source chunks have been joined. A final half sample
+            # cannot be completed, but earlier PCM and the wire prefix are valid.
+            data = data[:-1]
         if rate != 8000:
             data, _ = resample_audio(data, rate, 8000)
         return pcm16le_to_mulaw(data)
@@ -3905,6 +3909,8 @@ class StreamingPlaybackManager:
                         wire_rate = int(info.get("target_sample_rate") or 8000)
                         mulaw_audio = self._rtp_fallback_mulaw(wire_prefix, wire_codec, wire_rate)
                         mulaw_audio += self._rtp_fallback_mulaw(raw_buf, src_encoding, src_rate)
+                        if not mulaw_audio:
+                            return
                     else:
                         # Normalize to PCM16
                         if self._is_mulaw(src_encoding):
