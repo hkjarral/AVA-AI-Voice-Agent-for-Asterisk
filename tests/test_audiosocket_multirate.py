@@ -561,10 +561,9 @@ async def test_enhanced_vad_uses_audiosocket_frame_rate(monkeypatch):
     engine.vad_manager = SimpleNamespace(
         process_frame=AsyncMock(return_value=vad_result)
     )
-    engine._resample_state_vad8k = {}
     engine.config = SimpleNamespace(audiosocket=SimpleNamespace(format="ulaw"))
-    session = SimpleNamespace(
-        call_id="call-vad-wideband",
+    session = CallSession(
+        call_id="call-vad-wideband", caller_channel_id="call-vad-wideband",
         transport_profile=SimpleNamespace(
             wire_encoding="slin16", wire_sample_rate=16000
         ),

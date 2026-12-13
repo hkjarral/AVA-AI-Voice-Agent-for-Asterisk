@@ -122,6 +122,17 @@ class EffectiveRoute:
 
 
 @dataclass
+class CallResamplers:
+    """Streaming history belongs to one conversation, even when a channel ID returns."""
+
+    provider_input: Dict[str, Any] = field(default_factory=dict)
+    provider_output: Optional[tuple] = None
+    pipeline_16k: Optional[tuple] = None
+    vad_8k: Optional[tuple] = None
+    websocket_input: Optional[tuple] = None
+
+
+@dataclass
 class CallSession:
     """Complete session state for a call."""
     # Core identifiers
@@ -240,6 +251,10 @@ class CallSession:
     
     # Cleanup and lifecycle
     conversation_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    # Never reconstruct this state from an ID or a saved call. None means retired.
+    resamplers: Optional[CallResamplers] = field(
+        default_factory=CallResamplers, init=False, compare=False, repr=False
+    )
     history_call_id: Optional[str] = None
     completion_action: Dict[str, Any] = field(default_factory=dict)
     completion_reserved: Optional[bool] = None  # False releases failed intent, retaining audit evidence.
@@ -376,6 +391,10 @@ class CallSession:
     # Stable across teardown retries, including a delayed ARI event after cleanup.
     history_record_id: str = field(default_factory=lambda: str(uuid4()), init=False, compare=False, repr=False)
     stage_events: StageRecorder = field(default_factory=StageRecorder, repr=False, compare=False)
+
+    def retire_resamplers(self) -> None:
+        """Drop all streaming history, including when callbacks retain this session."""
+        self.resamplers = None
 
     def __post_init__(self):
         """Initialize default VAD and fallback state."""

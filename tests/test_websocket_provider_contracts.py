@@ -60,7 +60,6 @@ def _engine() -> Engine:
     engine._call_providers = {}
     engine.providers = {}
     engine.provider_kinds = {}
-    engine._resample_state_provider_in = {}
     engine.audio_capture = SimpleNamespace(append_encoded=lambda *_args, **_kwargs: None)
     engine._maybe_provider_barge_in_fallback = AsyncMock()
     return engine

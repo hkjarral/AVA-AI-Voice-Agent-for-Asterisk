@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from src.config import (DeepgramProviderConfig, GoogleProviderConfig,
                         GrokProviderConfig, OpenAIRealtimeProviderConfig)
 from src.core.input_gain import InputGainState
+from src.core.models import CallSession
 from src.engine import Engine
 from src.providers.elevenlabs_config import ElevenLabsAgentConfig
 from src.providers.google_live import GoogleLiveProvider
@@ -27,7 +28,7 @@ def frame(rms, rate=8000, ms=20):
 @pytest.fixture
 def engine():
     engine = Engine.__new__(Engine)
-    engine._resample_state_provider_in = {}
+    engine.test_session = CallSession("call-1", "call-1")
     return engine
 
 
@@ -46,15 +47,15 @@ def provider(*, target=2500, maximum=24, floor=200, encoding='linear16', rate=80
     ))
 
 
-def encode(engine, pcm, config=None, call='call-1', name='google_live', rate=8000):
-    return engine._encode_for_provider(call, name, config or provider(), pcm, rate)
+def encode(engine, pcm, config=None, session=None, name='google_live', rate=8000):
+    return engine._encode_for_provider(session or engine.test_session, name, config or provider(), pcm, rate)
 
 
 @pytest.mark.parametrize('target,maximum', [(0, 0), (0, 24), (2500, 0)])
 def test_disabled_gain_preserves_bytes(engine, target, maximum):
     pcm = frame(100)
     assert encode(engine, pcm, provider(target=target, maximum=maximum)) == (pcm, 'slin16', 8000)
-    assert not engine._resample_state_provider_in['call-1']
+    assert not engine.test_session.resamplers.provider_input
 
 
 def test_mulaw_branch_remains_unchanged(engine):
@@ -62,7 +63,7 @@ def test_mulaw_branch_remains_unchanged(engine):
     assert encode(engine, pcm, provider(encoding='ulaw')) == (
         audioop.lin2ulaw(pcm, 2), 'ulaw', 8000
     )
-    assert not engine._resample_state_provider_in['call-1']
+    assert not engine.test_session.resamplers.provider_input
 
 
 def test_speech_envelope_is_not_flattened(engine):
@@ -140,26 +141,26 @@ def test_excessive_gain_warns_once_and_summarizes_once(engine, logs):
         encode(engine, frame(100), cfg)
     assert logs.warning.call_count == 1
     assert logs.info.call_count == 0
-    state = engine._resample_state_provider_in['call-1']['gain:google_live']
+    state = engine.test_session.resamplers.provider_input['gain:google_live']
     expected = state.excessive_frames
     assert expected > 50
-    engine._finish_provider_input_gain('call-1')
-    engine._finish_provider_input_gain('call-1')
+    engine._finish_provider_input_gain(engine.test_session)
+    engine._finish_provider_input_gain(engine.test_session)
     assert logs.info.call_count == 1
     assert logs.info.call_args.kwargs['excessive_gain_frames'] == expected
     assert logs.info.call_args.kwargs['active_audio_rms'] == 100
-    assert not engine._resample_state_provider_in['call-1']
+    assert not engine.test_session.resamplers.provider_input
 
 
 def test_state_isolated_by_call_and_provider(engine):
     for _ in range(100):
         encode(engine, frame(300))
-    fresh = encode(engine, frame(300), call='call-2')[0]
+    fresh = encode(engine, frame(300), session=CallSession("call-2", "call-2"))[0]
     other_provider = encode(engine, frame(300), name='other-google')[0]
     assert fresh == other_provider
     assert audioop.rms(encode(engine, frame(300))[0], 2) > audioop.rms(fresh, 2) * 2
-    engine._finish_provider_input_gain('call-1', 'google_live')
-    assert 'gain:other-google' in engine._resample_state_provider_in['call-1']
+    engine._finish_provider_input_gain(engine.test_session, 'google_live')
+    assert 'gain:other-google' in engine.test_session.resamplers.provider_input
     assert encode(engine, frame(300))[0] == fresh
 
 
@@ -168,11 +169,11 @@ async def test_provider_stop_releases_state_on_success_error_and_cancellation(en
     encode(engine, frame(300))
     remote = SimpleNamespace(stop_session=AsyncMock(side_effect=failure))
     if failure is None:
-        await engine._stop_call_provider_instance('call-1', remote, 'google_live')
+        await engine._stop_call_provider_instance(engine.test_session, remote, 'google_live')
     else:
         with pytest.raises(type(failure)):
-            await engine._stop_call_provider_instance('call-1', remote, 'google_live')
-    assert not engine._resample_state_provider_in['call-1']
+            await engine._stop_call_provider_instance(engine.test_session, remote, 'google_live')
+    assert not engine.test_session.resamplers.provider_input
     summaries = [call for call in logs.info.call_args_list if call.args[0] == 'Provider input gain summary']
     assert len(summaries) == 1
 
@@ -256,11 +257,11 @@ def test_configured_floor_and_resampling_are_used_by_engine(engine):
     pcm = frame(300)
     muted_gain, encoding, rate = encode(engine, pcm, provider(floor=400, rate=16000))
     assert (encoding, rate, len(muted_gain)) == ('slin16', 16000, 640)
-    state = engine._resample_state_provider_in['call-1']['gain:google_live']
+    state = engine.test_session.resamplers.provider_input['gain:google_live']
     assert state.gain == 1
     assert state.below_floor_frames == 1
     assert state.noise_floor_rms == 400
-    assert 'google_live:16000' in engine._resample_state_provider_in['call-1']
+    assert 'google_live:16000' in engine.test_session.resamplers.provider_input
 
 
 def test_smoothing_uses_duration_for_different_frame_sizes():

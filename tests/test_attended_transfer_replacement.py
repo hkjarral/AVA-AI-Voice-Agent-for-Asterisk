@@ -77,12 +77,19 @@ def assert_no_teardown(engine):
 @pytest.mark.parametrize("first_end", ["StasisEnd", "ChannelDestroyed"])
 async def test_replacement_preserves_call_and_final_leg_cleans_up_once(handoff, sip, args, first_end):
     engine, session = handoff
+    engine._resample_full_agent_output(
+        session=session, call_id=session.call_id, chunk=b"\x21\x01" * 320,
+        encoding="linear16", source_rate=16000, target_rate=8000,
+    )
+    history = session.resamplers.provider_output
+    assert history is not None
     event = replacement(sip=sip, args=args)
     await engine._handle_stasis_start(event)
     for kind in [first_end, "ChannelDestroyed", "StasisEnd"]:
         await terminal(engine, "agent-203", kind)
 
     assert await engine.session_store.get_by_call_id(session.call_id) is session
+    assert session.resamplers.provider_output is history
     assert session.bridge_id == "caller-bridge"
     assert session.current_action["agent_channel_id"] == "local-202"
     assert session.current_action["decision"] == "accepted"
@@ -108,6 +115,7 @@ async def test_replacement_preserves_call_and_final_leg_cleans_up_once(handoff, 
     engine._persist_call_history.assert_awaited_once()
     engine._execute_post_call_tools.assert_awaited_once()
     assert await engine.session_store.get_by_call_id(session.call_id) is None
+    assert session.resamplers is None
     assert not engine._attended_transfer_agent_channel_to_call_id
 
 

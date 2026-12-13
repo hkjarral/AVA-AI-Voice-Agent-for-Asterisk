@@ -60,7 +60,6 @@ def _bare_engine():
     engine.pending_websocket_channels = {}
     engine.websocket_media_channels = {}
     engine._seen_aux_channels = set()
-    engine._websocket_ingress_resample_state = {}
     return engine
 
 
