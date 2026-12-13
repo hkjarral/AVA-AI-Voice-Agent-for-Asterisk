@@ -107,6 +107,7 @@ def evidence(head):
 
 # Deliberately exclude source floors, test expectations, dates and migration policy.
 REFERENCES = {
+    "admin_ui/backend/main.py": r'^\s*version="(' + VERSION + r')",$',
     "src/__init__.py": r'^__version__ = "(' + VERSION + r')"$',
     "cli/cmd/agent/main.go": r'^\s*version\s*=\s*"(' + VERSION + r')-dev"',
     "Makefile": r'^VERSION \?=.*echo "(' + VERSION + r')-dev"',

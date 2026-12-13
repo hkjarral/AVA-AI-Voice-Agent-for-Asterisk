@@ -701,8 +701,10 @@ def collect(root, *, target_ref, target_commit, cli_version, selection, tool_ide
         if sources is not None:
             sources.close()
     raw = None
+    target_version = None
     try:
-        if target_commit and tree_version(root, target_commit).startswith('8.'):
+        target_version = tree_version(root, target_commit) if target_commit else None
+        if target_version and target_version.startswith('8.'):
             tags = git(root, 'tag', '--list', 'v8.*').decode('ascii').splitlines()
             if any(re.fullmatch(r'v8\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)[0-9.-]*)?', tag) for tag in tags):
                 raw = read_tree(root, target_commit, readiness.EVIDENCE_PATH, readiness.MAX_BYTES)
@@ -713,7 +715,8 @@ def collect(root, *, target_ref, target_commit, cli_version, selection, tool_ide
         compose_version = command(['docker','compose','version','--short'], maximum=64).decode('ascii').strip().lstrip('v')
     except (OSError, ValueError, UnicodeError, subprocess.SubprocessError):
         pass
-    target_readiness = (readiness.parse_readiness(raw, target_commit=target_commit, source_version=source_version,
+    target_readiness = (readiness.parse_readiness(raw, target_commit=target_commit, target_version=target_version,
+        source_version=source_version,
         cli_version=cli_version, docker_version=runtime['docker_version'] if runtime else None, compose_version=compose_version)
         if target_commit else dict(state='unknown', reason='target_readiness_unavailable', evidence_sha256=None))
     if current_binding is not None:
@@ -1037,7 +1040,7 @@ def main():
     parser=argparse.ArgumentParser(add_help=False)
     parser.add_argument('--project',required=True)
     parser.add_argument('--operation',choices=('report','admit','finish','target','runner'),required=True)
-    parser.add_argument('--target-ref',default='v8.0.0')
+    parser.add_argument('--target-ref',default='v8.0.1')
     parser.add_argument('--target-sha',default='')
     parser.add_argument('--cli-version',required=True)
     parser.add_argument('--mode',choices=('stable','main','advanced'),default='advanced')

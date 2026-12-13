@@ -93,6 +93,7 @@ def test_job_results_include_skips_missing_work_and_attempt(monkeypatch):
 def test_preview_is_read_only_and_excludes_migration_policy():
     originals = {path: (report.ROOT / path).read_bytes() for path in report.REFERENCES}
     rows, patch = report.proposal("99.99.99")
+    assert "admin_ui/backend/main.py" in originals
     assert len(rows) == len(originals) and all("mismatch" in row for row in rows)
     assert sum("99.99.99" in line for line in patch) == len(rows)
     assert "min_source_version" not in "\n".join(patch)

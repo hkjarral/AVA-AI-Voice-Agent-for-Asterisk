@@ -10,7 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / 'updater/upgrade-readiness.json'
 EXPECTED = {
-    'schema_version': 1, 'target_version': '8.0.0', 'min_source_version': '7.7.7',
+    'schema_version': 1, 'target_version': '8.0.1', 'min_source_version': '7.7.7',
     'account_migration': {'state': 'included', 'note_id': 'account_migration_included'},
     'cli_min_version': '7.7.6', 'docker_min': '23.0.0', 'compose_min': '2.0.0', 'notes': [],
 }
@@ -50,12 +50,12 @@ def test_admin_gate_reads_committed_manifest_only_after_an_8_tag_exists(committe
     unavailable = gate.resolve_target(root, selection, lambda _: commit)
     assert unavailable['state'] == 'resolved' and unavailable['readiness_raw'] is None
     # Only a synthetic local fixture tag; never create/publish a real release tag.
-    git('tag', 'v8.0.0-rc1')
+    git('tag', 'v8.0.1-rc1')
     (root / 'updater/upgrade-readiness.json').write_text('{"invalid_worktree":true}')
     target = gate.resolve_target(root, selection, lambda _: commit)
     raw = MANIFEST.read_bytes()
-    assert target['version'] == '8.0.0' and target['readiness_raw'] == raw
-    result = gate.canonical('readiness').parse_readiness(raw, target_commit=commit,
+    assert target['version'] == '8.0.1' and target['readiness_raw'] == raw
+    result = gate.canonical('readiness').parse_readiness(raw, target_commit=commit, target_version=target['version'],
         source_version='7.7.7', cli_version='7.7.6', docker_version='23.0.0', compose_version='2.0.0')
     assert result['state'] == 'pass' and result['account_migration'] == 'included'
     assert result['evidence_sha256'] == hashlib.sha256(raw).hexdigest()
@@ -67,5 +67,6 @@ def test_shipped_manifest_does_not_waive_actual_prerequisite_floors(field, value
     from services import upgrade_prep_gate as gate
     versions = dict(source_version='7.7.7', cli_version='7.7.6', docker_version='23.0.0', compose_version='2.0.0')
     versions[field] = value
-    result = gate.canonical('readiness').parse_readiness(MANIFEST.read_bytes(), target_commit='a'*40, **versions)
+    result = gate.canonical('readiness').parse_readiness(
+        MANIFEST.read_bytes(), target_commit='a'*40, target_version='8.0.1', **versions)
     assert result['state'] == 'fail' and result['reason'] == 'target_prerequisites_not_met'

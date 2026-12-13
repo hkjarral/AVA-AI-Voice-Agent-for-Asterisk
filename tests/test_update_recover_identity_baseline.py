@@ -314,12 +314,14 @@ def test_real_git_tag_and_manifest_do_not_replace_required_runtime_observation(t
     source=tmp_path/'source';origin=tmp_path/'origin.git';install=tmp_path/'install'
     def git(root,*args):return subprocess.check_output(['git','-C',str(root),*args],stderr=subprocess.DEVNULL,text=True).strip()
     subprocess.run(['git','init','-q',str(source)],check=True)
-    for version in ('7.7.7','8.0.0'):
+    shipped = (ROOT/'updater/upgrade-readiness.json').read_bytes()
+    target_version = json.loads(shipped)['target_version']
+    for version in ('7.7.7',target_version):
         main=source/'admin_ui/backend/main.py';main.parent.mkdir(parents=True,exist_ok=True)
         main.write_text('app=FastAPI(version='+repr(version)+')\n')
-        if version=='8.0.0':
+        if version==target_version:
             manifest=source/'updater/upgrade-readiness.json';manifest.parent.mkdir()
-            manifest.write_bytes((ROOT/'updater/upgrade-readiness.json').read_bytes())
+            manifest.write_bytes(shipped)
         git(source,'add','.');git(source,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','Synthetic '+version)
         if version=='7.7.7':old=git(source,'rev-parse','HEAD')
     target=git(source,'rev-parse','HEAD')

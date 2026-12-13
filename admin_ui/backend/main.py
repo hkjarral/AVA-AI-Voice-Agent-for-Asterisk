@@ -210,7 +210,7 @@ Most endpoints require JWT authentication. Obtain a token via `POST /api/auth/lo
 |---------|-----------|
 | **AI Engine Health Server** (port 15000) | `/health`, `/metrics`, `/live`, `/ready`, `/reload` |
 """,
-    version="8.0.0",
+    version="8.0.1",
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
