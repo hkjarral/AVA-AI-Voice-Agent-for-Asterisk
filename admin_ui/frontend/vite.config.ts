@@ -10,6 +10,18 @@ export default defineConfig({
     plugins: [
         react(),
         {
+            name: 'verify-monaco-sanitizer',
+            apply: 'build',
+            generateBundle(_, bundle) {
+                const modules = Object.values(bundle).flatMap(chunk =>
+                    chunk.type === 'chunk' ? chunk.moduleIds : []);
+                if (modules.some(id => id.includes('/monaco-editor/') && id.includes('/dompurify/'))
+                    || !modules.some(id => id.includes('/node_modules/dompurify/dist/'))) {
+                    this.error('Expected Monaco to use the installed DOMPurify package. Check the sanitizer alias.');
+                }
+            },
+        },
+        {
             name: 'ava-bot-operator-guide',
             resolveId(id) {
                 if (id === 'virtual:ava-bot-guide') return '\0' + id;
@@ -40,8 +52,12 @@ export default defineConfig({
             ],
         },
     },
+    // Keep Monaco's relative sanitizer import visible to the alias during development.
+    optimizeDeps: { exclude: ['monaco-editor'] },
     resolve: {
         alias: {
+            // Monaco 0.55.0 embeds DOMPurify 3.2.7 even with an npm override.
+            './dompurify/dompurify.js': 'dompurify',
             "@": path.resolve(__dirname, "./src"),
         },
     },

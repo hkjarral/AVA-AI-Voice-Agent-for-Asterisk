@@ -13,8 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI limits skipped jobs to explicitly listed prose files. Packaged help, generated schemas, API references and release documents run the code checks. Invalid classification blocks the PR gate.
 - Document Debian 12, Ubuntu 24.04 LTS and RHEL 9 validation targets and separate FreePBX 16 runtime compatibility from upgrade prerequisites.
 
+### Security
+
+- The Admin YAML and email template editors now load Monaco locally and use DOMPurify 3.5.1. The production build checks which sanitizer it bundles.
+
 ### Fixed
 
+- Stabilize Admin tests for proposal expiry and private wait details by controlling when the proposal becomes due and refreshing the simulated observation on each read.
 - Keep Add/Replace secret editors open when clicked before passive effects run, while still remasking accepted credentials before paint.
 - Modular provider creation and editor controls preserve the selected role through key edits and apply the capability suffix on save, distinguishing adapters such as Deepgram STT and Local LLM from full agents. Local pipeline roles can coexist with a Local full agent while preserving the full-agent singleton restriction. Gnani credential guidance matches the OpenAI-compatible LLM probe, points to the available **Test Connection** control, and requires engine recreation before calls after environment changes.
 - The Admin connection test for Gnani Evon sends one short chat request to its configured model. Evon does not expose a model-list endpoint.
