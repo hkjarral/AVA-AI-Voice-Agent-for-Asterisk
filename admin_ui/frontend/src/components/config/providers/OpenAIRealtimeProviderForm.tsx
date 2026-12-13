@@ -270,7 +270,7 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                                 checked={config.allow_mini_fallback === true}
                                 onChange={event => handleChange('allow_mini_fallback', event.target.checked)} />
                             <Field htmlFor="openai-realtime-mini-fallback" label="Allow mini fallback"
-                                help="On OpenAI GA, try gpt-realtime-2.1-mini once if this project cannot access gpt-realtime-2 or gpt-realtime-2.1 at call setup. Uses the same project. Pricing and voice behavior may differ. Custom endpoints keep the selected model." />
+                                help="On OpenAI GA, try gpt-realtime-2.1-mini once if this project cannot access gpt-realtime-2 or gpt-realtime-2.1 at call setup. Uses the same project. Pricing and voice behavior may differ. Custom endpoints keep the selected model."><span /></Field>
                         </div>
                     </div>
 
