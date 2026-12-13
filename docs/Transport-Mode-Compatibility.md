@@ -311,9 +311,13 @@ AudioSocket works seamlessly with remote Asterisk because:
 - No file-based playback required for full agent providers
 - Streaming playback sends audio directly through the socket
 
-### ExternalMedia (RTP) Transport ⚠️ Requires Shared Storage
+### ExternalMedia (RTP) transport
 
-ExternalMedia with pipeline providers uses **file-based playback** via ARI, which requires:
+For streaming, use `external_media.codec: ulaw` for a PCMU channel. The channel codec determines the RTP payload. The separate `format` and `sample_rate` settings control decoded engine audio. Both 8 kHz (`slin`) and 16 kHz (`slin16`) feed 16 kHz pipeline STT. The streaming playback manager converts provider audio to the channel codec before framing. A 20 ms PCMU packet carries 160 payload bytes, including when the synthesizer produces 16 kHz PCM.
+
+Check both directions with a greeting and two questions. If speech sounds slow or distorted, verify the provider source encoding and rate against its actual output. If recognition fails, compare the caller transcript with the questions. A completed history row alone cannot verify audio quality.
+
+ExternalMedia **file playback** and fallback to files via ARI require shared storage:
 - AI engine generates audio files in `audio/ai-generated/`
 - Asterisk must access these files for playback via Announcer channel
 - **Without shared storage, Asterisk returns "File does not exist" errors**

@@ -82,6 +82,16 @@ _OPENAI_SESSION_AUDIO_INFO = Info(
 from ..utils.voice_catalog import OPENAI_GA_VOICES  # noqa: E402  (re-exported)
 
 
+class _SessionRejected(RuntimeError):
+    """Provider rejected the handshake before any caller data was sent."""
+
+
+class _ModelUnavailable(_SessionRejected):
+    def __init__(self):
+        super().__init__("OpenAI Realtime model unavailable (model_not_found). "
+                         "Select a Realtime model available to this project in Providers.")
+
+
 class OpenAIRealtimeProvider(AIProviderInterface):
     """
     OpenAI Realtime provider using server-side WebSocket transport.
@@ -105,6 +115,7 @@ class OpenAIRealtimeProvider(AIProviderInterface):
         super().__init__(on_event)
         self.set_provider_identity(provider_key="openai_realtime", provider_kind="openai_realtime")
         self.config = config
+        self._session_model: Optional[str] = None
         self.websocket: Optional[ClientConnection] = None
         self._receive_task: Optional[asyncio.Task] = None
         self._keepalive_task: Optional[asyncio.Task] = None
@@ -456,7 +467,6 @@ class OpenAIRealtimeProvider(AIProviderInterface):
 
         self._reset_output_meter()
 
-        url = self._build_ws_url()
         use_beta = getattr(self.config, 'api_version', 'ga').lower() == 'beta'
         self._warn_if_beta_deprecated(call_id)
         headers = [
@@ -469,55 +479,7 @@ class OpenAIRealtimeProvider(AIProviderInterface):
         if self.config.project_id:
             headers.append(("OpenAI-Project", self.config.project_id))
 
-        logger.info("Connecting to OpenAI Realtime", url=url, call_id=call_id, api_version="beta" if use_beta else "ga")
-        try:
-            self.websocket = await connect_with_recovery(
-                lambda timeout: websockets.connect(url, additional_headers=headers, open_timeout=timeout),
-                self.config, provider=self.provider_event_name(), call_id=call_id,
-            )
-        except Exception:
-            logger.error("Failed to connect to OpenAI Realtime", call_id=call_id, exc_info=True)
-            raise
-
-        # CRITICAL FIX: Wait for session.created before configuring (per OpenAI docs)
-        # "The server sends session.created as the first inbound message.
-        # session.update sent before session.created is ignored."
-        logger.debug("Waiting for session.created from OpenAI...", call_id=call_id)
-        try:
-            first_message = await asyncio.wait_for(
-                self.websocket.recv(),
-                timeout=5.0
-            )
-            first_event = json.loads(first_message)
-            
-            if first_event.get("type") == "session.created":
-                session_data = first_event.get("session", {})
-                logger.info(
-                    "✅ Received session.created - session ready",
-                    call_id=call_id,
-                    session_id=session_data.get("id"),
-                    model=session_data.get("model"),
-                )
-            else:
-                logger.warning(
-                    "Unexpected first event (expected session.created)",
-                    call_id=call_id,
-                    event_type=first_event.get("type")
-                )
-        except asyncio.TimeoutError:
-            logger.error(
-                "Timeout waiting for session.created",
-                call_id=call_id
-            )
-            raise RuntimeError("OpenAI did not send session.created within 5s")
-        except Exception as exc:
-            logger.error(
-                "Error receiving session.created",
-                call_id=call_id,
-                error=str(exc),
-                exc_info=True
-            )
-            raise
+        await self._connect_initial_session(call_id, headers)
 
         # NOW send session configuration (server is ready)
         await self._send_session_update()
@@ -668,7 +630,7 @@ class OpenAIRealtimeProvider(AIProviderInterface):
             
         except ConnectionClosedError:
             logger.warning("OpenAI Realtime socket closed while sending audio", call_id=self._call_id)
-            await self._reconnect_with_backoff()
+            self._schedule_reconnect()
         except Exception:
             logger.error("Failed to send audio to OpenAI Realtime", call_id=self._call_id, exc_info=True)
 
@@ -1040,6 +1002,11 @@ class OpenAIRealtimeProvider(AIProviderInterface):
 
         self._closing = True
         try:
+            if self._reconnect_task and self._reconnect_task is not asyncio.current_task():
+                self._reconnect_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self._reconnect_task
+            self._reconnect_task = None
             if self._receive_task:
                 self._receive_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -1101,6 +1068,7 @@ class OpenAIRealtimeProvider(AIProviderInterface):
             self.websocket = None
             self._call_id = None
             self._session_voice = None
+            self._session_model = None
             self._closing = False
             self._closed = True
             self._pending_response = False
@@ -1119,7 +1087,7 @@ class OpenAIRealtimeProvider(AIProviderInterface):
         return {
             "name": "OpenAIRealtimeProvider",
             "type": "cloud",
-            "model": self.config.model,
+            "model": self._session_model or self.config.model,
             "voice": self._session_voice or self.config.voice,
             "supported_codecs": self.supported_codecs,
         }
@@ -1180,14 +1148,67 @@ class OpenAIRealtimeProvider(AIProviderInterface):
             return ["audio"]
         return [m for m in (self.config.response_modalities or []) if m in ("audio", "text")] or ["audio"]
 
-    def _build_ws_url(self) -> str:
+    async def _require_session_created(self, ws: ClientConnection) -> None:
+        try:
+            message = await asyncio.wait_for(ws.recv(), timeout=5.0)
+        except (ConnectionClosedError, ConnectionClosedOK) as exc:
+            if exc.rcvd and exc.rcvd.reason in {"model_not_found", "invalid_request_error.model_not_found"}:
+                raise _ModelUnavailable() from None
+            raise
+        except asyncio.TimeoutError:
+            raise RuntimeError("OpenAI did not send session.created within 5s") from None
+        event = json.loads(message)
+        if event.get("type") == "session.created":
+            return
+        if event.get("type") == "error" and (event.get("error") or {}).get("code") == "model_not_found":
+            raise _ModelUnavailable()
+        # Never log the raw error payload or issue session.update on a rejected socket.
+        raise _SessionRejected("OpenAI Realtime did not accept session creation")
+
+    async def _connect_initial_session(self, call_id: str, headers: list) -> None:
+        owner = self._session_ack_event
+        models = [self.config.model]
+        if (
+            self.config.allow_mini_fallback
+            and self.config.api_version.lower() == "ga"
+            and self.config.base_url.strip().rstrip("/") == "wss://api.openai.com/v1/realtime"
+            and self.config.model in {"gpt-realtime-2", "gpt-realtime-2.1"}
+        ):
+            models.append("gpt-realtime-2.1-mini")
+
+        for model in models:
+            if self._closing or self._closed or self._session_ack_event is not owner:
+                raise asyncio.CancelledError
+            url = self._build_ws_url(model)
+            ws = await connect_with_recovery(
+                lambda timeout, target=url: websockets.connect(target, additional_headers=headers, open_timeout=timeout),
+                self.config, provider=self.provider_event_name(), call_id=call_id,
+            )
+            try:
+                await self._require_session_created(ws)
+                if self._closing or self._closed or self._session_ack_event is not owner:
+                    raise asyncio.CancelledError
+                self._session_model = model
+                self.websocket = ws
+                logger.info("OpenAI Realtime session created", call_id=call_id, fallback=model != models[0])
+                return
+            except _ModelUnavailable:
+                if model == models[-1]:
+                    raise
+                logger.warning("OpenAI model unavailable, trying opted-in mini model",
+                               call_id=call_id, model=model, fallback=models[-1])
+            finally:
+                if self.websocket is not ws:
+                    await ws.close()
+
+    def _build_ws_url(self, model: Optional[str] = None) -> str:
         base = (self.config.base_url or "").strip()
         # Fallback if unresolved placeholders exist or scheme isn't ws/wss
         if base.startswith("${") or not base.startswith(("ws://", "wss://")):
             logger.warning("Invalid OpenAI base_url in config; falling back to default", base_url=base)
             base = "wss://api.openai.com/v1/realtime"
         base = base.rstrip("/")
-        return f"{base}?model={self.config.model}"
+        return f"{base}?model={model or self._session_model or self.config.model}"
 
     def _warn_if_beta_deprecated(self, call_id: Optional[str]) -> None:
         """One-shot warning when api_version=beta is configured.
@@ -1924,9 +1945,7 @@ class OpenAIRealtimeProvider(AIProviderInterface):
             await self._emit_audio_done(drain=False)
             self._pending_response = False
             try:
-                if not self._closing and not self._closed and self._call_id:
-                    if not self._reconnect_task or self._reconnect_task.done():
-                        self._reconnect_task = asyncio.create_task(self._reconnect_with_backoff())
+                self._schedule_reconnect()
             except Exception:
                 logger.debug("Failed to schedule OpenAI reconnect", call_id=self._call_id, exc_info=True)
 
@@ -3086,6 +3105,11 @@ class OpenAIRealtimeProvider(AIProviderInterface):
         except asyncio.CancelledError:
             pass
 
+    def _schedule_reconnect(self) -> None:
+        if not self._closing and not self._closed and self._call_id:
+            if not self._reconnect_task or self._reconnect_task.done():
+                self._reconnect_task = asyncio.create_task(self._reconnect_with_backoff())
+
     async def _reconnect_with_backoff(self):
         call_id = self._call_id
         if not call_id:
@@ -3103,6 +3127,9 @@ class OpenAIRealtimeProvider(AIProviderInterface):
             self._response_done_events.clear()
         except Exception:
             logger.debug("Failed to release response.done sentinels on reconnect", exc_info=True)
+        if self._keepalive_task and not self._keepalive_task.done():
+            self._keepalive_task.cancel()
+            await asyncio.gather(self._keepalive_task, return_exceptions=True)
         backoff = 0.5
         for attempt in range(1, 6):
             if self._closing or self._closed:
@@ -3121,7 +3148,16 @@ class OpenAIRealtimeProvider(AIProviderInterface):
                 if self.config.project_id:
                     headers.append(("OpenAI-Project", self.config.project_id))
                 logger.info("Reconnecting to OpenAI Realtime", call_id=call_id, attempt=attempt)
-                self.websocket = await websockets.connect(url, additional_headers=headers)
+                ws = await websockets.connect(url, additional_headers=headers)
+                try:
+                    # Reconnect only to the accepted model. Never switch mid-call.
+                    await self._require_session_created(ws)
+                    if self._closing or self._closed or self._call_id != call_id:
+                        return
+                    self.websocket = ws
+                finally:
+                    if self.websocket is not ws:
+                        await ws.close()
                 # Reset minor state
                 self._pending_response = False
                 self._in_audio_burst = False
@@ -3130,21 +3166,39 @@ class OpenAIRealtimeProvider(AIProviderInterface):
                 self._first_output_chunk_logged = False
                 self._output_resample_state = None
                 self._output_resampler_logged = False
-                # Send session update again and restart loops
-                await self._send_session_update()
+                # A failed configuration write must not leave a live socket
+                # receiving caller input during the backoff.
+                try:
+                    await self._send_session_update()
+                except BaseException:
+                    if self.websocket is ws:
+                        self.websocket = None
+                    await ws.close()
+                    raise
                 self._log_session_assumptions()
                 self._receive_task = asyncio.create_task(self._receive_loop())
                 self._keepalive_task = asyncio.create_task(self._keepalive_loop())
                 logger.info("OpenAI Realtime reconnected", call_id=call_id)
                 return
-            except Exception:
-                logger.warning("OpenAI Realtime reconnect failed", call_id=call_id, attempt=attempt, exc_info=True)
+            except Exception as exc:
+                logger.warning("OpenAI Realtime reconnect failed", call_id=call_id,
+                               attempt=attempt, error_type=type(exc).__name__)
+                if attempt == 5:
+                    break
                 try:
                     await asyncio.sleep(backoff)
                 except asyncio.CancelledError:
                     return
                 backoff = min(6.0, backoff * 2)
+        if self._closing or self._closed or self._call_id != call_id:
+            return
         logger.error("OpenAI Realtime reconnection exhausted attempts", call_id=call_id)
+        if self.on_event:
+            await self.on_event({
+                "type": "ProviderDisconnected", "call_id": call_id,
+                "provider": self.provider_event_name(), "code": None,
+                "reason": "mid_call_reconnect_exhausted",
+            })
 
     # ------------------------------------------------------------------ #
     # Metrics and session metadata helpers ------------------------------ #

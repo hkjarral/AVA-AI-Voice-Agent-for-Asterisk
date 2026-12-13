@@ -13,6 +13,14 @@ If you used the Admin UI Setup Wizard, you may not need to follow this guide end
 For how provider/Agent selection works (including `AI_AGENT` / `AI_PROVIDER`), see:
 - `Configuration-Reference.md` → "Call Selection & Precedence (Provider / Pipeline / Agent)"
 
+## Model access and optional fallback
+
+Select a Realtime model available to the project that owns the API key. The catalog lists compatible models, and access varies by project. If setup fails with `model_not_found`, choose an accessible model in **Providers → OpenAI Realtime → Models** and make a two-turn test call. If only `gpt-realtime-2.1-mini` works, selecting it directly avoids a failed connection on every call.
+
+**Allow mini fallback** is off by default. To enable it in YAML, set `allow_mini_fallback: true` alongside `model` under the Realtime provider. With the standard OpenAI GA endpoint, rejection of `gpt-realtime-2` or `gpt-realtime-2.1` with `model_not_found` before session creation permits one attempt with `gpt-realtime-2.1-mini`. The account and project stay the same. The model can affect pricing and response quality. Transport retries still follow the connection recovery settings.
+
+The engine keeps the accepted model on reconnect and tries the saved model first on the next call. Custom gateways, other model IDs, authentication failures and timeouts do not trigger a model change. If setup fails, the normal provider startup failure policy applies.
+
 ## Quick Start
 
 ### 1. Get OpenAI API Key
@@ -53,7 +61,8 @@ providers:
     # API Version: "ga" (only supported value as of 2026-05-12 — Beta was sunset that day)
     api_version: ga
     # Model: choose from the GA Realtime catalog — see "Choosing a model" below
-    model: gpt-realtime
+    model: gpt-realtime-2.1
+    allow_mini_fallback: false
     temperature: 0.6                          # Creativity (0.0-1.0)
     max_response_output_tokens: 4096          # Max output length
     
@@ -163,26 +172,9 @@ and [GA session updates](https://developers.openai.com/api/reference/resources/r
 
 #### Choosing a model
 
-> **Important:** OpenAI sunset the Beta Realtime API on **2026-05-12** and removed every `gpt-4o-realtime-preview-*` model snapshot on **2026-05-07**. The shipped default is now `api_version: ga` + `model: gpt-realtime`. The `beta` value is retained as a config knob (the wire-protocol code path still exists) but OpenAI rejects beta sessions with `error.code: beta_api_shape_disabled`. See [docs/MIGRATION.md](MIGRATION.md) under "New in v6.5.3" / "New in v6.5.4" for the operator migration steps.
+The shipped provider uses `api_version: ga` and `model: gpt-realtime-2.1`. Check the model list in **Providers** for the current AVA catalog. Existing installations can retain other model IDs, including legacy or gateway-specific values. For migration from beta, see [the migration guide](MIGRATION.md).
 
-OpenAI publishes four current GA Realtime models. All require `api_version: ga`:
-
-| Model | Best for | Latency / cost | Notes |
-|-------|----------|----------------|-------|
-| `gpt-realtime` *(default)* | Stable conversational baseline — what v6.5.3 hotfix flipped to | ~5–8¢/min, low latency | Battle-tested. The right pick unless you have a specific reason to deviate. |
-| `gpt-realtime-1.5` | Best audio-in/audio-out quality | Comparable to `gpt-realtime` | Drop-in upgrade per OpenAI's own model page. Try this if you want better-sounding voice with no behavior change. |
-| `gpt-realtime-2` | Reasoning voice model (GPT-5-class) | Higher cost, higher latency | Configurable reasoning effort. Pick this for hard requests / complex tool-use; overkill for FAQ-style agents. |
-| `gpt-realtime-mini` | Cost-optimized, high-volume | ~3¢/min, fastest | Lower-quality audio than `gpt-realtime` but materially cheaper. Pick this for high-volume IVR-style use. |
-
-OpenAI also publishes two specialty models for non-conversational use cases: `gpt-realtime-translate` (live multilingual translation, 70+ input languages) and `gpt-realtime-whisper` (streaming speech-to-text). These are not exposed in the Admin UI model dropdown because they're not drop-in replacements for the conversational use case AAVA targets — operators who need them can pin via YAML.
-
-**Recommendation:**
-- **First time setting up** → `api_version: ga` + `model: gpt-realtime`. That's the shipped default and what the Admin UI's "Add Provider" template creates.
-- **Want better voice quality** → switch to `gpt-realtime-1.5`. No other config change needed.
-- **Hard tool-use workflows** → switch to `gpt-realtime-2`. Expect higher latency and cost; tune `turn_detection` accordingly.
-- **High-volume cost-optimized** → switch to `gpt-realtime-mini`.
-
-**Account access:** the Realtime API is a separate provisioning flag on your OpenAI org, independent of general model access. If you see `error.code: model_not_found: The model 'gpt-realtime' does not exist or you do not have access to it` even with a valid key, your org doesn't have Realtime enabled — check **OpenAI Console → Settings → Limits**, and verify the key is project-scoped (`sk-proj-…`) rather than a legacy user-scoped key.
+A working key or access to another Realtime model does not establish access to the selected model. Check the project and model together. See [Model access and optional fallback](#model-access-and-optional-fallback) before enabling a secondary choice.
 
 References:
 - [OpenAI Deprecations](https://developers.openai.com/api/docs/deprecations) — beta sunset + preview model removal dates
