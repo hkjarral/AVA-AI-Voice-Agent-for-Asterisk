@@ -360,7 +360,6 @@ def test_generic_full_agent_conversion_uses_resolved_policy_and_updates_rate(
 
     monkeypatch.setattr(module, "resample_audio", fake_resample)
     engine = object.__new__(Engine)
-    engine._resample_state_provider_out = {}
     engine._call_providers = {
         "call-deepgram": SimpleNamespace(
             _output_resampler_mode="bandlimited",
@@ -391,7 +390,7 @@ def test_generic_full_agent_conversion_uses_resolved_policy_and_updates_rate(
             {"state": None, "mode": "bandlimited"},
         )
     ]
-    assert engine._resample_state_provider_out[session.call_id] == (
+    assert session.resamplers.provider_output == (
         "bandlimited-state",
     )
 

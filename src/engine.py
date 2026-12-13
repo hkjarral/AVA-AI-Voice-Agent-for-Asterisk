@@ -819,16 +819,6 @@ class Engine:
         self.media_transport_runtime: Optional[SelectedTransportRuntime] = None
         self.call_media_lifecycle: Optional[CallMediaLifecycle] = None
         self.audiosocket_conn_to_ssrc: Dict[str, int] = {}
-        self.audiosocket_resample_state: Dict[str, Optional[tuple]] = {}
-        # Stateful resampling: maintain per-call/per-provider ratecv states to avoid drift
-        # Provider input resampler and gain state share the existing call lifecycle.
-        self._resample_state_provider_in: Dict[str, Dict[str, Any]] = {}
-        # Provider output (provider -> wire) resample state
-        self._resample_state_provider_out: Dict[str, Optional[tuple]] = {}
-        # Forced pipeline PCM16@16k path (per-call)
-        self._resample_state_pipeline16k: Dict[str, Optional[tuple]] = {}
-        # Enhanced VAD normalization to 8 kHz (per-call)
-        self._resample_state_vad8k: Dict[str, Optional[tuple]] = {}
         self.pending_channel_for_bind: Optional[str] = None
         # Support duplicate Local ;1/;2 AudioSocket connections per call
         self.channel_to_conns: Dict[str, set] = {}
@@ -956,7 +946,6 @@ class Engine:
         self.pending_audiosocket_channels: Dict[str, str] = {}  # audiosocket_channel_id -> caller_channel_id
         self.pending_websocket_channels: Dict[str, str] = {}  # media_channel_id -> caller_channel_id
         self.websocket_media_channels: Dict[str, str] = {}  # active/pending media_channel_id -> caller_channel_id
-        self._websocket_ingress_resample_state: Dict[str, Optional[tuple]] = {}
         self._websocket_setup_locks = WeakValueDictionary()
         self._websocket_input_rejections: Dict[str, int] = {}
         self._audio_rx_debug: Dict[str, int] = {}
@@ -1117,8 +1106,8 @@ class Engine:
         if require_current:
             if not await self.session_store.upsert_call(session, require_current=True):
                 return
-        else:
-            await self.session_store.upsert_call(session)
+        elif await self.session_store.upsert_call(session) is False:
+            return
         if new:
             session.stage_events.mark("session_registered", source="engine")
         if self.conversation_coordinator:
@@ -6019,11 +6008,12 @@ class Engine:
 
     async def _stop_call_provider_instance(
         self,
-        call_id: str,
+        session: CallSession,
         provider: Optional[AIProviderInterface],
         provider_name: Optional[str] = None,
     ) -> None:
-        """Stop a per-call provider and release call-owned persistent resources."""
+        """Release only the captured conversation, even if stop outlives a transfer."""
+        call_id = session.call_id
         try:
             if provider is None:
                 return
@@ -6032,7 +6022,7 @@ class Engine:
             elif hasattr(provider, "stop_session"):
                 await provider.stop_session()
         finally:
-            self._finish_provider_input_gain(call_id, provider_name)
+            self._finish_provider_input_gain(session, provider_name)
         evidence = getattr(provider, "_handoff_evidence", None)
         if evidence:
             evidence.reset(call_id)
@@ -9577,7 +9567,7 @@ class Engine:
         if provider:
             try:
                 await self._stop_call_provider_instance(
-                    session.call_id, provider, session.provider_name
+                    session, provider, session.provider_name
                 )
             except Exception as e:
                 logger.warning(f"Failed to stop provider: {e}")
@@ -9824,7 +9814,7 @@ class Engine:
                     logger.debug("Failed to clear predial action after bridge failure", call_id=call_id, exc_info=True)
                 if provider:
                     self._fire_and_forget(
-                        self._stop_provider_after_predial_bridge(call_id, provider, getattr(session, "provider_name", None)),
+                        self._stop_provider_after_predial_bridge(session, provider, getattr(session, "provider_name", None)),
                         name=f"predial-provider-stop-failed-{call_id}",
                     )
                 return False
@@ -9855,7 +9845,7 @@ class Engine:
             )
             if provider:
                 self._fire_and_forget(
-                    self._stop_provider_after_predial_bridge(call_id, provider, getattr(session, "provider_name", None)),
+                    self._stop_provider_after_predial_bridge(session, provider, getattr(session, "provider_name", None)),
                     name=f"predial-provider-stop-{call_id}",
                 )
             return True
@@ -9941,11 +9931,11 @@ class Engine:
                     predial_channel_id=channel_id,
                 )
 
-    async def _stop_provider_after_predial_bridge(self, call_id: str, provider: Any, provider_name: Optional[str]) -> None:
+    async def _stop_provider_after_predial_bridge(self, session: CallSession, provider: Any, provider_name: Optional[str]) -> None:
         try:
-            await self._stop_call_provider_instance(call_id, provider, provider_name)
+            await self._stop_call_provider_instance(session, provider, provider_name)
         except Exception:
-            logger.debug("Failed to stop provider after predial bridge", call_id=call_id, exc_info=True)
+            logger.debug("Failed to stop provider after predial bridge", call_id=session.call_id, exc_info=True)
 
     async def _handle_attended_transfer_replacement(self, event: dict) -> bool:
         """Adopt Asterisk's replacement leg without re-entering AI/media setup.
@@ -12545,7 +12535,7 @@ class Engine:
         if provider:
             try:
                 await self._stop_call_provider_instance(
-                    call_id, provider, getattr(session, "provider_name", None)
+                    session, provider, getattr(session, "provider_name", None)
                 )
             except Exception:
                 logger.debug("Failed to stop provider session during attended transfer", call_id=call_id, exc_info=True)
@@ -13639,6 +13629,14 @@ class Engine:
                 # session marker gives every late output boundary a durable
                 # signal that no new caller-facing work may start.
                 session.cleanup_in_progress = True
+                # Retire before any await. A late provider stop may race re-entry
+                # and cancellation can skip the rest of the teardown.
+                try:
+                    self._finish_provider_input_gain(session)
+                except Exception:
+                    logger.warning("Failed to summarize input gain", call_id=call_id, exc_info=True)
+                finally:
+                    session.retire_resamplers()
                 # The live transcript answers "ended" from here; the final
                 # provider flush during teardown still appends to it.
                 session.transcript.mark_ended()
@@ -13844,7 +13842,7 @@ class Engine:
                 provider = self._call_providers.pop(call_id, None)
                 if provider:
                     await self._stop_call_provider_instance(
-                        call_id, provider, getattr(session, "provider_name", None)
+                        session, provider, getattr(session, "provider_name", None)
                     )
             except Exception:
                 logger.debug("Provider stop_session failed during cleanup", call_id=call_id, exc_info=True)
@@ -14015,15 +14013,6 @@ class Engine:
             if session.media_channel_id:
                 self.pending_websocket_channels.pop(session.media_channel_id, None)
                 self.websocket_media_channels.pop(session.media_channel_id, None)
-
-            # Clear per-call resample states to prevent unbounded memory growth
-            self._finish_provider_input_gain(call_id)
-            self._resample_state_provider_in.pop(call_id, None)
-            self._resample_state_provider_out.pop(call_id, None)
-            self._resample_state_pipeline16k.pop(call_id, None)
-            self._resample_state_vad8k.pop(call_id, None)
-            self.audiosocket_resample_state.pop(call_id, None)
-            self._websocket_ingress_resample_state.pop(call_id, None)
 
             # Clear detected codec preferences
             self.call_audio_preferences.pop(call_id, None)
@@ -14985,17 +14974,19 @@ class Engine:
                 q = self._pipeline_queues.get(caller_channel_id)
                 if q:
                     try:
+                        if session.resamplers is None:
+                            return
                         pcm16 = pcm_bytes
                         if pcm16 and pcm_rate != PIPELINE_STT_SAMPLE_RATE_HZ:
                             try:
-                                state = self._resample_state_pipeline16k.get(caller_channel_id)
+                                state = session.resamplers.pipeline_16k
                                 pcm16, state = resample_audio(
                                     pcm16,
                                     pcm_rate,
                                     PIPELINE_STT_SAMPLE_RATE_HZ,
                                     state=state,
                                 )
-                                self._resample_state_pipeline16k[caller_channel_id] = state
+                                session.resamplers.pipeline_16k = state
                             except (TypeError, ValueError, IndexError):
                                 pcm16 = pcm_bytes
                         if pcm16:
@@ -15231,12 +15222,14 @@ class Engine:
                     logger.debug("Provider input diagnostics update failed (unconditional)", call_id=caller_channel_id, exc_info=True)
                 try:
                     prov_payload, prov_enc, prov_rate = self._encode_for_provider(
-                        session.call_id,
+                        session,
                         provider_name,
                         provider,
                         pcm_bytes,
                         pcm_rate,
                     )
+                    if not prov_payload:
+                        return
                     if frame_num <= 3 or frame_num % 250 == 0:
                         logger.debug(
                             "📤 CONTINUOUS INPUT - Encoded for provider",
@@ -15417,12 +15410,14 @@ class Engine:
                         logger.debug("Provider input diagnostics update failed (continuous-input)", call_id=caller_channel_id, exc_info=True)
                     try:
                         prov_payload, prov_enc, prov_rate = self._encode_for_provider(
-                            session.call_id,
+                            session,
                             provider_name,
                             provider,
                             pcm_bytes,
                             pcm_rate,
                         )
+                        if not prov_payload:
+                            return
                         try:
                             self.audio_capture.append_encoded(
                                 session.call_id,
@@ -15664,17 +15659,19 @@ class Engine:
                 q = self._pipeline_queues.get(caller_channel_id)
                 if q:
                     try:
+                        if session.resamplers is None:
+                            return
                         pcm16 = pcm_bytes
                         if pcm16 and pcm_rate != PIPELINE_STT_SAMPLE_RATE_HZ:
                             try:
-                                state = self._resample_state_pipeline16k.get(caller_channel_id)
+                                state = session.resamplers.pipeline_16k
                                 pcm16, state = resample_audio(
                                     pcm16,
                                     pcm_rate,
                                     PIPELINE_STT_SAMPLE_RATE_HZ,
                                     state=state,
                                 )
-                                self._resample_state_pipeline16k[caller_channel_id] = state
+                                session.resamplers.pipeline_16k = state
                             except (TypeError, ValueError, IndexError):
                                 pcm16 = pcm_bytes
                         if pcm16:
@@ -15795,12 +15792,14 @@ class Engine:
                 logger.debug("Provider input diagnostics update failed", call_id=caller_channel_id, exc_info=True)
 
             provider_payload, provider_encoding, provider_rate = self._encode_for_provider(
-                session.call_id,
+                session,
                 provider_name,
                 provider,
                 pcm_payload,
                 payload_rate,
             )
+            if not provider_payload:
+                return
 
             # Preserve original μ-law frames for Deepgram when the payload was replaced with silence
             if (
@@ -15843,7 +15842,7 @@ class Engine:
         wire_sample_rate: Optional[int] = None,
     ) -> Optional[VADResult]:
         """Normalize inbound AudioSocket audio to PCM16 @ 8 kHz 20 ms frames and run enhanced VAD."""
-        if not self.vad_manager or not audio_bytes:
+        if not self.vad_manager or not audio_bytes or session.resamplers is None:
             return None
 
         try:
@@ -15894,9 +15893,9 @@ class Engine:
                     pass
             if src_rate != 8000:
                 try:
-                    state = self._resample_state_vad8k.get(session.call_id)
+                    state = session.resamplers.vad_8k
                     pcm16, state = resample_audio(pcm_src, src_rate, 8000, state=state)
-                    self._resample_state_vad8k[session.call_id] = state
+                    session.resamplers.vad_8k = state
                 except (TypeError, ValueError, IndexError):
                     pcm16 = pcm_src
             else:
@@ -15945,7 +15944,7 @@ class Engine:
 
     async def _run_enhanced_vad_pcm16(self, session: CallSession, pcm16_bytes: bytes, src_rate_hz: int) -> Optional[VADResult]:
         """Run enhanced VAD on known PCM16 input (used by ExternalMedia RTP path)."""
-        if not self.vad_manager or not pcm16_bytes:
+        if not self.vad_manager or not pcm16_bytes or session.resamplers is None:
             return None
 
         try:
@@ -15955,9 +15954,9 @@ class Engine:
 
         try:
             if src_rate != 8000:
-                state = self._resample_state_vad8k.get(session.call_id)
+                state = session.resamplers.vad_8k
                 pcm16_8k, state = resample_audio(pcm16_bytes, src_rate, 8000, state=state)
-                self._resample_state_vad8k[session.call_id] = state
+                session.resamplers.vad_8k = state
             else:
                 pcm16_8k = pcm16_bytes
         except Exception:
@@ -16713,7 +16712,7 @@ class Engine:
         """
         session = await self.session_store.get_by_call_id(call_id)
         server = getattr(self, "websocket_server", None)
-        if not session or server is None or session.cleanup_in_progress or session.cleanup_completed:
+        if not session or server is None or session.resamplers is None or session.cleanup_in_progress or session.cleanup_completed:
             self._record_websocket_input_rejection(session, "inactive_session")
             return
         binding = server.get_binding(call_id)
@@ -16758,9 +16757,9 @@ class Engine:
                     1,
                     rate,
                     16000,
-                    self._websocket_ingress_resample_state.get(call_id),
+                    session.resamplers.websocket_input,
                 )
-                self._websocket_ingress_resample_state[call_id] = state
+                session.resamplers.websocket_input = state
             await self._on_transport_pcm(
                 call_id,
                 pcm,
@@ -16913,9 +16912,9 @@ class Engine:
         try:
             pcm_sample_rate = int(pcm_sample_rate or 16000)
             session = await self.session_store.get_by_call_id(caller_channel_id)
-            if not session:
+            if not session or session.resamplers is None:
                 logger.debug(
-                    "No session for call; dropping transport audio",
+                    "No active session for call; dropping transport audio",
                     caller_channel_id=caller_channel_id,
                     source=source,
                     ssrc=ssrc,
@@ -16990,6 +16989,8 @@ class Engine:
                 pcm_sample_rate,
                 source=source,
             )
+            if session.resamplers is None:
+                return
 
             # Check for pipeline mode FIRST (before continuous_input provider routing)
             # Pipeline adapters need audio in their queue, not sent to monolithic providers
@@ -17115,6 +17116,8 @@ class Engine:
                                 pass
                         return
                 
+                if session.resamplers is None:
+                    return
                 q = self._pipeline_queues.get(caller_channel_id)
                 if q:
                     try:
@@ -17239,12 +17242,14 @@ class Engine:
                 # Encode audio for provider (same as AudioSocket path)
                 try:
                     prov_payload, prov_enc, prov_rate = self._encode_for_provider(
-                        session.call_id,
+                        session,
                         provider_name,
                         provider,
                         pcm_16k,
                         pcm_sample_rate,
                     )
+                    if not prov_payload:
+                        return
                     try:
                         self.audio_capture.append_encoded(
                             session.call_id,
@@ -18124,6 +18129,8 @@ class Engine:
 
             # Downstream strategy: stream provider audio in near-real time via StreamingPlaybackManager
             if etype == "AgentAudio":
+                if session.resamplers is None:
+                    return
                 chunk: bytes = event.get("data") or b""
                 if not chunk:
                     return
@@ -18224,6 +18231,8 @@ class Engine:
                 # This chunk is accepted and is about to enter the caller-facing
                 # playback path, so the setup tone can hand off without overlap.
                 await self._stop_connection_audio(session, reason="first-provider-audio")
+                if session.resamplers is None:
+                    return
                 # This is real audio that will enter the caller-facing playback
                 # path.  Track it independently from echo/AEC gating state.
                 google_audio_provider = self._google_long_audio_provider(session)
@@ -18235,6 +18244,8 @@ class Engine:
                         return
                     google_audio_provider._playback_response_id = response_id
                 await self._note_provider_output_start(call_id, session)
+                if session.resamplers is None:
+                    return
                 encoding = event.get("encoding")
                 if isinstance(encoding, bytes):
                     try:
@@ -20350,35 +20361,6 @@ class Engine:
                 await self._cleanup_call(session.call_id, expected_session=session)
                 return
         logger.warning("Inactivity handoff unresolved; manual PBX inspection required", call_id=session.call_id)
-
-    def _as_to_pcm16_16k(self, audio_bytes: bytes) -> bytes:
-        """Convert AudioSocket inbound bytes to PCM16 @ 16 kHz for pipeline STT.
-
-        Assumes AudioSocket format is 8 kHz μ-law (default) or PCM16.
-        """
-        try:
-            fmt = None
-            try:
-                if self.config and getattr(self.config, 'audiosocket', None):
-                    fmt = (self.config.audiosocket.format or 'ulaw').lower()
-            except Exception:
-                fmt = 'ulaw'
-            if fmt in ('ulaw', 'mulaw', 'g711_ulaw'):
-                pcm8k = audioop.ulaw2lin(audio_bytes, 2)
-            else:
-                # Treat as PCM16 8 kHz
-                pcm8k = audio_bytes
-            try:
-                # Use pipeline16k resample state under synthetic key 'pipeline'
-                state = self._resample_state_pipeline16k.get('pipeline')
-                pcm16, state = resample_audio(pcm8k, 8000, 16000, state=state)
-                self._resample_state_pipeline16k['pipeline'] = state
-            except Exception:
-                pcm16 = pcm8k
-            return pcm16
-        except Exception:
-            logger.debug("AudioSocket -> PCM16 16k conversion failed", exc_info=True)
-            return audio_bytes
 
     @staticmethod
     async def _generate_pipeline_response(adapter, call_id, transcript, context, options):
@@ -24549,13 +24531,16 @@ class Engine:
 
     def _encode_for_provider(
         self,
-        call_id: str,
+        session: CallSession,
         provider_name: str,
         provider,
         pcm_bytes: bytes,
         pcm_rate: int,
     ) -> Tuple[bytes, str, int]:
         """Encode PCM audio based on provider configuration expectations."""
+        call_id = session.call_id
+        if session.resamplers is None:
+            return b"", "slin16", pcm_rate
         if pcm_bytes is None:
             pcm_bytes = b""
         if pcm_rate <= 0:
@@ -24615,7 +24600,7 @@ class Engine:
             gain_max_db = 0.0
 
         # Prepare per-call/provider resample state holder
-        prov_states = self._resample_state_provider_in.setdefault(call_id, {})
+        prov_states = session.resamplers.provider_input
         state_key = f"{provider_name}:{expected_rate}"
         if expected_enc in ("slin16", "linear16", "pcm16", ""):
             if expected_rate <= 0:
@@ -24706,9 +24691,12 @@ class Engine:
         # Fallback: return PCM as-is
         return pcm_bytes, "slin16", pcm_rate
 
-    def _finish_provider_input_gain(self, call_id: str, provider_name: Optional[str] = None) -> None:
+    def _finish_provider_input_gain(self, session: CallSession, provider_name: Optional[str] = None) -> None:
         """Summarize and release gain state exactly once on stop or cleanup."""
-        states = getattr(self, "_resample_state_provider_in", {}).get(call_id, {})
+        if session.resamplers is None:
+            return
+        call_id = session.call_id
+        states = session.resamplers.provider_input
         for key, state in list(states.items()):
             if isinstance(state, InputGainState) and (
                 provider_name is None or state.provider_name == provider_name
@@ -25566,6 +25554,8 @@ class Engine:
         target_rate: int,
     ) -> Tuple[bytes, int]:
         """Convert full-agent PCM to the per-call wire rate using its resolved policy."""
+        if session.resamplers is None:
+            return b"", source_rate
         canonical = self._canonicalize_encoding(encoding)
         if (
             canonical not in {"linear16", "pcm16", "slin", "slin16"}
@@ -25584,7 +25574,7 @@ class Engine:
             getattr(transport, "output_resampler", "linear"),
         )
         source = getattr(provider, "_output_resampler_source", "profile-fallback")
-        state = self._resample_state_provider_out.get(call_id)
+        state = session.resamplers.provider_output
         first_chunk = state is None
         converted, state = resample_audio(
             chunk,
@@ -25593,7 +25583,7 @@ class Engine:
             state=state,
             mode=mode,
         )
-        self._resample_state_provider_out[call_id] = state
+        session.resamplers.provider_output = state
 
         if first_chunk:
             logger.info(
@@ -26200,7 +26190,7 @@ class Engine:
             if provider:
                 try:
                     await self._stop_call_provider_instance(
-                        call_id, provider, provider_name
+                        session, provider, provider_name
                     )
                 except Exception:
                     pass

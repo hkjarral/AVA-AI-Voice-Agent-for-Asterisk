@@ -394,8 +394,12 @@ class SessionStore:
     async def upsert_call(self, session: CallSession, *, require_current: bool = False) -> bool:
         """Add or update a call session atomically."""
         async with self._lock:
+            current = self._sessions_by_call_id.get(session.call_id)
+            # Late saves must not resurrect a removed or superseded conversation.
+            if current is not session and session.resamplers is None:
+                return False
             if require_current and (
-                self._sessions_by_call_id.get(session.call_id) is not session
+                current is not session
                 or session.cleanup_in_progress or session.cleanup_completed
             ):
                 return False
@@ -404,6 +408,8 @@ class SessionStore:
             if self._sessions_by_channel_id.get(session.caller_channel_id) is not session:
                 self._greeting_playbacks.pop(session.caller_channel_id, None)
                 self._persisted_hangups.pop(session.caller_channel_id, None)
+            if current is not None and current is not session:
+                current.retire_resamplers()
             # Store by call_id (canonical)
             self._sessions_by_call_id[session.call_id] = session
             
@@ -849,6 +855,8 @@ class SessionStore:
             if not session:
                 return None
             
+            # Direct expiry and terminal playback recovery can bypass Engine cleanup.
+            session.retire_resamplers()
             if session.routing_method != "system_phone":
                 session.transcript.mark_ended()
                 self._held_transcripts[(call_id, session.created_at)] = (

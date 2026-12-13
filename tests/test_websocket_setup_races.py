@@ -24,7 +24,6 @@ def rig(request):
     engine.conversation_coordinator = None
     engine.websocket_media_channels = {"media": "caller"}
     engine.pending_websocket_channels = {"media": "caller"}
-    engine._websocket_ingress_resample_state = {}
     engine._on_transport_pcm = AsyncMock()
     session = CallSession(
         call_id="caller", caller_channel_id="caller", bridge_id="bridge",

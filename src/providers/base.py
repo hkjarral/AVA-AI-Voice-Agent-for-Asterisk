@@ -39,6 +39,15 @@ class AIProviderInterface(ABC):
             self._handoff_callback = None
             return
         async def wrapped(event):
+            # A stopped provider may still dispatch a buffered chunk after the
+            # channel has re-entered Stasis. Never resolve it by channel ID alone.
+            owner = getattr(self, "_tool_owner_session", None)
+            if owner is not None and event.get("type") in (
+                "AgentAudio", "AgentAudioDone", "AgentAudioFailed", "GoogleAudioGenerationComplete",
+            ) and (
+                owner.resamplers is None or owner.call_id != event.get("call_id")
+            ):
+                return
             native = getattr(self, "_current_response_id", None)
             enriched = self._handoff_evidence.event(event, native)
             if any(key.startswith("_handoff_") for key in enriched):

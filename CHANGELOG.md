@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Keep audio conversion and input gain history with each conversation so a delayed provider stop after transfer cannot reset gain when the same Asterisk channel re-enters AVA.
+
 - Pipeline follow-ups now return parallel results together, skip repeated invocation IDs and stop stale audio when the caller interrupts or a session changes. The engine waits for the previous stream to drain, skips obsolete waiting messages and prevents a queued hangup after new caller speech. It can request a text answer after a blocked tool and reports uncertain writes without retrying them. Ollama keeps the caller's question and completed results through the full chain, including when retrying without tools (#1004).
 - Modular pipeline tool continuations keep the call's Agent prompt and tool list instead of the pipeline or global LLM defaults, and a tool called from a continuation is now spoken (its `speak` text) or returned to the model like a first-level tool result, in streaming and file TTS modes, instead of being dropped (#1004). Follow-up tools are limited to three runs per tool from the caller's turn; at the limit the model answers without tools and further calls are recorded as `blocked`. Follow-up dispatch and speech stop once the caller speaks again or cleanup starts, a follow-up `hangup_call` gets the same end-of-call intent check as one from the caller's turn, and a failed tool result without its own message is no longer described to the model as a success.
 - Stabilize Admin tests for proposal expiry and private wait details by controlling when the proposal becomes due and refreshing the simulated observation on each read.
