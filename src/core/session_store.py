@@ -391,10 +391,17 @@ class SessionStore:
         async with self._lock:
             return self._pre_registration_answers.pop(call_id, 0) > _answer_clock()
 
-    async def upsert_call(self, session: CallSession, *, require_current: bool = False) -> bool:
+    async def upsert_call(
+        self, session: CallSession, *, require_current: bool = False, require_unclaimed: bool = False,
+    ) -> bool:
         """Add or update a call session atomically."""
         async with self._lock:
             current = self._sessions_by_call_id.get(session.call_id)
+            # Two caller setups can both see an empty store before awaiting ARI.
+            # Claim under the lock before consuming any answer or hangup evidence.
+            if require_unclaimed and current is not None and current is not session:
+                session.retire_resamplers()
+                return False
             # Late saves must not resurrect a removed or superseded conversation.
             if current is not session and session.resamplers is None:
                 return False
@@ -843,9 +850,13 @@ class SessionStore:
                     return True
             return False
     
-    async def remove_call(self, call_id: str) -> Optional[CallSession]:
+    async def remove_call(
+        self, call_id: str, *, expected_session: Optional[CallSession] = None,
+    ) -> Optional[CallSession]:
         """Remove a call session and all its channel mappings."""
         async with self._lock:
+            if expected_session is not None and self._sessions_by_call_id.get(call_id) is not expected_session:
+                return None
             session = self._sessions_by_call_id.pop(call_id, None)
             # Keep the independent cap for a primary transferred outside Stasis,
             # while retiring its frozen private text at session cleanup.
@@ -1184,18 +1195,15 @@ class SessionStore:
         # First pass: identify expired calls while holding lock
         async with self._lock:
             current_time = time.time()
-            expired_calls = []
-            
-            for call_id, session in self._sessions_by_call_id.items():
-                if current_time - session.created_at > max_age_seconds:
-                    expired_calls.append(call_id)
-        
-        # Second pass: remove expired calls (each remove_call acquires its own lock)
-        for call_id in expired_calls:
-            await self.remove_call(call_id)
-        
-        if expired_calls:
-            logger.info("Cleaned up expired sessions",
-                       expired_count=len(expired_calls))
-        
-        return len(expired_calls)
+            expired_calls = [
+                (call_id, session) for call_id, session in self._sessions_by_call_id.items()
+                if current_time - session.created_at > max_age_seconds
+            ]
+
+        removed = 0
+        for call_id, session in expired_calls:
+            if await self.remove_call(call_id, expected_session=session) is not None:
+                removed += 1
+        if removed:
+            logger.info("Cleaned up expired sessions", expired_count=removed)
+        return removed

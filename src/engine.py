@@ -1101,13 +1101,17 @@ class Engine:
         """Default event handler for unhandled ARI events."""
         logger.debug("Received unhandled ARI event", event_type=event.get("type"), ari_event=event)
 
-    async def _save_session(self, session: CallSession, *, new: bool = False, require_current: bool = False) -> None:
-        """Persist session updates and keep coordinator metrics in sync."""
-        if require_current:
+    async def _save_session(self, session: CallSession, *, new: bool = False, require_current: bool = False) -> bool:
+        """Persist session updates and publish only accepted registrations."""
+        if new:
+            if not await self.session_store.upsert_call(session, require_unclaimed=True):
+                return False
+            _cleanup_completed_at.pop(session.call_id, None)
+        elif require_current:
             if not await self.session_store.upsert_call(session, require_current=True):
-                return
+                return False
         elif await self.session_store.upsert_call(session) is False:
-            return
+            return False
         if new:
             session.stage_events.mark("session_registered", source="engine")
         if self.conversation_coordinator:
@@ -1120,6 +1124,7 @@ class Engine:
             if not session.is_outbound and not getattr(session, "oneshot_attempt_id", None):
                 call_id = session.call_id
                 self._note_call_moment(call_id, "answered", resolve=lambda: self._answered_moment_facts(call_id))
+        return True
 
     def _note_call_moment(self, call_id: str, phase: str, facts: Optional[Dict[str, Any]] = None, *, resolve=None) -> None:
         """Live call card moment for Core; never blocks or raises."""
@@ -8587,6 +8592,8 @@ class Engine:
         seen = getattr(self, "_seen_caller_stasis_channels", ())
         if answered and caller_channel_id in seen:
             await self.session_store.note_pre_registration_answer(caller_channel_id)
+        bridge_id = None
+        session = None
         try:
             # Answer the caller (inbound) or skip (outbound already answered)
             if not is_outbound:
@@ -8609,6 +8616,11 @@ class Engine:
                        channel_id=caller_channel_id, 
                        bridge_id=bridge_id)
             
+            # A different Stasis entry may have registered while ARI created this bridge.
+            if await self.session_store.get_by_call_id(caller_channel_id) is not None:
+                with contextlib.suppress(Exception):
+                    await self.ari_client.destroy_bridge(bridge_id)
+                return
             # Add caller to bridge
             logger.info("🎯 HYBRID ARI - Step 3: Adding caller to bridge", 
                        channel_id=caller_channel_id, 
@@ -8639,7 +8651,6 @@ class Engine:
             # including first entry. Do not rely on a best-effort PBX variable.
             session.history_call_id = f"{caller_channel_id}:{session.conversation_id}"
             session._stasis_entry_id = channel.get("_stasis_entry_id")
-            _cleanup_completed_at.pop(caller_channel_id, None)
             if answered:
                 session.stage_events.mark("caller_answered", source="asterisk")
             session.tool_runtime_generation = getattr(self, "_tool_generation", None)
@@ -8691,7 +8702,12 @@ class Engine:
                     call_id=caller_channel_id,
                     exc_info=True,
                 )
-            await self._save_session(session, new=True)
+            if await self._save_session(session, new=True) is False:
+                # Lost the registration race. Only the privately created bridge
+                # belongs to this setup. Never tear down the winning caller.
+                with contextlib.suppress(Exception):
+                    await self.ari_client.destroy_bridge(bridge_id)
+                return
 
             # Read called_number: cache (from ChannelVarSet events) > GET request > "unknown"
             # The cache is populated from DIALED_NUMBER and __FROM_DID ChannelVarSet events
@@ -9175,7 +9191,16 @@ class Engine:
             logger.error("🎯 HYBRID ARI - Failed to handle caller StasisStart", 
                         caller_channel_id=caller_channel_id, 
                         error=str(e), exc_info=True)
-            await self._cleanup_call(caller_channel_id, force_caller_hangup=True)
+            active = await self.session_store.get_by_call_id(caller_channel_id)
+            if active is not None and active is not session:
+                if bridge_id and bridge_id != active.bridge_id:
+                    with contextlib.suppress(Exception):
+                        await self.ari_client.destroy_bridge(bridge_id)
+                return
+            if active is None:
+                await self._cleanup_call(caller_channel_id, force_caller_hangup=True)
+            else:
+                await self._cleanup_call(caller_channel_id, force_caller_hangup=True, expected_session=active)
 
     async def _handle_local_stasis_start_hybrid(self, local_channel_id: str, channel: dict):
         """Handle Local channel entering Stasis - Hybrid ARI approach."""
@@ -9675,7 +9700,8 @@ class Engine:
         moh_class = str(transfer_cfg.get("predial_wait_moh_class", "default") or "default")
 
         session = await self.session_store.get_by_call_id(call_id)
-        if not session:
+        owner = getattr(context, "expected_session", None)
+        if not session or (owner is not None and session is not owner) or not self.session_store.is_current_call(session):
             return {"status": "failed", "message": "Call session is no longer available for predial transfer."}
 
         current = dict(getattr(session, "current_action", None) or {})
@@ -9684,13 +9710,12 @@ class Engine:
 
         current["ready_to_bridge"] = True
         session.current_action = current
-        await self._save_session(session)
+        await self._save_session(session, require_current=True)
 
         started_at = time.time()
         moh_started = False
         while (time.time() - started_at) <= wait_timeout:
-            session = await self.session_store.get_by_call_id(call_id)
-            if not session:
+            if not self.session_store.is_current_call(session):
                 return {"status": "failed", "message": "Call session ended before predial transfer completed."}
             current = dict(getattr(session, "current_action", None) or {})
             predial_channel_id = str(
@@ -9731,22 +9756,25 @@ class Engine:
 
             await asyncio.sleep(0.05)
 
-        session = await self.session_store.get_by_call_id(call_id)
-        current = dict(getattr(session, "current_action", None) or {}) if session else {}
+        if not self.session_store.is_current_call(session):
+            return {"status": "failed", "message": "Call session ended before predial transfer completed."}
+        current = dict(getattr(session, "current_action", None) or {})
         predial_channel_id = str(current.get("predial_channel_id") or "").strip()
         if predial_channel_id:
             self._unregister_predial_transfer_channel(predial_channel_id)
             with contextlib.suppress(Exception):
                 await self.ari_client.hangup_channel(predial_channel_id)
-        if session:
+        if self.session_store.is_current_call(session):
             with contextlib.suppress(Exception):
                 await self.ari_client.send_command(method="DELETE", resource=f"channels/{session.caller_channel_id}/moh")
             session.current_action = None
-            await self._save_session(session)
+            await self._save_session(session, require_current=True)
         return {"status": "failed", "message": "Predial destination did not answer before the bridge timeout."}
 
     async def _finalize_predial_transfer_bridge(self, session: "CallSession", predial_channel_id: str) -> bool:
         call_id = session.call_id
+        if not self.session_store.is_current_call(session):
+            return False
         action = dict(getattr(session, "current_action", None) or {})
         if action.get("bridged"):
             return True
@@ -9760,8 +9788,9 @@ class Engine:
             while call_id in bridge_guard and time.time() < deadline:
                 await asyncio.sleep(0.025)
             try:
-                latest = await self.session_store.get_by_call_id(call_id)
-                latest_action = dict(getattr(latest, "current_action", None) or {}) if latest else {}
+                if not self.session_store.is_current_call(session):
+                    return False
+                latest_action = dict(getattr(session, "current_action", None) or {})
                 if latest_action.get("bridged"):
                     return True
                 if latest_action.get("type") != "predial_transfer":
@@ -9773,6 +9802,8 @@ class Engine:
                 return False
             return False
 
+        provider = None
+        stop_name = f"predial-provider-stop-failed-{call_id}"
         bridge_guard.add(call_id)
         try:
             try:
@@ -9780,10 +9811,16 @@ class Engine:
             except Exception:
                 pass
 
+            if not self.session_store.is_current_call(session):
+                return False
             await self._remove_primary_media_from_bridge(
                 session, reason="predial-transfer"
             )
 
+            # Detaching media can outlive the caller. Never pop a replacement's
+            # provider, queues or startup tasks on return from ARI.
+            if not self.session_store.is_current_call(session):
+                return False
             provider = self._call_providers.pop(call_id, None)
             try:
                 start_task = self._provider_start_tasks.pop(call_id, None)
@@ -9805,22 +9842,17 @@ class Engine:
                 except Exception:
                     logger.debug("Failed to hang up failed predial destination leg", call_id=call_id, predial_channel_id=predial_channel_id, exc_info=True)
                 try:
-                    latest = await self.session_store.get_by_call_id(call_id) or session
-                    latest_action = dict(getattr(latest, "current_action", None) or {})
-                    if latest_action.get("type") == "predial_transfer":
-                        latest.current_action = None
-                        await self._save_session(latest)
+                    if self.session_store.is_current_call(session) and (session.current_action or {}).get("type") == "predial_transfer":
+                        session.current_action = None
+                        await self._save_session(session, require_current=True)
                 except Exception:
                     logger.debug("Failed to clear predial action after bridge failure", call_id=call_id, exc_info=True)
-                if provider:
-                    self._fire_and_forget(
-                        self._stop_provider_after_predial_bridge(session, provider, getattr(session, "provider_name", None)),
-                        name=f"predial-provider-stop-failed-{call_id}",
-                    )
                 return False
 
+            stop_name = f"predial-provider-stop-{call_id}"
+            if not self.session_store.is_current_call(session):
+                return False
             try:
-                session = await self.session_store.get_by_call_id(call_id) or session
                 action = dict(getattr(session, "current_action", None) or {})
                 action["answered"] = True
                 session.stage_events.transfer(action.get("transfer_type") or "extension", "answered",
@@ -9832,7 +9864,7 @@ class Engine:
                 session.current_action = action
                 session.transfer_state = "bridged"
                 session.transfer_destination = str(action.get("target_name") or action.get("target") or "")
-                await self._save_session(session)
+                await self._save_session(session, require_current=True)
             except Exception:
                 logger.debug("Failed to persist predial transfer bridge state", call_id=call_id, exc_info=True)
 
@@ -9843,14 +9875,15 @@ class Engine:
                 bridge_id=getattr(session, "bridge_id", None),
                 destination=getattr(session, "transfer_destination", None),
             )
-            if provider:
-                self._fire_and_forget(
-                    self._stop_provider_after_predial_bridge(session, provider, getattr(session, "provider_name", None)),
-                    name=f"predial-provider-stop-{call_id}",
-                )
             return True
         finally:
             bridge_guard.discard(call_id)
+            # Stop the detached provider even on cancellation or lost ownership.
+            if provider:
+                self._fire_and_forget(
+                    self._stop_provider_after_predial_bridge(session, provider, getattr(session, "provider_name", None)),
+                    name=stop_name,
+                )
 
     async def _handle_unbridged_predial_transfer_channel_end(self, session: "CallSession", predial_channel_id: str) -> None:
         """Handle a predial destination leg ending before it is bridged to the caller."""
@@ -14182,7 +14215,7 @@ class Engine:
             # misreporting an unconfirmed remote stop as PlaybackFinished.
             await self.playback_manager.discard_terminal_playbacks(call_id)
             # Finally remove the session.
-            await self.session_store.remove_call(call_id)
+            await self.session_store.remove_call(call_id, expected_session=session)
             self._publish_live_status_soon("call_ended")
 
             # Best-effort cleanup of attended transfer agent channel mappings for this call.

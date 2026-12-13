@@ -33,9 +33,11 @@ def engine(monkeypatch):
 
 async def register(engine, key):
     session = CallSession(key, key, audiosocket_conn_id="conn-" + key, audio_capture_enabled=True)
-    # Mirror the duplicate hangup guard reset on a new caller StasisStart.
-    engine_module._cleanup_completed_at.pop(key, None)
-    assert await engine.session_store.upsert_call(session)
+    if await engine.session_store.get_by_call_id(key) is None:
+        assert await engine._save_session(session, new=True)
+    else:
+        # Exercise explicit store replacement separately from caller registration.
+        assert await engine.session_store.upsert_call(session)
     engine.conn_to_channel[session.audiosocket_conn_id] = key
     return session
 
@@ -221,3 +223,116 @@ async def test_cancelled_cleanup_releases_audio_before_first_await(engine, monke
     assert session.resamplers is None
     assert encode(engine, session, pcm(-1000), 16000) == b""
     await engine.session_store.remove_call(session.call_id)
+
+
+@pytest.mark.parametrize("stage", ["detach", "bridge", "failed_bridge", "cancelled_bridge"])
+async def test_reentry_during_predial_bridge_preserves_new_call(engine, stage):
+    old = await register(engine, "bridge-reentry")
+    old.bridge_id = "old-bridge"
+    old.current_action = {"type": "predial_transfer", "predial_channel_id": "old-leg"}
+    stopped = asyncio.Event()
+    engine._call_providers[old.call_id] = SimpleNamespace(stop_session=AsyncMock(side_effect=stopped.set))
+    replacement = SimpleNamespace(stop_session=AsyncMock())
+    expected = {"type": "predial_transfer", "predial_channel_id": "new-leg"}
+
+    async def replace(*args, **kwargs):
+        current = await register(engine, old.call_id)
+        current.current_action = expected.copy()
+        engine._call_providers[current.call_id] = replacement
+        encode(engine, current, pcm(900), 16000, gain=2200)
+        if stage == "cancelled_bridge":
+            raise asyncio.CancelledError
+        return stage != "failed_bridge"
+
+    engine._remove_primary_media_from_bridge = AsyncMock(side_effect=replace if stage == "detach" else None)
+    engine.ari_client.add_channel_to_bridge = AsyncMock(side_effect=replace)
+    if stage == "cancelled_bridge":
+        with pytest.raises(asyncio.CancelledError):
+            await engine._finalize_predial_transfer_bridge(old, "old-leg")
+    else:
+        assert not await engine._finalize_predial_transfer_bridge(old, "old-leg")
+    assert old.call_id not in engine._predial_bridge_in_progress
+    if stage == "detach":
+        engine.ari_client.add_channel_to_bridge.assert_not_awaited()
+    else:
+        await asyncio.wait_for(stopped.wait(), 2)
+    current = await engine.session_store.get_by_call_id(old.call_id)
+    assert current.current_action == expected
+    assert "gain:voice" in current.resamplers.provider_input
+    assert engine._call_providers[old.call_id] is replacement
+    replacement.stop_session.assert_not_awaited()
+    await engine.session_store.remove_call(old.call_id)
+
+
+async def test_predial_wait_cannot_adopt_replacement_action(engine):
+    old = await register(engine, "wait-reentry")
+    old.current_action = {"type": "predial_transfer"}
+    context = SimpleNamespace(call_id=old.call_id, expected_session=old)
+    expected = {"type": "predial_transfer", "answered": True, "predial_channel_id": "new-leg"}
+
+    async def replace(**kwargs):
+        current = await register(engine, old.call_id)
+        current.current_action = expected.copy()
+
+    engine.ari_client.send_command.side_effect = replace
+    engine.ari_client.add_channel_to_bridge = AsyncMock(return_value=True)
+    for _ in range(2):  # Re-entry while waiting, then retry from the old tool context.
+        result = await engine.finalize_predial_transfer(context, {})
+        assert result["status"] == "failed"
+    engine.ari_client.add_channel_to_bridge.assert_not_awaited()
+    current = await engine.session_store.get_by_call_id(old.call_id)
+    assert current.current_action == expected
+    await engine.session_store.remove_call(old.call_id)
+
+
+@pytest.mark.parametrize("at", ["create", "add", "add_failed"])
+async def test_late_stasis_setup_releases_only_its_own_bridge(engine, at):
+    key = "late-registration"
+    winner = CallSession(key, key, bridge_id="winner")
+    history = winner.resamplers
+    engine.ari_client.answer_channel = AsyncMock(return_value=True)
+    engine._originate_audiosocket_channel_hybrid = AsyncMock()
+    engine._cleanup_call = AsyncMock()
+
+    async def create():
+        if at == "create":
+            assert await engine._save_session(winner, new=True)
+        return "loser"
+
+    async def add(*args):
+        assert await engine._save_session(winner, new=True)
+        return at != "add_failed"
+
+    engine.ari_client.create_bridge = AsyncMock(side_effect=create)
+    engine.ari_client.add_channel_to_bridge = AsyncMock(side_effect=add)
+    await engine._handle_caller_stasis_start_hybrid(key, {"id": key})
+    assert engine.session_store.is_current_call(winner)
+    assert winner.resamplers is history
+    if at == "create":
+        engine.ari_client.add_channel_to_bridge.assert_not_awaited()
+    engine.ari_client.destroy_bridge.assert_awaited_once_with("loser")
+    engine.ari_client.hangup_channel.assert_not_awaited()
+    engine._cleanup_call.assert_not_awaited()
+    engine._originate_audiosocket_channel_hybrid.assert_not_awaited()
+
+
+async def test_expiry_revalidates_identity_and_counts_only_removed_calls(engine, monkeypatch):
+    store = engine.session_store
+    original = await register(engine, "expires")
+    other = await register(engine, "also-expires")
+    original.created_at = other.created_at = 1
+    replacement = CallSession("expires", "expires")
+    remove = store.remove_call
+
+    async def race(key, **kwargs):
+        if key == original.call_id:
+            assert await store.upsert_call(replacement)
+        return await remove(key, **kwargs)
+
+    monkeypatch.setattr(store, "remove_call", race)
+    assert await store.cleanup_expired_sessions() == 1
+    assert store.is_current_call(replacement)
+    assert await store.get_by_channel_id("expires") is replacement
+    assert replacement.resamplers is not None
+    assert original.resamplers is other.resamplers is None
+    assert await store.list_active_calls() == ["expires"]
