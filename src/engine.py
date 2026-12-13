@@ -10635,6 +10635,7 @@ class Engine:
         chunk: Optional[bytes],
         *,
         wait_slice_sec: float = 0.25,
+        owner_check: Optional[Callable[[], bool]] = None,
     ) -> None:
         """Put into a live pipeline stream without deadlocking after barge-in.
 
@@ -10645,10 +10646,21 @@ class Engine:
         """
         timeout = max(0.05, float(wait_slice_sec))
         while True:
+            if owner_check is not None and not owner_check():
+                raise _PipelinePlaybackInterrupted("The caller turn changed while queuing audio")
             if not self.streaming_playback_manager.is_stream_active(call_id, stream_id):
                 raise _PipelinePlaybackInterrupted(
                     f"pipeline stream {stream_id} is no longer active"
                 )
+            if owner_check is not None:
+                # The ownership check and admission must not suspend: queue.put can
+                # wake after the caller changes while a full queue is being drained.
+                try:
+                    queue.put_nowait(chunk)
+                    return
+                except asyncio.QueueFull:
+                    await asyncio.sleep(min(timeout, 0.01))
+                    continue
             try:
                 await asyncio.wait_for(queue.put(chunk), timeout=timeout)
                 return
@@ -10716,8 +10728,12 @@ class Engine:
             playback_type=playback_type,
             source_encoding=source_encoding,
             source_sample_rate=source_rate,
+            reuse_existing=False,
+            source_owner_check=owner_check,
         )
         if not stream_id:
+            if owner_check is not None and not owner_check():
+                raise _PipelinePlaybackInterrupted("The caller turn changed during stream startup")
             raise RuntimeError("start_streaming_playback returned no stream_id")
 
         logger.info(
@@ -10735,13 +10751,13 @@ class Engine:
                     if owner_check is not None and not owner_check():
                         raise _PipelinePlaybackInterrupted("The caller turn changed during synthesis")
                     await self._put_pipeline_stream_chunk(
-                        call_id, stream_id, stream_queue, chunk
+                        call_id, stream_id, stream_queue, chunk, owner_check=owner_check,
                     )
                     if on_first_chunk is not None:
                         await on_first_chunk()
                         on_first_chunk = None
             await self._put_pipeline_stream_chunk(
-                call_id, stream_id, stream_queue, None
+                call_id, stream_id, stream_queue, None, owner_check=owner_check,
             )
             await self.streaming_playback_manager.stop_streaming_playback(
                 call_id, drain=True
@@ -21211,6 +21227,9 @@ class Engine:
                     turn_transcripts = caller_transcripts
                     turn_interruptions = int(getattr(session, "barge_in_count", 0) or 0)
                     turn_speech = queued_speech_generation
+                    # Plain streaming finals have no source generation. Fence only speech
+                    # accepted after this turn starts, without granting recovery eligibility.
+                    continuation_speech = session.pipeline_speech_generation if turn_speech is None else turn_speech
 
                     def newer_input() -> bool:
                         return (
@@ -22195,6 +22214,7 @@ class Engine:
                             # barge-in or loss of the captured call owner retires a continuation.
                             return (
                                 caller_transcripts == turn_transcripts
+                                and session.pipeline_speech_generation == continuation_speech
                                 and transcript_queue.empty()
                                 and int(getattr(session, "barge_in_count", 0) or 0) == turn_interruptions
                                 and self.session_store.is_current_call(session)
@@ -22253,14 +22273,13 @@ class Engine:
                                 llm_context_history.extend(replies)
                                 if limited:
                                     continuation_options = {**continuation_options, "tools": []}
+                                result_context = {
+                                    "prior_messages": _sanitize_for_llm(llm_context_history),
+                                    "tool_result_kinds": kinds,
+                                    **continuation_context,
+                                }
                                 llm_response = await self._generate_pipeline_response(
-                                    pipeline.llm_adapter, call_id, "",
-                                    {
-                                        "prior_messages": _sanitize_for_llm(llm_context_history),
-                                        "tool_result_kinds": kinds,
-                                        **continuation_context,
-                                    },
-                                    continuation_options,
+                                    pipeline.llm_adapter, call_id, "", result_context, continuation_options,
                                 )
                             if not llm_response:
                                 return False
@@ -22292,7 +22311,8 @@ class Engine:
                                 pending_calls.append((request, canonical, blocked_hangup))
                             if len(pending_calls) > budget["left"]:
                                 response_text = ""
-                            if response_text:
+
+                            async def play_reply(response_text: str) -> bool:
                                 if not continuation_current("tool-continuation-tts"):
                                     return True
 
@@ -22368,13 +22388,17 @@ class Engine:
                                             tool=name,
                                             depth=depth,
                                         )
+                                return False
+
+                            if response_text and await play_reply(response_text):
+                                return True
 
                             completed = []
+                            uncertain = False
                             for next_tc, next_canonical_name, blocked_hangup in pending_calls:
                                 next_name = next_tc.get("name")
                                 next_args = next_tc.get("parameters") or {}
                                 next_function_call_id = next_tc["id"]
-                                tool_ctx.tool_call_id = next_function_call_id
                                 if next_canonical_name not in allowed_tools_canonical:
                                     logger.info(
                                         "Skipping disallowed follow-up tool call",
@@ -22404,13 +22428,16 @@ class Engine:
                                         )
                                     continue
                                 if budget["left"] <= 0:
-                                    # Bounded chaining: record the request, never execute it.
-                                    logger.warning(
-                                        "Tool continuation limit reached; follow-up tool not executed",
-                                        call_id=call_id,
-                                        tool=next_name,
-                                        limit=PIPELINE_TOOL_FOLLOWUP_LIMIT,
-                                    )
+                                    # A transport exception also closes the batch. Tell the
+                                    # model which siblings never ran, without retrying any.
+                                    blocked = {
+                                        "status": "blocked",
+                                        "message": ("Previous tool outcome unknown; not executed" if uncertain
+                                                    else "Tool continuation limit reached; not executed"),
+                                    }
+                                    if uncertain:
+                                        completed.append((next_name, next_args, next_function_call_id, blocked))
+                                    logger.warning("Follow-up tool not executed", call_id=call_id, tool=next_name)
                                     try:
                                         await record_in_call_tool_result(
                                             expected_session=session,
@@ -22420,10 +22447,7 @@ class Engine:
                                             tool_name=next_name,
                                             canonical_name=next_canonical_name,
                                             parameters=next_args,
-                                            result={
-                                                "status": "blocked",
-                                                "message": "Tool continuation limit reached; not executed",
-                                            },
+                                            result=blocked,
                                         )
                                     except Exception:
                                         logger.debug(
@@ -22471,7 +22495,12 @@ class Engine:
                                     next_tool_start = time.time()
                                     slow_threshold_ms = int(getattr(next_tool, "slow_response_threshold_ms", 0) or 0)
                                     slow_message = str(getattr(next_tool, "slow_response_message", "") or "").strip()
-                                    next_task = asyncio.create_task(execute_in_call_tool(next_tool, next_args, tool_ctx, next_name))
+                                    # This task can start after the caller has interrupted the turn.
+                                    # Do not attach a continuation fence to unrelated caller-level tools.
+                                    next_ctx = copy.copy(tool_ctx)
+                                    next_ctx.tool_call_id = next_function_call_id
+                                    next_ctx.turn_check = lambda: continuation_current("tool-continuation-execute")
+                                    next_task = asyncio.create_task(execute_in_call_tool(next_tool, next_args, next_ctx, next_name))
                                     try:
                                         if slow_threshold_ms > 0 and slow_message:
                                             done, _pending = await asyncio.wait(
@@ -22484,13 +22513,13 @@ class Engine:
                                                     async for chunk in pipeline.tts_adapter.synthesize(call_id, slow_message, pipeline.tts_options):
                                                         if chunk:
                                                             wait_bytes.extend(chunk)
-                                                    if wait_bytes:
+                                                    if wait_bytes and not next_task.done():
                                                         wait_audio = self._pipeline_audio_for_file_playback(
                                                             pipeline.tts_options, bytes(wait_bytes)
                                                         )
                                                         wait_pid = await self.playback_manager.play_audio(
                                                             call_id, wait_audio, "pipeline-wait",
-                                                            owner_check=lambda: continuation_current("tool-continuation-wait"),
+                                                            owner_check=lambda: not next_task.done() and continuation_current("tool-continuation-wait"),
                                                         )
                                                         if wait_pid:
                                                             await self.playback_manager.wait_for_playback_end(
@@ -22528,38 +22557,16 @@ class Engine:
                                             )
                                         raise
                                     except Exception as next_error:
-                                        try:
-                                            await record_in_call_tool_result(
-                                                expected_session=session,
-                                                session_store=self.session_store,
-                                                call_id=call_id,
-                                                tool_call_id=next_function_call_id,
-                                                tool_name=next_name,
-                                                canonical_name=tool_registry.canonicalize_tool_name(next_name),
-                                                parameters=next_args,
-                                                result={"status": "error", "message": str(next_error)},
-                                                duration_ms=(time.time() - next_tool_start) * 1000,
-                                            )
-                                        except Exception:
-                                            logger.warning(
-                                                "Failed to persist failed follow-up tool result",
-                                                call_id=call_id,
-                                                tool=next_name,
-                                                tool_call_id=next_function_call_id,
-                                                exc_info=True,
-                                            )
-                                        logger.error(
-                                            "Follow-up tool execution failed",
-                                            tool=next_name,
-                                            call_id=call_id,
-                                            error=str(next_error),
-                                            exc_info=True,
-                                        )
-                                        if not completed:
-                                            raise
-                                        # Preserve completed siblings without leaking exception details.
-                                        completed.append((next_name, next_args, next_function_call_id, {"status": "error"}))
-                                        break
+                                        # Failure to obtain a reply does not prove that a write failed.
+                                        # Send a safe result once, with no further execution allowed.
+                                        logger.warning("Follow-up tool outcome unknown", call_id=call_id,
+                                                       tool=next_name, error_type=type(next_error).__name__)
+                                        uncertain = True
+                                        budget["left"] = 0
+                                        next_result = {
+                                            "status": "error",
+                                            "message": "Tool outcome unknown. Do not claim success or retry.",
+                                        }
                                     try:
                                         await record_in_call_tool_result(
                                             expected_session=session,
@@ -22662,6 +22669,26 @@ class Engine:
                                         )
                             if completed:
                                 return await continue_after_tool(completed, llm_context_history, depth + 1, budget)
+                            # A rejected tool-only answer can otherwise leave a completed
+                            # lookup silent. Reuse its exact context once, without tools.
+                            if (
+                                not spoken and not limited and pending_calls
+                                and not str(llm_response.text or "").strip()
+                                and all(blocked or canonical not in allowed_tools_canonical
+                                        for _, canonical, blocked in pending_calls)
+                                and continuation_current("tool-continuation-answer")
+                            ):
+                                try:
+                                    answer = await self._generate_pipeline_response(
+                                        pipeline.llm_adapter, call_id, "", result_context,
+                                        {**continuation_options, "tools": [], "tools_enabled": False},
+                                    )
+                                    if answer and not answer.tool_calls:
+                                        response_text = str(answer.text or "").strip()
+                                except Exception:
+                                    logger.warning("No answer after blocked follow-up", call_id=call_id)
+                                if response_text:
+                                    return await play_reply(response_text)
                             return False
 
                         dispatched = set()

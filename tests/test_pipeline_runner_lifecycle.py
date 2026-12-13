@@ -633,10 +633,165 @@ async def test_pipeline_tool_continuation_uses_negotiated_stream_and_drains():
             "playback_type": "pipeline-tts",
             "source_encoding": "linear16",
             "source_sample_rate": 16000,
+            "reuse_existing": False,
+            "source_owner_check": None,
         },
     )
     assert manager.drained == [b"pcm16-a", b"pcm16-b"]
     assert engine._pipeline_tts_uses_streaming(pipeline) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunk", [b"stale-audio", None])
+async def test_pipeline_stream_put_rechecks_turn_before_a_full_queue_accepts_audio(chunk):
+    engine = Engine.__new__(Engine)
+    engine.streaming_playback_manager = _StreamOwnershipStub()
+    blocked = asyncio.Event()
+
+    class FullQueue(asyncio.Queue):
+        def put_nowait(self, value):
+            try:
+                return super().put_nowait(value)
+            except asyncio.QueueFull:
+                blocked.set()
+                raise
+
+    queue = FullQueue(maxsize=1)
+    queue.put_nowait(b"previous-audio")
+    current = True
+    put = asyncio.create_task(engine._put_pipeline_stream_chunk(
+        "call-tool", "stream-1", queue, chunk, owner_check=lambda: current,
+    ))
+    await asyncio.wait_for(blocked.wait(), timeout=0.5)
+    current = False
+    assert queue.get_nowait() == b"previous-audio"
+    with pytest.raises(_PipelinePlaybackInterrupted):
+        await asyncio.wait_for(put, timeout=0.5)
+    assert queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_pipeline_continuation_drains_previous_source_before_recording_new_audio(monkeypatch):
+    from src.core.models import CallSession
+    from src.core.session_store import SessionStore
+    from src.core.streaming_playback_manager import StreamingPlaybackManager
+
+    store = SessionStore()
+    session = CallSession(call_id="call-tool", caller_channel_id="call-tool")
+    await store.upsert_call(session)
+    manager = StreamingPlaybackManager(store, SimpleNamespace(), streaming_config={})
+
+    class PendingTask:
+        def done(self):
+            return False
+
+    def fake_create_task(coroutine):
+        coroutine.close()
+        return PendingTask()
+
+    monkeypatch.setattr(asyncio, "create_task", fake_create_task)
+    previous_queue = asyncio.Queue()
+    previous_queue.put_nowait(b"caller-turn-audio")
+    manager.active_streams[session.call_id] = {
+        "stream_id": "previous-stream", "streaming_task": PendingTask(),
+        "audio_source_queue": previous_queue,
+    }
+    drained = []
+
+    def finish_previous():
+        manager._cleanup_in_progress.add(session.call_id)
+        manager.active_streams.pop(session.call_id)
+        drained.append(("previous-stream", [previous_queue.get_nowait()]))
+        asyncio.get_running_loop().call_later(0.02, manager._cleanup_in_progress.discard, session.call_id)
+
+    asyncio.get_running_loop().call_soon(finish_previous)
+
+    async def stop(call_id, *, drain=False):
+        assert drain
+        info = manager.active_streams.pop(call_id)
+        source = info["audio_source_queue"]
+        drained.append((info["stream_id"], list(source._queue)))
+        while not source.empty():
+            source.get_nowait()
+        return True
+
+    monkeypatch.setattr(manager, "stop_streaming_playback", stop)
+    engine = Engine.__new__(Engine)
+    engine.streaming_playback_manager = manager
+    recorded = []
+
+    async def record():
+        info = manager.active_streams[session.call_id]
+        assert session.call_id not in manager._cleanup_in_progress
+        assert info["audio_source_queue"] is not previous_queue
+        assert info["audio_source_queue"].qsize() == 1
+        assert drained == [("previous-stream", [b"caller-turn-audio"])]
+        recorded.append(True)
+
+    stream_id = await engine._stream_pipeline_tts_text(
+        session.call_id, session,
+        SimpleNamespace(tts_adapter=_PCM16TTS(), tts_options={}),
+        "Available slots", owner_check=lambda: True, on_first_chunk=record,
+    )
+    assert stream_id != "previous-stream"
+    assert recorded == [True]
+    assert drained[-1] == (stream_id, [b"pcm16-a", b"pcm16-b", None])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", ["turn", "replacement"])
+async def test_fresh_pipeline_source_does_not_touch_stream_after_owner_changes(monkeypatch, changed):
+    from src.core.streaming_playback_manager import StreamingPlaybackManager
+
+    manager = StreamingPlaybackManager(SimpleNamespace(), SimpleNamespace(), streaming_config={})
+    previous = {"stream_id": "previous", "streaming_task": SimpleNamespace(done=lambda: False),
+                "audio_source_queue": asyncio.Queue()}
+    replacement = dict(previous, stream_id="replacement")
+    manager.active_streams["call-tool"] = previous
+    stop = AsyncMock()
+    monkeypatch.setattr(manager, "stop_streaming_playback", stop)
+    current = True
+
+    def change_owner():
+        nonlocal current
+        if changed == "turn":
+            current = False
+        else:
+            manager.active_streams["call-tool"] = replacement
+
+    is_active = manager.is_stream_active
+
+    def observe_previous(call_id, stream_id=None):
+        active = is_active(call_id, stream_id)
+        if manager.active_streams.get(call_id) is previous:
+            asyncio.get_running_loop().call_soon(change_owner)
+        return active
+
+    monkeypatch.setattr(manager, "is_stream_active", observe_previous)
+    result = await asyncio.wait_for(manager.start_streaming_playback(
+        "call-tool", asyncio.Queue(), reuse_existing=False, source_owner_check=lambda: current,
+    ), timeout=0.5)
+    assert result is None
+    assert manager.active_streams["call-tool"] is (previous if changed == "turn" else replacement)
+    stop.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_fresh_pipeline_source_refuses_unsettled_cleanup_without_retrying_forever(monkeypatch):
+    from src.core.streaming_playback_manager import StreamingPlaybackManager
+
+    manager = StreamingPlaybackManager(SimpleNamespace(), SimpleNamespace(), streaming_config={})
+    previous = {"stream_id": "previous", "streaming_task": SimpleNamespace(done=lambda: True),
+                "audio_source_queue": asyncio.Queue()}
+    manager.active_streams["call-tool"] = previous
+    cleanup = AsyncMock()
+    monkeypatch.setattr(manager, "_cleanup_stream", cleanup)
+    result = await asyncio.wait_for(manager.start_streaming_playback(
+        "call-tool", asyncio.Queue(), reuse_existing=False,
+    ), timeout=0.5)
+    assert result is None
+    cleanup.assert_awaited_once_with("call-tool", "previous")
+    assert manager.active_streams["call-tool"] is previous
 
 
 def test_pipeline_terminal_fallback_matches_first_live_farewell():

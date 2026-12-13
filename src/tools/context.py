@@ -90,6 +90,7 @@ class ToolExecutionContext:
 
     expected_session: Any = field(default=None, repr=False)
     recovery_input_fence: Optional[Dict[str, int]] = field(default=None, repr=False)
+    turn_check: Optional[Callable[[], bool]] = field(default=None, repr=False)
 
     @staticmethod
     def is_pending_attended_transfer(session: Any) -> bool:

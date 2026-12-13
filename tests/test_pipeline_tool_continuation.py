@@ -287,17 +287,26 @@ async def test_follow_up_failure_results_are_not_promoted_to_success(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_a_follow_up_tool_that_raises_is_recorded_and_not_continued(monkeypatch):
+async def test_follow_up_exception_reports_uncertainty_without_retry_or_later_sibling(monkeypatch):
     llm = _ScriptedLLM(
-        LLMResponse(text="", tool_calls=[_call("check_pin", "a1")]),
-        LLMResponse(text="", tool_calls=[_call("read_messages", "b1")]),
-        LLMResponse(text="Your messages are ready."),
+        LLMResponse(tool_calls=[_call("check_pin", "a1")]),
+        LLMResponse(tool_calls=[_call("read_messages", "b1"), _call("check_pin", "a2")]),
+        LLMResponse(text="Success.", tool_calls=[_call("read_messages", "retry")]),
     )
-    engine, session = await _run(monkeypatch, llm, [_ok_pin(), _Tool("read_messages", RuntimeError("boom"))])
-    assert [r["status"] for r in _records(session, "read_messages")] == ["failure"]
-    assert len(llm.requests) == 2
-    assert engine.spoken == []
-    await engine._cleanup_call(CALL)
+    pin = _ok_pin()
+    read = _Tool("read_messages", RuntimeError("PRIVATE"))
+    engine, session = await _run(monkeypatch, llm, [pin, read])
+    try:
+        assert read.calls == [{}] and pin.calls == [{}]
+        assert _records(session, "read_messages")[0]["status"] == "failure"
+        assert _records(session, "check_pin")[-1]["result"] == "blocked"
+        assert len(llm.requests) == 3 and llm.requests[-1]["options"]["tools"] == []
+        messages = llm.requests[-1]["context"]["prior_messages"]
+        assert "unknown" in messages[-2]["content"] and "not executed" in messages[-1]["content"]
+        assert "PRIVATE" not in str(messages) and "PRIVATE" not in str(session.tool_calls)
+        assert engine.spoken == []
+    finally:
+        await engine._cleanup_call(CALL)
 
 
 @pytest.mark.asyncio
@@ -821,7 +830,152 @@ async def test_parallel_sibling_exception_preserves_the_completed_result_without
         assert len(llm.requests) == 3
         messages = llm.requests[-1]["context"]["prior_messages"]
         assert messages[-2]["content"] == "One message."
-        assert "did not complete" in messages[-1]["content"] and "PRIVATE" not in str(messages)
+        assert "unknown" in messages[-1]["content"] and "PRIVATE" not in str(messages)
+        assert llm.requests[-1]["options"]["tools"] == []
         assert len(notify.calls) == 1 and _records(session, "notify")[0]["status"] == "failure"
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verified", [True, False])
+@pytest.mark.parametrize("during", ["model", "dispatch"])
+async def test_new_speech_before_stt_final_retires_continuation(monkeypatch, verified, during):
+    from src.tools.context import ToolExecutionContext
+
+    active = None
+    def pin_result(context):
+        nonlocal active
+        active = context.expected_session
+        return {"status": "success", "message": "Verified."}
+
+    class InterruptedLLM(_ScriptedLLM):
+        async def generate(self, *args):
+            response = await super().generate(*args)
+            if during == "model" and len(self.requests) == 2:
+                active.pipeline_speech_generation += 1
+            return response
+
+    original = ToolExecutionContext.get_session
+    async def get_session(context):
+        session = await original(context)
+        if during == "dispatch" and context.tool_call_id == "b":
+            session.pipeline_speech_generation += 1
+        return session
+
+    monkeypatch.setattr(ToolExecutionContext, "get_session", get_session)
+    llm = InterruptedLLM(
+        LLMResponse(tool_calls=[_call("check_pin", "a")]),
+        LLMResponse(tool_calls=[_call("read_messages", "b")]),
+        LLMResponse(text="Stale response."),
+    )
+    read = _Tool("read_messages", {"status": "success", "message": "One message."})
+    engine, session = await _run(monkeypatch, llm, [_Tool("check_pin", pin_result), read], verified=verified)
+    try:
+        assert len(llm.requests) == 2
+        assert read.calls == [] and engine.spoken == []
+        assert _records(session, "check_pin")[0]["status"] == "success"
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+async def test_hangup_cannot_reserve_completion_after_turn_changes(monkeypatch):
+    from src.core.session_store import SessionStore
+    from src.tools.telephony.hangup import HangupCallTool
+
+    arm = SessionStore.arm_completion
+    async def supersede(store, session, selected, **kwargs):
+        session.pipeline_speech_generation += 1
+        return await arm(store, session, selected, **kwargs)
+
+    monkeypatch.setattr(SessionStore, "arm_completion", supersede)
+    terminate = AsyncMock()
+    monkeypatch.setattr(Engine, "_terminate_call_after_audio", terminate)
+    monkeypatch.setattr(Engine, "_play_pipeline_completion_farewell", AsyncMock(return_value=True))
+    llm = _ScriptedLLM(
+        LLMResponse(tool_calls=[_call("check_pin", "a")]),
+        LLMResponse(tool_calls=[_call("hangup_call", "b")]),
+    )
+    engine, session = await _run(
+        monkeypatch, llm, [_ok_pin(), HangupCallTool()], context_tools=["check_pin", "hangup_call"],
+        transcript="Thanks, goodbye",
+    )
+    try:
+        assert not session.completion_reserved and not session.cleanup_after_tts
+        terminate.assert_not_awaited()
+        assert _assistant(session) == []
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+async def test_tool_finishing_during_wait_synthesis_skips_wait_playback(monkeypatch):
+    finished = asyncio.Event()
+
+    class Lookup(_Tool):
+        slow_response_threshold_ms = 10
+        slow_response_message = "Wait please."
+
+        async def execute(self, parameters, context):
+            await finished.wait()
+            return await super().execute(parameters, context)
+
+    class WaitTTS(_ByteTTS):
+        async def synthesize(self, call_id, text, options):
+            finished.set()
+            await asyncio.sleep(0)
+            yield b"\x7f" * 160
+
+    llm = _ScriptedLLM(
+        LLMResponse(tool_calls=[_call("check_pin", "a")]),
+        LLMResponse(tool_calls=[_call("read_messages", "b")]),
+        LLMResponse(text="One message."),
+    )
+    lookup = Lookup("read_messages", {"status": "success", "message": "One message."})
+    engine, session = await _run(monkeypatch, llm, [_ok_pin(), lookup], tts=WaitTTS())
+    try:
+        assert finished.is_set() and engine.played == []
+        assert engine.spoken == ["One message."] and lookup.calls == [{}]
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("calls_again,interrupted", [(True, False), (False, False), (False, True)])
+async def test_only_blocked_hangup_allows_one_answer_without_tools(monkeypatch, calls_again, interrupted):
+    active = []
+
+    def read_result(context):
+        active.append(context.expected_session)
+        return {"status": "success", "message": "One message."}
+
+    class AnswerLLM(_ScriptedLLM):
+        async def generate(self, *args, **kwargs):
+            answer = await super().generate(*args, **kwargs)
+            if len(self.requests) == 4 and interrupted:
+                active[0].pipeline_speech_generation += 1
+            return answer
+
+    llm = AnswerLLM(
+        LLMResponse(tool_calls=[_call("check_pin", "a")]),
+        LLMResponse(tool_calls=[_call("read_messages", "b")]),
+        LLMResponse(tool_calls=[_call("hangup_call", "h")]),
+        LLMResponse(text="Goodbye.", tool_calls=[_call("hangup_call", "h2")])
+        if calls_again else LLMResponse(text="One message."),
+    )
+    hangup = _Tool("hangup_call", {"status": "success", "will_hangup": True})
+    read = _Tool("read_messages", read_result)
+    engine, session = await _run(
+        monkeypatch, llm, [_ok_pin(), read, hangup], context_tools=ALLOWED + ["hangup_call"],
+        tools_cfg={"hangup_call": {"policy": {"mode": "strict"}}},
+    )
+    try:
+        assert len(llm.requests) == 4 and llm.requests[-1]["options"]["tools"] == []
+        assert llm.requests[-1]["context"]["prior_messages"][-1]["tool_call_id"] == "b"
+        assert llm.requests[-1]["options"]["system_prompt"].startswith(AGENT_PROMPT)
+        assert engine.spoken == ([] if calls_again or interrupted else ["One message."])
+        assert read.calls == [{}] and hangup.calls == []
+        assert [r["result"] for r in _records(session, "hangup_call")] == ["blocked"]
     finally:
         await engine._cleanup_call(CALL)

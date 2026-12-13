@@ -300,12 +300,8 @@ class OllamaLLMAdapter(LLMComponent):
                         continue
                     # Convert tool result to a user-style message Ollama understands
                     tool_content = content or "Tool executed successfully."
-                    # Add as assistant message first acknowledging the tool was called
-                    messages.append({
-                        "role": "assistant", 
-                        "content": "I have the information from the tool."
-                    })
-                    # Then add the result as user message with VERY explicit instructions
+                    # Keep one entry per result. Synthetic acknowledgements would evict the
+                    # caller and early results from the bounded four-tool continuation.
                     messages.append({
                         "role": "user",
                         "content": f"[SYSTEM] The tool returned: {tool_content}\n\nNow say this information to the caller in a natural way. Do not add extra commentary."
@@ -436,8 +432,10 @@ class OllamaLLMAdapter(LLMComponent):
                 
                 logger.debug("Ollama response preview", call_id=call_id, preview=text[:80] if text else "(tool call only)")
 
-                # Add assistant response to history
-                messages.append({"role": "assistant", "content": text})
+                # Tool-only replies carry no dialogue to retain. Empty entries would consume
+                # the history window without giving later continuations any information.
+                if text:
+                    messages.append({"role": "assistant", "content": text})
                 
                 return LLMResponse(
                     text=text,

@@ -218,12 +218,20 @@ kept in the transcript. Its raw payload stays out of later requests. A terminal 
 Within the turn, a repeated tool-call ID does not run again. Distinct IDs represent separate requests.
 This check does not deduplicate business operations across turns or restarts.
 
-Each tool from the caller's turn allows at most three follow-up tool runs. After that the model gets one more
-request with the remaining results and no tools; any tool it still asks for is recorded as `blocked` and not run,
-and a reply that announces a blocked or repeated call is withheld. The limit never skips a completed result.
-The engine speaks it or sends it to the model. Follow-up work stops instead, without speaking or sending, once the caller speaks
-again or the call is ending, including a follow-up reply or slow-response message that is about to start; results
-of tools that already ran stay in the call's tool history.
+Each tool from the caller's turn allows at most three follow-up tool runs. At the limit, the model
+receives the completed results with tools disabled. Further requests are recorded as `blocked`.
+The engine withholds any reply that announces a blocked or repeated action. If the model returns
+only disallowed calls or a hangup without the required caller intent, the engine asks once for a
+text answer with tools disabled. A further tool request cannot execute or trigger another attempt.
+
+If a follow-up raises an exception, the engine reports the outcome as unknown. It skips the remaining
+calls in that batch, returns earlier results and the uncertainty to the model with tools disabled,
+and never retries the action. The caller may need to check whether a write took effect.
+
+New caller speech, a change of session or cleanup stops further dispatch and playback. The engine
+keeps completed outcomes in the original call's tool history. A follow-up waits for the previous
+audio stream to drain before using a fresh playback queue. If a tool finishes while the engine is
+preparing a waiting message, it skips that announcement.
 
 ## Slow Response Announcements
 
