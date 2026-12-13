@@ -4,6 +4,10 @@ The check does not build an image, remove Docker data or start an update. Its pe
 
 A Web preview is a forecast. Successful measurements may be reused for **less than 60 seconds**, with the same checkout, selected component set, Docker daemon, Admin image/container, policy and client configuration. Changes to source/snapshot inputs, job records or directory access invalidate that forecast. Failed checks are not cached. Every write-side check runs again, including updater-image preparation, job reservation, the selected application build and rollback. A preview does not authorize a write or reserve resources.
 
+## Memory on Proxmox LXC
+
+With lxcfs, Admin 8.0.0 can report only 64 MiB of physical RAM even when the guest has more. Use the host CLI for that update. From Admin 8.0.1, the measurement process limits its own address space without placing a 64 MiB ceiling on the memory reported by lxcfs. Storage discovery and job-directory probes retain their Docker memory limits. If memory is still low, compare the result with `/proc/meminfo` in the guest and check its actual RAM and swap allocation before retrying.
+
 ## Missing Buildx
 
 If the check says **Docker Buildx is missing**, repair the environment that actually runs it:
@@ -25,7 +29,7 @@ AVA measures the Docker host rather than substituting the Admin container's file
 
 ## What the disk allowances mean
 
-The current conservative policy budgets **2 GiB** for updater/preparation, plus **6 GiB** for engine, **4 GiB** for Admin and **16 GiB** for Local AI when selected. The snapshot allowance is at least 2 GiB or twice the bounded snapshot-input inventory. These are **planning allowances**, not measured universal build minima. They include headroom for downloaded/build layers and retained images; they cannot predict every architecture, dependency change, cache state or Docker storage layout.
+The current conservative policy budgets **2 GiB** for updater/preparation, plus **3 GiB** for engine, **4 GiB** for Admin, **2 GiB** each for Bot and Agent, and **8 GiB** for a verified default CPU Local AI build or **16 GiB** for other Local AI builds when selected. The snapshot allowance is at least 2 GiB or twice the bounded snapshot-input inventory. These are **planning allowances**, not measured universal build minima. They include headroom for downloaded/build layers and retained images; they cannot predict every architecture, dependency change, cache state or Docker storage layout.
 
 Read-only measurements on 25 November 2026 from the isolated ARM64 Linux/rootless Docker 29.10.1 rehearsal daemon give the following Docker-reported installed-image sizes. No image was built, pruned or replaced to collect this table.
 
