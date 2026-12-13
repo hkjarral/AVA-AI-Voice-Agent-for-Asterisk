@@ -40,10 +40,18 @@ def ast(command):
 def idle(transport):
     with urllib.request.urlopen("http://127.0.0.1:15000/health", timeout=3) as response:
         health = json.load(response)
+    # /health has a placeholder for active_playbacks. Ask SessionStore directly.
+    with urllib.request.urlopen("http://127.0.0.1:15000/sessions/stats", timeout=3) as response:
+        stats = json.load(response)
     return (
         health["status"] == "healthy"
         and health["ari_connected"]
         and health["audio_transport"] == transport
+        and all(
+            type(stats[key]) is int and stats[key] == 0
+            for key in ("active_calls", "active_playbacks", "provider_sessions")
+        )
+        and health["audiosocket"]["active_connections"] == 0
         and health["pipelines"]["local_hybrid"]["healthy"]
         and health["pipelines"]["local_hybrid"]["tools"] == []
         and (
@@ -60,7 +68,6 @@ def idle(transport):
                 "active_calls",
                 "active_sessions",
                 "pending_timers",
-                "active_playbacks",
                 "asterisk_channels",
             )
         )

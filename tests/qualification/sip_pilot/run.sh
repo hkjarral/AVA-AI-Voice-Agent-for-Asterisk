@@ -23,6 +23,7 @@ printf '%s\n' "$PILOT_HEAD" "$PILOT_ENGINE" "$PILOT_LOCAL" "$1" > "$out/identity
 git archive "$PILOT_HEAD" src main.py config/ai-agent.golden-local-hybrid.yaml tests/qualification/sip_pilot > "$out/source.tar"
 pbx=
 local_ai=
+model_pid=
 cleanup() {
     status=$?
     trap - EXIT
@@ -37,6 +38,10 @@ cleanup() {
             daemon stop -t 5 "$id" >/dev/null || status=1
         fi
     done
+    if [[ -n $model_pid ]]; then
+        # Stopping the container also closes the attached exec stream.
+        wait "$model_pid" || true
+    fi
     for _ in {1..10}; do
         remaining=$(daemon ps -aq --filter "label=ava.sip-pilot=${out##*/}") || status=1
         [[ -z $remaining ]] && break
@@ -65,6 +70,10 @@ local_ai=$(daemon run "${limits[@]}" --network "container:$pbx" \
     -e HF_HUB_OFFLINE=1 -e LOCAL_AI_MODE=minimal -e LOCAL_STT_BACKEND=faster_whisper \
     -e FASTER_WHISPER_MODEL=tiny.en -e FASTER_WHISPER_COMPUTE_TYPE=int8 -e LOCAL_TTS_BACKEND=piper \
     -e LOCAL_TOOL_GATEWAY_ENABLED=0 -e OMP_NUM_THREADS=2 -e HOME=/tmp \
-    --entrypoint timeout "$PILOT_LOCAL" -k 5 570 python main.py)
+    --entrypoint sleep "$PILOT_LOCAL" 580)
 printf '%s\n' "$pbx" "$local_ai" >> "$out/identity"
+# Attach before starting Python so even an immediate model load failure is
+# captured. PID 1 stays alive for inspection until cleanup or its own deadline.
+daemon exec "$local_ai" timeout -k 5 570 python -u main.py > "$out/local-ai.log" 2>&1 &
+model_pid=$!
 daemon exec "$pbx" timeout -k 10 500 bash tests/qualification/sip_pilot/inside.sh "$1"

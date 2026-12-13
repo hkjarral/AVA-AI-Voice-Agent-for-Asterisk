@@ -66,13 +66,15 @@ bash tests/qualification/sip_pilot/run.sh audiosocket
   the recognized word “blue”, no tool or transfer, and recorded stages through
   hangup. The pilot checks idle channels, bridges, sessions, playbacks and
   timers plus stable history after a grace interval. This bounded observation
-  cannot rule out later writes or long-term resource growth.
+  cannot rule out later writes or long-term resource growth. Playback and
+  provider session counts come from the engine's loopback `/sessions/stats`
+  endpoint. A missing response blocks the run.
 
 The first failure stops the batch. Preserve every private output directory,
 including failed setups. The launcher prints its location. Pair each start
 with a terminal record in `receipts.jsonl`. A missing record means interrupted
 or unobserved. Check the first missing stage against the engine and Asterisk
-logs in `evidence.tar`. Check the stub and model logs for recognition failures.
+logs in `evidence.tar`. Check the stub log and `local-ai.log` (captured directly from startup) for recognition failures.
 No recordings are enabled. Logs can contain synthetic transcripts and local
 metadata. Share only sanitized counts and timings.
 
