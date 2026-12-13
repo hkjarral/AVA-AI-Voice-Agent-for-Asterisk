@@ -473,8 +473,6 @@ providers:
     max_response_output_tokens: 4096
     api_version: ga
     model: gpt-realtime-2.1
-    # Opt in to one same-project mini retry on model_not_found at call setup.
-    allow_mini_fallback: false
     input_transcription_model: gpt-transcribe
     organization: ''
     output_encoding: linear16
