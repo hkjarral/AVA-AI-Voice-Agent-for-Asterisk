@@ -372,3 +372,23 @@ async def test_duplicate_cancel_keeps_suppression_when_ari_finish_pops_ref_durin
         assert await rig.store.get_playback(playback_id) is None
     finally:
         await watchdog.stop(rig.session.call_id)
+
+
+@pytest.mark.parametrize("codec", ["ulaw", "alaw"])
+async def test_rtp_file_fallback_preserves_encoded_prefix_and_unconverted_queue(rig, codec):
+    mgr, key = rig.manager, rig.session.call_id
+    mgr.audio_transport = "externalmedia"
+    rig.info.update(target_format=codec, target_sample_rate=8000,
+                    source_encoding="slin16", source_sample_rate=16000)
+    prefix = bytes(range(160))
+    mgr.rtp_server = SimpleNamespace(has_remote_endpoint=lambda _: True)
+    tail = prefix[::-1]
+    mgr.frame_remainders[key] = prefix + tail
+    assert await mgr._drain_next_frame(key, "old-stream", rig.queue) == "error"
+    assert mgr.frame_remainders[key] == prefix + tail
+    prefix += tail
+    rig.queue.put_nowait(struct.pack("<h", 3000) * 320)
+    await mgr._fallback_to_file_playback(key, "old-stream")
+    if codec == "alaw":
+        prefix = audioop.lin2ulaw(audioop.alaw2lin(prefix, 2), 2)
+    assert rig.files._create_audio_file.await_args.args[0] == prefix + audioop.lin2ulaw(rig.queued, 2)

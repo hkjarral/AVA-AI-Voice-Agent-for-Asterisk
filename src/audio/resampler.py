@@ -167,13 +167,12 @@ def resample_audio(
     downsampling. Non-integer ratios and upsampling retain the legacy linear
     behavior so this experimental mode cannot disrupt unsupported paths.
 
-    The state tuple carries ``(prev_last_sample_float,)`` so that the
-    boundary between consecutive chunks is interpolated correctly.
+    For integer downsampling state tracks the next sample position across
+    chunks. Interpolation otherwise carries the previous chunk's last sample.
 
     Note: state does not track fractional phase, so non-integer rate ratios
-    (e.g. 24 k→8 k) with variable chunk sizes may accumulate sample-count
-    drift over very long streams.  All production ratios in this project are
-    integer multiples (8 k↔16 k = 2:1) where this is not a concern.
+    (e.g. 24 k→16 k) with variable chunk sizes may accumulate sample-count
+    drift over very long streams.
 
     Returns a tuple of (converted_bytes, new_state).
     """
@@ -206,6 +205,15 @@ def resample_audio(
         return _resample_bandlimited_integer_downsample(
             audio, source_rate, target_rate, state
         )
+
+    if source_rate > target_rate > 0 and source_rate % target_rate == 0:
+        # Linear interpolation at integer positions is exact decimation.
+        # Keep the same phase even if a chunk ends partway through a stride.
+        factor = source_rate // target_rate
+        key = ("linear-decimation", source_rate, target_rate)
+        phase = state[3] if isinstance(state, tuple) and len(state) == 4 and state[:3] == key else 0
+        samples = audio[(-phase) % factor::factor]
+        return samples.astype(np.int16).tobytes(), (*key, (phase + n_in) % factor)
 
     n_out = int(round(n_in * target_rate / source_rate))
     if n_out == 0:

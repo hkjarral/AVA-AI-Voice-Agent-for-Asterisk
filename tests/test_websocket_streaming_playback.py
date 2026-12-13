@@ -393,10 +393,10 @@ async def test_rtp_converts_before_packetization_and_preserves_matching_g711(cod
     mgr.audio_transport = "externalmedia"
     info = mgr.active_streams["call"]
     info.update(source_encoding="slin16", source_sample_rate=16000)
-    pcm = struct.pack("<hhhh", -14000, -14000, 6000, 6000) * 80
+    pcm = struct.pack("<hhhh", -14000, 2700, 6000, -8000) * 80
     # Split inside a PCM sample, as a streaming provider may do.
-    frame = await mgr._process_audio_chunk("call", pcm[:321])
-    frame += await mgr._process_audio_chunk("call", pcm[321:])
+    frame = await mgr._process_audio_chunk("call", pcm[:323])
+    frame += await mgr._process_audio_chunk("call", pcm[323:])
     expected = audioop.ratecv(pcm, 2, 1, 16000, 8000, None)[0]
     encode = audioop.lin2ulaw if codec == "ulaw" else audioop.lin2alaw
     assert frame == encode(expected, 2)

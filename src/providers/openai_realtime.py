@@ -3127,6 +3127,9 @@ class OpenAIRealtimeProvider(AIProviderInterface):
             self._response_done_events.clear()
         except Exception:
             logger.debug("Failed to release response.done sentinels on reconnect", exc_info=True)
+        if self._keepalive_task and not self._keepalive_task.done():
+            self._keepalive_task.cancel()
+            await asyncio.gather(self._keepalive_task, return_exceptions=True)
         backoff = 0.5
         for attempt in range(1, 6):
             if self._closing or self._closed:
@@ -3163,24 +3166,39 @@ class OpenAIRealtimeProvider(AIProviderInterface):
                 self._first_output_chunk_logged = False
                 self._output_resample_state = None
                 self._output_resampler_logged = False
-                # Send session update again and restart loops
-                await self._send_session_update()
+                # A failed configuration write must not leave a live socket
+                # receiving caller input during the backoff.
+                try:
+                    await self._send_session_update()
+                except BaseException:
+                    if self.websocket is ws:
+                        self.websocket = None
+                    await ws.close()
+                    raise
                 self._log_session_assumptions()
                 self._receive_task = asyncio.create_task(self._receive_loop())
                 self._keepalive_task = asyncio.create_task(self._keepalive_loop())
                 logger.info("OpenAI Realtime reconnected", call_id=call_id)
                 return
-            except _SessionRejected as exc:
-                logger.error("OpenAI Realtime reconnect rejected", call_id=call_id, reason=str(exc))
-                return
-            except Exception:
-                logger.warning("OpenAI Realtime reconnect failed", call_id=call_id, attempt=attempt, exc_info=True)
+            except Exception as exc:
+                logger.warning("OpenAI Realtime reconnect failed", call_id=call_id,
+                               attempt=attempt, error_type=type(exc).__name__)
+                if attempt == 5:
+                    break
                 try:
                     await asyncio.sleep(backoff)
                 except asyncio.CancelledError:
                     return
                 backoff = min(6.0, backoff * 2)
+        if self._closing or self._closed or self._call_id != call_id:
+            return
         logger.error("OpenAI Realtime reconnection exhausted attempts", call_id=call_id)
+        if self.on_event:
+            await self.on_event({
+                "type": "ProviderDisconnected", "call_id": call_id,
+                "provider": self.provider_event_name(), "code": None,
+                "reason": "mid_call_reconnect_exhausted",
+            })
 
     # ------------------------------------------------------------------ #
     # Metrics and session metadata helpers ------------------------------ #

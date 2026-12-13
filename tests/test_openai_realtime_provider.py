@@ -928,3 +928,34 @@ async def test_hangup_during_model_selection_cannot_publish_new_socket(openai_co
         await task
     ws.close.assert_awaited_once()
     assert provider.websocket is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recover", [True, False])
+async def test_rejected_reconnect_stays_on_accepted_model_and_reports_exhaustion(
+    openai_config, monkeypatch, recover
+):
+    provider = OpenAIRealtimeProvider(openai_config, on_event=AsyncMock())
+    provider._call_id = "reconnecting"
+    provider._session_model = "gpt-realtime-2.1-mini"
+    provider._receive_loop = AsyncMock()
+    provider._keepalive_loop = AsyncMock()
+    provider._send_session_update = AsyncMock()
+    rejected = [setup_socket(MISSING_MODEL) for _ in range(1 if recover else 5)]
+    connect = AsyncMock(side_effect=rejected + ([setup_socket(CREATED)] if recover else []))
+    monkeypatch.setattr(openai_realtime_module.websockets, "connect", connect)
+    monkeypatch.setattr(openai_realtime_module.asyncio, "sleep", AsyncMock())
+    await provider._reconnect_with_backoff()
+    assert connect.await_count == (2 if recover else 5)
+    assert all(call.args[0].endswith("?model=gpt-realtime-2.1-mini") for call in connect.await_args_list)
+    for ws in rejected:
+        ws.close.assert_awaited_once()
+    if recover:
+        await asyncio.gather(provider._receive_task, provider._keepalive_task)
+        provider._send_session_update.assert_awaited_once()
+        provider.on_event.assert_not_awaited()
+    else:
+        provider._send_session_update.assert_not_awaited()
+        provider.on_event.assert_awaited_once()
+        event = provider.on_event.await_args.args[0]
+        assert (event["type"], event["call_id"]) == ("ProviderDisconnected", "reconnecting")
