@@ -146,7 +146,8 @@ async def test_reconnect_reapplies_selected_input_processing(monkeypatch):
                              noise_reduction={"type": "far_field", "strength": 0.6})
     await provider._send_session_update()
     before = deepcopy(provider._send_json.await_args.args[0]["session"])
-    monkeypatch.setattr(module.websockets, "connect", AsyncMock(return_value=SimpleNamespace()))
+    monkeypatch.setattr(module.websockets, "connect", AsyncMock(return_value=SimpleNamespace(
+        recv=AsyncMock(return_value='{"type":"session.created"}'))))
     provider._receive_loop = AsyncMock()
     provider._keepalive_loop = AsyncMock()
     await provider._reconnect_with_backoff()

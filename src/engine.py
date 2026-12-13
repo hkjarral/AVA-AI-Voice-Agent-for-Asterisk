@@ -17179,8 +17179,7 @@ class Engine:
                 q = self._pipeline_queues.get(caller_channel_id)
                 if q:
                     try:
-                        self._note_pipeline_input_audio(session, pcm_16k)
-                        q.put_nowait(self._pipeline_audio_item(session, pcm_16k))
+                        self._queue_transport_pipeline_pcm(session, q, pcm_16k, pcm_sample_rate)
                         logger.debug("Transport audio routed to pipeline queue", call_id=caller_channel_id, source=source, bytes=len(pcm_16k))
                     except Exception as exc:
                         logger.warning("Pipeline queue full or unavailable", call_id=caller_channel_id, source=source, error=str(exc))
@@ -17458,8 +17457,7 @@ class Engine:
                 q = self._pipeline_queues.get(caller_channel_id)
                 if q:
                     try:
-                        self._note_pipeline_input_audio(session, pcm_16k)
-                        q.put_nowait(self._pipeline_audio_item(session, pcm_16k))
+                        self._queue_transport_pipeline_pcm(session, q, pcm_16k, pcm_sample_rate)
                         return
                     except asyncio.QueueFull:
                         logger.debug("Pipeline queue full; dropping transport frame", call_id=caller_channel_id, source=source)
@@ -20453,6 +20451,21 @@ class Engine:
                 session.pipeline_speech_generation += 1
         except (TypeError, ValueError, audioop.error):
             pass
+
+    def _queue_transport_pipeline_pcm(
+        self, session: CallSession, queue: asyncio.Queue, pcm: bytes, sample_rate: int
+    ) -> None:
+        """The STT queue carries PCM16 at 16 kHz regardless of the RTP engine rate."""
+        resamplers = session.resamplers
+        if resamplers is None or not pcm or len(pcm) % 2 or sample_rate <= 0:
+            return
+        if sample_rate != PIPELINE_STT_SAMPLE_RATE_HZ:
+            pcm, resamplers.pipeline_16k = resample_audio(
+                pcm, sample_rate, PIPELINE_STT_SAMPLE_RATE_HZ, state=resamplers.pipeline_16k,
+            )
+        if pcm:
+            self._note_pipeline_input_audio(session, pcm)
+            queue.put_nowait(self._pipeline_audio_item(session, pcm))
 
     def _pipeline_audio_item(self, session: CallSession, pcm16: bytes):
         transfer = (self._tool_config_for_session(session).get("tools") or {}).get("transfer") or {}

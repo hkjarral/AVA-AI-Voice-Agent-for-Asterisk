@@ -1087,6 +1087,7 @@ class OpenAIRealtimeProviderConfig(CloudConnectionConfig, ProviderSettingsModel)
     #   gpt-realtime-2      — reasoning voice model with configurable effort
     #   gpt-realtime-mini   — cost-optimized
     model: str = Field(default=provider_default("openai_realtime", "model"))
+    allow_mini_fallback: bool = False
     voice: str = Field(default=provider_default("openai_realtime", "voice"))
     input_transcription_model: str = Field(default=provider_default("openai", "stt_model"))
     reasoning_effort: Optional[Literal["minimal", "low", "medium", "high", "xhigh"]] = None

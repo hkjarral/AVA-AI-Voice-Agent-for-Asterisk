@@ -13,6 +13,14 @@ If you used the Admin UI Setup Wizard, you may not need to follow this guide end
 For how provider/Agent selection works (including `AI_AGENT` / `AI_PROVIDER`), see:
 - `Configuration-Reference.md` → "Call Selection & Precedence (Provider / Pipeline / Agent)"
 
+## Model access and optional fallback
+
+Select a Realtime model available to the project that owns the API key. The catalog lists compatible models, and access varies by project. If setup fails with `model_not_found`, choose an accessible model in **Providers → OpenAI Realtime → Models** and make a two-turn test call. If only `gpt-realtime-2.1-mini` works, selecting it directly avoids a failed connection on every call.
+
+**Allow mini fallback** is off by default. To enable it in YAML, set `allow_mini_fallback: true` alongside `model` under the Realtime provider. With the standard OpenAI GA endpoint, rejection of `gpt-realtime-2` or `gpt-realtime-2.1` with `model_not_found` before session creation permits one attempt with `gpt-realtime-2.1-mini`. The account and project stay the same. The model can affect pricing and response quality. Transport retries still follow the connection recovery settings.
+
+The engine keeps the accepted model on reconnect and tries the saved model first on the next call. Custom gateways, other model IDs, authentication failures and timeouts do not trigger a model change. If setup fails, the normal provider startup failure policy applies.
+
 ## Quick Start
 
 ### 1. Get OpenAI API Key

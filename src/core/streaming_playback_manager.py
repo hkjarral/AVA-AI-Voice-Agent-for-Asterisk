@@ -2010,7 +2010,7 @@ class StreamingPlaybackManager:
             state.phase = 'released'
         return None
     
-    def _process_websocket_chunk(self, call_id: str, chunk: bytes) -> bytes:
+    def _process_wire_chunk(self, call_id: str, chunk: bytes) -> bytes:
         """Convert provider audio to the immutable call wire format (PCM is LE)."""
         info = self.active_streams.get(call_id) or {}
         source = self._canonicalize_encoding(info.get("source_encoding")) or "slin16"
@@ -2020,20 +2020,20 @@ class StreamingPlaybackManager:
         if source not in {"ulaw", "alaw", "slin", "slin16"}:
             source = "slin"  # Unknown provider tokens are PCM16, as on AudioSocket.
         if target not in {"ulaw", "alaw", "slin", "slin16"}:
-            raise ValueError("Unsupported WebSocket audio encoding")
+            raise ValueError("Unsupported wire audio encoding")
         if source == target and source_rate == target_rate and source in {"ulaw", "alaw"}:
             if getattr(self, "diag_enable_taps", False) and info.get("diag_enabled"):
                 pcm = audioop.ulaw2lin(chunk, 2) if source == "ulaw" else audioop.alaw2lin(chunk, 2)
-                self._append_websocket_taps(call_id, info, pcm, pcm, target_rate)
+                self._append_wire_taps(call_id, info, pcm, pcm, target_rate)
             return bytes(chunk)
         if source == "ulaw":
             pcm = audioop.ulaw2lin(chunk, 2)
         elif source == "alaw":
             pcm = audioop.alaw2lin(chunk, 2)
         else:
-            pcm = info.pop("websocket_source_remainder", b"") + bytes(chunk)
+            pcm = info.pop("wire_source_remainder", b"") + bytes(chunk)
             if len(pcm) % 2:
-                info["websocket_source_remainder"] = pcm[-1:]
+                info["wire_source_remainder"] = pcm[-1:]
                 pcm = pcm[:-1]
         if not pcm:
             return b""
@@ -2050,14 +2050,14 @@ class StreamingPlaybackManager:
             pcm = self._apply_normalizer(pcm, self.normalizer_target_rms, self.normalizer_max_gain_db)
         if self.limiter_enabled:
             pcm = self._apply_soft_limiter(pcm, self.limiter_headroom_ratio)
-        self._append_websocket_taps(call_id, info, pre_processing, pcm, target_rate)
+        self._append_wire_taps(call_id, info, pre_processing, pcm, target_rate)
         if target == "ulaw":
             return audioop.lin2ulaw(pcm, 2)
         if target == "alaw":
             return audioop.lin2alaw(pcm, 2)
         return pcm
 
-    def _append_websocket_taps(self, call_id, info, pre, post, sample_rate):
+    def _append_wire_taps(self, call_id, info, pre, post, sample_rate):
         if not getattr(self, "diag_enable_taps", False) or not info.get("diag_enabled"):
             return
         try:
@@ -2066,7 +2066,7 @@ class StreamingPlaybackManager:
             info["tap_rate"] = sample_rate
             self._append_call_taps(call_id, pre, post, sample_rate)
         except Exception:
-            logger.debug("WebSocket diagnostic tap accumulation failed", call_id=call_id, exc_info=True)
+            logger.debug("Wire diagnostic tap accumulation failed", call_id=call_id, exc_info=True)
 
     async def finish_transport_segment(self, call_id: str) -> bool:
         """Finish only bytes already paced to the adapter; callers order boundaries."""
@@ -2091,10 +2091,11 @@ class StreamingPlaybackManager:
         """Process audio chunk for streaming transport."""
         if not chunk:
             return None
-        if self.audio_transport == "websocket":
-            return self._process_websocket_chunk(call_id, chunk)
+        # RTPServer adds the header to an already encoded payload. Convert
+        # before framing so pacing and packet size refer to the wire codec.
+        if self.audio_transport in {"websocket", "externalmedia"}:
+            return self._process_wire_chunk(call_id, chunk)
 
-        # ExternalMedia/RTP path: pass-through (conversion handled by RTP layer)
         if self.audio_transport != "audiosocket":
             return chunk
 

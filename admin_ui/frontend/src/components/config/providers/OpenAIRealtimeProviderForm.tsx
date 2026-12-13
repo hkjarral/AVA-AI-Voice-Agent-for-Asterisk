@@ -265,6 +265,13 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                             </Select>
                         </Field>
                             <ProviderCatalogNotice provider="openai_realtime" model={config.model ?? providerDefault('openai_realtime', 'model')} />
+                        <div className="flex items-center gap-2">
+                            <Toggle id="openai-realtime-mini-fallback"
+                                checked={config.allow_mini_fallback === true}
+                                onChange={event => handleChange('allow_mini_fallback', event.target.checked)} />
+                            <Field htmlFor="openai-realtime-mini-fallback" label="Allow mini fallback"
+                                help="On OpenAI GA, try gpt-realtime-2.1-mini once if this project cannot access gpt-realtime-2 or gpt-realtime-2.1 at call setup. Uses the same project. Pricing and voice behavior may differ. Custom endpoints keep the selected model." />
+                        </div>
                     </div>
 
                     <div className="space-y-2">
