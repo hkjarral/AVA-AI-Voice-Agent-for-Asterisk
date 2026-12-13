@@ -1072,41 +1072,10 @@ class StreamingPlaybackManager:
 
                     # Enqueue provider chunk for downstream processing
                     await jitter_buffer.put(chunk)
-                    
-                    # 🧠 ADAPTIVE STREAMING: Characterize stream pattern during first 500ms
-                    if call_id in self.stream_characterizers:
-                        characterizer = self.stream_characterizers[call_id]
-                        if not characterizer.characterization_done:
-                            characterizer.add_chunk(len(chunk))
-                            
-                            # Check if we should analyze now
-                            if characterizer.should_analyze():
-                                pattern = characterizer.analyze()
-                                
-                                if pattern and call_id in self.adaptive_controllers:
-                                    # Get session info for provider name and rates
-                                    sess = await self.session_store.get_by_call_id(call_id)
-                                    if sess:
-                                        provider_name = getattr(sess, 'provider_name', None) or getattr(sess, 'provider', 'unknown')
-                                        wire_rate = 8000
-                                        if hasattr(sess, 'transport_profile') and hasattr(sess.transport_profile, 'wire_sample_rate'):
-                                            wire_rate = int(sess.transport_profile.wire_sample_rate)
-                                        
-                                        # Cache this pattern for future calls
-                                        pattern_cache = get_pattern_cache()
-                                        pattern_cache.update_pattern(provider_name, wire_rate, pattern)
-                                        
-                                        logger.info(
-                                            "🧠 Stream characterized and pattern cached",
-                                            call_id=call_id,
-                                            provider=provider_name,
-                                            pattern_type=pattern.type,
-                                            optimal_buffer_ms=pattern.optimal_buffer_ms
-                                        )
 
                     # Normalize buffered_bytes accounting to target (egress) bytes so warm-up gating matches wire frame size
                     try:
-                        if call_id in self.active_streams:
+                        if self.active_streams.get(call_id, {}).get("stream_id") == stream_id:
                             info = self.active_streams[call_id]
                             src_enc = self._canonicalize_encoding(info.get('source_encoding')) or "slin16"
                             try:
@@ -1127,7 +1096,9 @@ class StreamingPlaybackManager:
                             tgt_bps = self._bytes_per_sample(tgt_fmt)
                             try:
                                 ratio = (tgt_bps / float(max(1, src_bps))) * (float(tgt_rate) / float(max(1, src_rate)))
-                                effective_ratio = ratio if self.audio_transport == "websocket" else max(0.5, ratio)
+                                # 16 kHz PCM to PCMU is 1/4 of the source bytes.
+                                # A 1/2 floor here holds the greeting gate open forever.
+                                effective_ratio = ratio if self.audio_transport in {"websocket", "externalmedia"} else max(0.5, ratio)
                                 egress_bytes = int(max(1, round(len(chunk) * effective_ratio)))
                             except Exception:
                                 egress_bytes = len(chunk)
@@ -1135,6 +1106,37 @@ class StreamingPlaybackManager:
                             info['queued_bytes'] = int(info.get('queued_bytes', 0)) + len(chunk)
                     except Exception:
                         pass
+
+                    # 🧠 ADAPTIVE STREAMING: Characterize stream pattern during first 500ms
+                    if call_id in self.stream_characterizers:
+                        characterizer = self.stream_characterizers[call_id]
+                        if not characterizer.characterization_done:
+                            characterizer.add_chunk(len(chunk))
+
+                            # Check if we should analyze now
+                            if characterizer.should_analyze():
+                                pattern = characterizer.analyze()
+
+                                if pattern and call_id in self.adaptive_controllers:
+                                    # Get session info for provider name and rates
+                                    sess = await self.session_store.get_by_call_id(call_id)
+                                    if sess:
+                                        provider_name = getattr(sess, 'provider_name', None) or getattr(sess, 'provider', 'unknown')
+                                        wire_rate = 8000
+                                        if hasattr(sess, 'transport_profile') and hasattr(sess.transport_profile, 'wire_sample_rate'):
+                                            wire_rate = int(sess.transport_profile.wire_sample_rate)
+
+                                        # Cache this pattern for future calls
+                                        pattern_cache = get_pattern_cache()
+                                        pattern_cache.update_pattern(provider_name, wire_rate, pattern)
+
+                                        logger.info(
+                                            "🧠 Stream characterized and pattern cached",
+                                            call_id=call_id,
+                                            provider=provider_name,
+                                            pattern_type=pattern.type,
+                                            optimal_buffer_ms=pattern.optimal_buffer_ms
+                                        )
 
                 except asyncio.TimeoutError:
                     # No audio chunk received within timeout
@@ -1478,6 +1480,10 @@ class StreamingPlaybackManager:
             pending += processed_chunk
 
         self.frame_remainders[call_id] = pending
+        if self.audio_transport == "externalmedia" and jitter_buffer.empty():
+            # Per-chunk estimates can round up on split PCM samples. Once
+            # every queued chunk is converted the remaining wire count is exact.
+            stream_info["buffered_bytes"] = len(pending)
         available_frames = self._estimate_available_frames(call_id, jitter_buffer, include_remainder=True)
         try:
             info = self.active_streams.get(call_id, {})
