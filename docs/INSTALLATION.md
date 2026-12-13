@@ -64,9 +64,9 @@ For a historical upgrade to v7.7.4, use the
 
 ## Upgrade to v8.0.1 (Existing Checkout)
 
-Pause new calls and drain active calls before runtime changes. Make a verified recovery copy. Use the exact published target only after its assets are available.
+Pause new calls and drain active calls before runtime changes. Confirm the recovery plan for your installed version. Use the exact published target only after its assets are available.
 
-- **From 8.0.0**, follow the [patch procedure](MIGRATION.md#v800-to-v801). Review `agent update --plan --ref v8.0.1` before running `agent update --ref v8.0.1`. The Updates page is also an option on hosts with working resource checks.
+- **From 8.0.0**, obtain an [installation-specific recovery plan](BACKUP_8.md) and follow the [patch procedure](MIGRATION.md#v800-to-v801). Review `agent update --plan --ref v8.0.1` before running `agent update --ref v8.0.1`. The Updates page is also an option on hosts with working resource checks.
 - **From 7.x**, reach **7.7.7** first. Use the [8.0 host CLI procedure](UPGRADE_8.md#route-2-host-cli) with the verified target CLI for preparation and update. Follow the account transition and recovery guidance in that guide.
 
 Verify the exact running version and images,
