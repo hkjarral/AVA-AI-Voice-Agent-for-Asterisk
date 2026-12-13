@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Update the Admin icon library to Lucide React 1.89.0. Some icon shapes have changed.
 - Update Admin dependencies and shared Python pins, use Monaco’s local package exports for YAML and email editors, and align CI evidence uploads on v7.
 - Add read-only dependency and release reports, flag conflicting test pins before installation, and check the same summary provider cases in Admin and the engine.
 - Consolidate duplicate main push checks in CI, preserve manual and maintenance-branch regression runs, and report slow Python tests. The root coverage gate now uses the stricter 26.5% baseline.
