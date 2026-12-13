@@ -212,10 +212,16 @@ word for word, otherwise the result goes back to the model, which may call one m
 from a follow-up keep their usual handling, and a follow-up `hangup_call` gets the same end-of-call intent check
 (hangup guardrail) as one from the caller's turn.
 
+When a follow-up requests several tools together, the engine runs them in order and sends their results
+back together before asking the model for another action. A successful direct reply is spoken once and
+kept in the transcript. Its raw payload stays out of later requests. A terminal action ends the turn.
+Within the turn, a repeated tool-call ID does not run again. Distinct IDs represent separate requests.
+This check does not deduplicate business operations across turns or restarts.
+
 Each tool from the caller's turn allows at most three follow-up tool runs. After that the model gets one more
 request with the remaining results and no tools; any tool it still asks for is recorded as `blocked` and not run,
-and a reply that comes with such a call is not spoken. The limit never skips a result: each tool that already ran is
-spoken or sent to the model. Follow-up work stops instead, without speaking or sending, once the caller speaks
+and a reply that announces a blocked or repeated call is withheld. The limit never skips a completed result.
+The engine speaks it or sends it to the model. Follow-up work stops instead, without speaking or sending, once the caller speaks
 again or the call is ending, including a follow-up reply or slow-response message that is about to start; results
 of tools that already ran stay in the call's tool history.
 

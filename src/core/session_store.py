@@ -438,6 +438,14 @@ class SessionStore:
         async with self._lock:
             return self._sessions_by_call_id.get(call_id)
 
+    def is_current_call(self, session: CallSession) -> bool:
+        """Synchronous ownership check for playback callbacks on the store's event loop."""
+        return (
+            self._sessions_by_call_id.get(session.call_id) is session
+            and not session.cleanup_in_progress
+            and not session.cleanup_completed
+        )
+
     async def update_tool_session(self, session: CallSession, values: dict) -> bool:
         """Mutate the captured tool owner without re-registering a retired session."""
         async with self._lock:

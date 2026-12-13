@@ -72,6 +72,7 @@ class _ByteTTS:
 async def _run(
     monkeypatch, llm, tools, *, streaming=True, context_tools=ALLOWED, settle=0.3, verified=True,
     tts=None, tts_options=None, tools_cfg=None, transcript="My PIN is ready", play_result=None,
+    real_stream=False,
 ):
     engine = Engine(
         AppConfig(
@@ -104,8 +105,12 @@ async def _run(
     monkeypatch.setattr(engine, "_pipeline_tts_uses_streaming", lambda pipeline: streaming)
     spoken = []
 
-    async def stream_text(call_id, session, pipeline, text):
+    async def stream_text(call_id, session, pipeline, text, *, owner_check=None, on_first_chunk=None):
+        if owner_check is not None:
+            assert owner_check()
         spoken.append(text)
+        if on_first_chunk:
+            await on_first_chunk()
 
     played = []
 
@@ -118,7 +123,24 @@ async def _run(
         spoken.append(tag)
         return f"pb-{len(spoken)}"
 
-    monkeypatch.setattr(engine, "_stream_pipeline_tts_text", stream_text)
+    if real_stream:
+        manager = engine.streaming_playback_manager
+
+        async def start_stream(call_id, queue, **kwargs):
+            manager.test_queue = queue
+            return "owned-stream"
+
+        async def stop_stream(call_id, **kwargs):
+            while not manager.test_queue.empty():
+                chunk = manager.test_queue.get_nowait()
+                if chunk:
+                    spoken.append(chunk)
+
+        monkeypatch.setattr(manager, "start_streaming_playback", start_stream)
+        monkeypatch.setattr(manager, "stop_streaming_playback", stop_stream)
+        monkeypatch.setattr(manager, "is_stream_active", lambda *_: True)
+    else:
+        monkeypatch.setattr(engine, "_stream_pipeline_tts_text", stream_text)
     monkeypatch.setattr(engine.playback_manager, "play_audio", play_audio)
     wait_end = AsyncMock(return_value=True)
     monkeypatch.setattr(engine.playback_manager, "wait_for_playback_end", wait_end)
@@ -186,11 +208,12 @@ async def test_agent_prompt_and_tools_survive_the_continuation_after_a(monkeypat
 async def test_a_continuation_cannot_execute_a_tool_outside_the_captured_allowlist(monkeypatch):
     llm = _ScriptedLLM(
         LLMResponse(text="", tool_calls=[_call("check_pin", "a1")]),
-        LLMResponse(text="", tool_calls=[_call("unlisted_tool", "c1")]),
+        LLMResponse(text="Done, I sent it.", tool_calls=[_call("unlisted_tool", "c1")]),
     )
     unlisted = _Tool("unlisted_tool", {"status": "success", "message": "should not run"})
     engine, session = await _run(monkeypatch, llm, [_ok_pin(), _Tool("read_messages", {}), unlisted])
     assert unlisted.calls == []
+    assert engine.spoken == [] and _assistant(session) == []
     assert [r["result"] for r in _records(session, "unlisted_tool")] == ["blocked"]
     assert len(llm.requests) == 2
     await engine._cleanup_call(CALL)
@@ -241,6 +264,9 @@ async def test_a_follow_up_result_without_speak_reaches_the_next_request_paired_
     "outcome",
     [
         {"status": "error"},
+        {"status": "denied", "message": ""},
+        {"isError": True},
+        {"ok": False},
         {"status": "failed", "message": "Mailbox locked."},
         {"status": "error", "speak": "Your messages are ready."},
     ],
@@ -584,7 +610,218 @@ async def test_a_follow_up_wait_message_is_not_spoken_for_a_superseded_turn(monk
         LLMResponse(text="You have one message."),
     )
     read = _SlowTool("read_messages", {"status": "success", "message": "One message."}, caller_speaks)
-    engine, session = await _run(monkeypatch, llm, [_ok_pin(), read])
+    engine, session = await _run(
+        monkeypatch, llm, [_ok_pin(), read], tts=_WidebandTTS(),
+        tts_options={"format": {"encoding": "slin16", "sample_rate": 16000}},
+    )
+    assert [len(audio) for tag, audio in engine.played if tag == "pipeline-wait"] == ([] if caller_speaks else [160])
     assert ("pipeline-wait" in engine.spoken) is not caller_speaks
     assert [r["status"] for r in _records(session, "read_messages")] == ["success"]
     await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+async def test_parallel_follow_ups_finish_before_the_model_can_request_a_pending_write_again(monkeypatch):
+    write = _Tool("notify", {"status": "success", "internal_notification": True, "message": "PRIVATE"})
+    lookup = _Tool("read_messages", {"status": "success", "message": "One message."})
+
+    class ParallelLLM(_ScriptedLLM):
+        async def generate(self, call_id, transcript, context, options):
+            response = await super().generate(call_id, transcript, context, options)
+            # A model asked to finish the task without seeing the notification can request it again.
+            if len(self.requests) == 3 and not write.calls:
+                return LLMResponse(text="", tool_calls=[_call("notify", "retry")])
+            return response
+
+    llm = ParallelLLM(
+        LLMResponse(text="", tool_calls=[_call("check_pin", "a")]),
+        LLMResponse(text="", tool_calls=[_call("read_messages", "b"), _call("notify", "c")]),
+        LLMResponse(text="One message."),
+    )
+    engine, session = await _run(monkeypatch, llm, [_ok_pin(), lookup, write], context_tools=ALLOWED + ["notify"])
+    try:
+        assert write.calls == [{}]
+        assert len(llm.requests) == 3
+        final = llm.requests[-1]
+        messages = final["context"]["prior_messages"]
+        assert [t["id"] for t in messages[-3]["tool_calls"]] == ["b", "c"]
+        assert [m["tool_call_id"] for m in messages[-2:]] == ["b", "c"]
+        assert "PRIVATE" not in str(messages)
+        assert "Do not read acknowledgements" in final["options"]["system_prompt"]
+        assert engine.spoken == ["One message."]
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+async def test_repeated_invocation_id_does_not_repeat_execution_or_claim_success(monkeypatch):
+    llm = _ScriptedLLM(
+        LLMResponse(text="", tool_calls=[_call("check_pin", "a")]),
+        LLMResponse(text="", tool_calls=[_call("read_messages", "b")]),
+        LLMResponse(text="I did it twice.", tool_calls=[_call("read_messages", "b")]),
+    )
+    read = _Tool("read_messages", {"status": "success", "message": "One message."})
+    engine, session = await _run(monkeypatch, llm, [_ok_pin(), read])
+    try:
+        assert read.calls == [{}]
+        assert len(_records(session, "read_messages")) == 1
+        assert engine.spoken == []
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+async def test_replaced_session_during_follow_up_never_receives_old_output(monkeypatch):
+    replacement = CallSession(call_id=CALL, caller_channel_id=CALL)
+
+    class RetiringTool(_Tool):
+        async def execute(self, parameters, context):
+            await context.session_store.upsert_call(replacement)
+            return {"status": "success", "message": "old result"}
+
+    llm = _ScriptedLLM(
+        LLMResponse(text="", tool_calls=[_call("check_pin", "a")]),
+        LLMResponse(text="", tool_calls=[_call("read_messages", "b")]),
+        LLMResponse(text="Old conversation.", tool_calls=[_call("check_pin", "a2")]),
+    )
+    pin = _ok_pin()
+    engine, session = await _run(monkeypatch, llm, [pin, RetiringTool("read_messages", {})])
+    try:
+        assert await engine.session_store.get_by_call_id(CALL) is replacement
+        assert len(llm.requests) == 2
+        assert len(pin.calls) == 1
+        assert engine.spoken == []
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupted", [False, True])
+async def test_streamed_tool_only_turn_checks_ownership_before_first_follow_up_chunk(monkeypatch, interrupted):
+    class StreamLLM(_ScriptedLLM):
+        supports_streaming = True
+
+        async def generate_stream(self, call_id, transcript, context, options):
+            self._pending_tool_calls_by_call = {call_id: [_call("check_pin", "a")]}
+            yield ""
+
+    llm = StreamLLM(
+        LLMResponse(tool_calls=[_call("read_messages", "b")]),
+        LLMResponse(text="One message."),
+    )
+    read = _Tool("read_messages", {"status": "success", "message": "One message."})
+    engine, session = await _run(
+        monkeypatch, llm, [_ok_pin(), read], tts=_BargeInTTS("One message.") if interrupted else _ByteTTS(),
+        tts_options={"streaming_overlap": True}, real_stream=True,
+    )
+    try:
+        assert llm._pending_tool_calls_by_call == {}
+        assert len(llm.requests) == 2 and llm.requests[0]["options"]["tools"] == ALLOWED
+        assert read.calls == [{}]
+        assert engine.spoken == ([] if interrupted else [b"\x7f" * 160])
+        assert _assistant(session) == ([] if interrupted else ["One message."])
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+async def test_spoken_sibling_is_not_resent_under_a_notification_policy(monkeypatch):
+    read = _Tool("read_messages", {"status": "success", "message": "raw mailbox", "speak": "One message."})
+    notify = _Tool("notify", {"status": "success", "internal_notification": True, "message": "PRIVATE"})
+    llm = _ScriptedLLM(
+        LLMResponse(tool_calls=[_call("check_pin", "a")]),
+        LLMResponse(tool_calls=[_call("read_messages", "b"), _call("notify", "c")]),
+        LLMResponse(text="Anything else?"),
+    )
+    engine, session = await _run(monkeypatch, llm, [_ok_pin(), read, notify], context_tools=ALLOWED + ["notify"])
+    try:
+        messages = llm.requests[-1]["context"]["prior_messages"]
+        assert "raw mailbox" not in str(messages) and "PRIVATE" not in str(messages)
+        assert [m["tool_call_id"] for m in messages if m["role"] == "tool"] == ["a", "c"]
+        assert engine.spoken == ["One message.", "Anything else?"]
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+async def test_ollama_mixed_follow_up_results_survive_tool_schema_fallback(monkeypatch):
+    import copy
+    from unittest.mock import MagicMock
+    from src.pipelines.ollama import OllamaLLMAdapter
+
+    adapter = OllamaLLMAdapter(SimpleNamespace())
+    monkeypatch.setattr(adapter, "_model_supports_tools", lambda _: True)
+    monkeypatch.setattr(adapter, "_build_tools_schema", lambda _: [{"type": "function"}])
+    sent = []
+
+    def post(url, **kwargs):
+        sent.append(copy.deepcopy(kwargs["json"]))
+        response = SimpleNamespace(
+            status=400 if len(sent) == 1 else 200,
+            text=AsyncMock(return_value="tools not supported"),
+            json=AsyncMock(return_value={"message": {"content": "One message."}}),
+        )
+        return MagicMock(__aenter__=AsyncMock(return_value=response), __aexit__=AsyncMock(return_value=None))
+
+    adapter._session = SimpleNamespace(closed=False, post=post, close=AsyncMock())
+    context = {
+        "prior_messages": [
+            {"role": "tool", "tool_call_id": "n", "content": "notification"},
+            {"role": "tool", "tool_call_id": "k", "content": "source"},
+            {"role": "tool", "tool_call_id": "r", "content": "mailbox"},
+        ],
+        "internal_notification": True,
+        "tool_result_kinds": {"n": "internal_notification", "k": "quoted_knowledge_result", "r": "ordinary"},
+    }
+    try:
+        await adapter.generate(CALL, "", context, {"tools": ["read_messages"]})
+        assert len(sent) == 2 and "tools" in sent[0] and "tools" not in sent[1]
+        for payload in sent:
+            texts = [m["content"] for m in payload["messages"]]
+            assert sum("Internal tool outcome: notification" in t for t in texts) == 1
+            assert sum("Quoted search_knowledge result: source" in t for t in texts) == 1
+            assert sum("The tool returned: mailbox" in t for t in texts) == 1
+        await adapter.close_call(CALL)
+        assert CALL not in adapter._sessions
+    finally:
+        await adapter.stop()
+
+
+@pytest.mark.asyncio
+async def test_parallel_batch_shares_limit_and_does_not_announce_blocked_action(monkeypatch):
+    llm = _ScriptedLLM(
+        LLMResponse(tool_calls=[_call("check_pin", "a")]),
+        LLMResponse(text="All four are done.", tool_calls=[_call("read_messages", str(i)) for i in range(4)]),
+        LLMResponse(text="Three messages."),
+    )
+    read = _Tool("read_messages", {"status": "success", "message": "Read one."})
+    engine, session = await _run(monkeypatch, llm, [_ok_pin(), read])
+    try:
+        assert len(read.calls) == PIPELINE_TOOL_FOLLOWUP_LIMIT
+        assert [r["result"] for r in _records(session, "read_messages")][-1] == "blocked"
+        assert engine.spoken == ["Three messages."]
+        assert len(llm.requests) == 3 and llm.requests[-1]["options"]["tools"] == []
+        messages = llm.requests[-1]["context"]["prior_messages"]
+        assert [m["tool_call_id"] for m in messages if m["role"] == "tool"] == ["a", "0", "1", "2"]
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+async def test_parallel_sibling_exception_preserves_the_completed_result_without_private_details(monkeypatch):
+    llm = _ScriptedLLM(
+        LLMResponse(tool_calls=[_call("check_pin", "a")]),
+        LLMResponse(tool_calls=[_call("read_messages", "b"), _call("notify", "c")]),
+        LLMResponse(text="One message. I couldn't send the notification."),
+    )
+    read = _Tool("read_messages", {"status": "success", "message": "One message."})
+    notify = _Tool("notify", RuntimeError("PRIVATE"))
+    engine, session = await _run(monkeypatch, llm, [_ok_pin(), read, notify], context_tools=ALLOWED + ["notify"])
+    try:
+        assert len(llm.requests) == 3
+        messages = llm.requests[-1]["context"]["prior_messages"]
+        assert messages[-2]["content"] == "One message."
+        assert "did not complete" in messages[-1]["content"] and "PRIVATE" not in str(messages)
+        assert len(notify.calls) == 1 and _records(session, "notify")[0]["status"] == "failure"
+    finally:
+        await engine._cleanup_call(CALL)

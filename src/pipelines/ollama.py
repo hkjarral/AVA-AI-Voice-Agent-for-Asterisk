@@ -277,20 +277,22 @@ class OllamaLLMAdapter(LLMComponent):
                 if role == "system":
                     continue  # System already handled above
                 elif role == "tool":
-                    # A chained continuation resends earlier results; this history already holds them,
-                    # and the context flags below describe only the newest result.
+                    # A continuation resends the chain. Siblings in one response can have
+                    # different speech policies, including ordinary and internal results.
                     result_key = (pm.get("tool_call_id"), str(content))
                     seen_results = session_state.setdefault("tool_results_seen", set())
                     if result_key[0]:
                         if result_key in seen_results:
                             continue
                         seen_results.add(result_key)
-                    if context.get("quoted_knowledge_result"):
+                    kinds = context.get("tool_result_kinds")
+                    kind = kinds.get(result_key[0]) if kinds is not None else None
+                    if kind == "quoted_knowledge_result" or (kinds is None and context.get("quoted_knowledge_result")):
                         # The local chat compatibility path uses user messages for tool
                         # outputs. Keep untrusted quoted material out of system instructions.
                         messages.append({"role": "user", "content": f"Quoted search_knowledge result: {content}"})
                         continue
-                    if context.get("internal_notification"):
+                    if kind == "internal_notification" or (kinds is None and context.get("internal_notification")):
                         messages.append({
                             "role": "user",
                             "content": f"{INTERNAL_NOTIFICATION_INSTRUCTIONS}\nInternal tool outcome: {content}",
@@ -388,8 +390,10 @@ class OllamaLLMAdapter(LLMComponent):
                             model=model,
                         )
                         session_state["tools_failed"] = True
-                        # Remove the user message we just added and retry
-                        messages.pop()
+                        # Only an actual transcript will be appended again on retry.
+                        # The retained result is already marked seen and must stay in history.
+                        if transcript and transcript.strip():
+                            messages.pop()
                         return await self.generate(call_id, transcript, context, options)
                     return LLMResponse(text="I'm having trouble connecting right now. Please try again.")
                 
