@@ -56,6 +56,49 @@ dispatch. Check commands, dependency setup, runner versions, test results,
 artifacts and their consumers. Restore `main` to the Regression Hardening
 push branches if a required check is missing while the difference is resolved.
 
+## Local maintainer reports
+
+From trusted, up-to-date main with Python 3.11, Git and authenticated GitHub CLI,
+run the batch below when reviewing the weekly dependency queue. Fetch main first
+and keep output in a private directory. No scheduled job or write access is needed.
+
+~~~sh
+python3 -m scripts.maintainer_report dependencies
+~~~
+
+The report reads open Dependabot PRs and current alerts. It compares direct
+manifest edits against main, counts changed lock entries and highlights package
+overlap. Missing permissions block a security decision. Review prior dispositions
+in [#220](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/220),
+including license and model holds. Inspect every changed file before calling an
+update superseded. The script does not execute PR code, resolve dependencies,
+check artifact contents or decide compatibility. Check results can be historical.
+Recheck the base, head, merge tree, review threads and required runs before acting.
+
+For an eligible candidate, run the root test union and separate clean runtime
+installs, compare resolved versions and use pip check. The early diagnostic only
+recognizes conflicting unconditional numeric pins. Leave ranges and markers to
+the resolver. For frontend changes use npm ci, review the lockfile parents,
+integrity and scripts and test the production build. Check platform support,
+upstream behavior, security, licenses and rollback before proposing a merge.
+
+For post-call summary provider changes, use the [shared cases](../../tests/fixtures/summary_providers.json).
+They check Admin validation and local YAML reload against real engine registry
+selection with a fake transport. Run both suites in their usual environments.
+
+~~~sh
+python -m pytest tests/test_post_call_summary.py
+(cd admin_ui/backend && PYTHONPATH=. python -m pytest tests/test_provider_settings_save_validation.py tests/test_yaml_secret_placeholders.py)
+~~~
+
+These are offline configuration and lifecycle tests. For changed network or
+media behavior also verify the affected route with a supervised call. For a
+[release rehearsal](../RELEASE_CHECKLIST.md#rehearse-before-preparing-a-tag),
+use the same short handoff. Record the trusted source, revision pair, tree,
+contract changed, checks run or skipped and why, runtime identity, sanitized
+evidence, remaining risk, disposition and next authorized action. Reuse this
+record for subsequent reviews and keep operational details private.
+
 ## Review commands
 
 - `codex-review` label — run the opt-in Codex Targeted Review workflow. Use this only on a frozen head when a targeted AI review is useful.
