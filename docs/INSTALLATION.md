@@ -2,11 +2,11 @@
 
 For an existing installation moving to 8.0, start with [Upgrade to AVA 8.0](UPGRADE_8.md).
 
-This guide covers fresh installations and the supported upgrade to v8.0.0.
-Release-pinned commands require the v8.0.0 tag and artifacts to be published;
-do not substitute a branch when that release is unavailable. Existing installations
-must reach **7.7.7** and complete Prepare for 8.0 first. Read the
-[8.0 migration notes](MIGRATION.md#v777-to-v800). Earlier upgrade sections remain
+This guide covers fresh installations and the supported upgrade to v8.0.1.
+Release-pinned commands require the v8.0.1 tag and artifacts to be published;
+do not substitute a branch when that release is unavailable. Installations on 7.x
+must reach **7.7.7** and complete Prepare for 8.0 first. For 8.0.0, read the
+[patch migration notes](MIGRATION.md#v800-to-v801). Earlier upgrade sections remain
 historical instructions for reaching the required source version.
 
 ## Select Compose for build/start commands
@@ -62,22 +62,22 @@ For a historical upgrade to v7.7.3, use the
 For a historical upgrade to v7.7.4, use the
 [v7.7.4 installation guide](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/v7.7.4/docs/INSTALLATION.md#upgrade-to-v774-existing-checkout).
 
-## Upgrade to v8.0.0 (Existing Checkout)
+## Upgrade to v8.0.1 (Existing Checkout)
 
-Start on **7.7.7**. Older releases must complete the first hop described below.
-Follow the canonical [8.0 upgrade guide](UPGRADE_8.md) for preparation, capacity,
-coherent backup, account transition and recovery boundaries. Pause new calls and
-drain active calls before runtime changes. After publication, select **v8.0.0**
-on **System → Updates**, or review `agent update --plan --ref v8.0.0` and then
-run `agent update --ref v8.0.0`. Verify the exact running version and images,
+Pause new calls and drain active calls before runtime changes. Make a verified recovery copy. Use the exact published target only after its assets are available.
+
+- **From 8.0.0**, follow the [patch procedure](MIGRATION.md#v800-to-v801). Review `agent update --plan --ref v8.0.1` before running `agent update --ref v8.0.1`. The Updates page is also an option on hosts with working resource checks.
+- **From 7.x**, reach **7.7.7** first. Use the [8.0 host CLI procedure](UPGRADE_8.md#route-2-host-cli) with the verified target CLI for preparation and update. Follow the account transition and recovery guidance in that guide.
+
+Verify the exact running version and images,
 Admin access, doctor and real caller behavior before restoring normal admissions.
 A smoke call without caller speech does not qualify conversation behavior.
 
 For the documented target-versioned recovery procedure, the 8.0 target is
-`AAVA_RECOVERY_REF=v8.0.0`; this does not permit bypassing the 7.7.7 source floor.
+`AAVA_RECOVERY_REF=v8.0.1`; this does not permit bypassing the 7.7.7 source floor.
 Use the [recovery guidance](UPGRADE_8.md) for the actual job. Do not install 7.x
 code over migrated 8.0 data; restore the matching verified pre-upgrade backup.
-See [release validation](baselines/golden/v8.0.0-validation-matrix.md).
+See [release validation](baselines/golden/v8.0.1-validation-matrix.md).
 
 ## Upgrade to v7.7.7 (Existing Checkout)
 

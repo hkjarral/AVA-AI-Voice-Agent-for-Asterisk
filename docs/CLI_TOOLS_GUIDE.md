@@ -1,8 +1,8 @@
 # Agent CLI Tools Guide
 
-For the published 8.0 release, use `agent update --ref v8.0.0` after reviewing the plan on 7.7.7 and completing [Prepare for 8.0](UPGRADE_8.md). Older source releases must reach 7.7.7 first.
+For the 7.x to 8.0 upgrade, after publication use `agent update --ref v8.0.1` after reviewing the plan on 7.7.7 and completing [Prepare for 8.0](UPGRADE_8.md). Older source releases must reach 7.7.7 first.
 
-Operator reference for the `agent` command for Asterisk AI Voice Agent v8.0.0.
+Operator reference for the `agent` command for Asterisk AI Voice Agent v8.0.1.
 
 Run commands from the repository root on the Docker Compose host. Global flags are `--verbose` and `--no-color`.
 
@@ -156,10 +156,10 @@ Install 7.7.7 first. From the AVA repository root on its Docker host, run:
 
 ```bash
 agent prepare-8
-agent prepare-8 --ref v8.0.0 --json
+agent prepare-8 --ref v8.0.1 --json
 ```
 
-The default ref is `v8.0.0`; a missing/unready release reports **AVA 8.0 is not
+The default ref is `v8.0.1`; a missing/unready release reports **AVA 8.0 is not
 available yet.** `--json` emits the bounded report; the normal output summarizes
 Server, File ownership, Admin accounts, Agents/settings, Calls, Recovery backup
 and AVA 8.0 release. Ready/Needs action/Not checked correspond to the page’s

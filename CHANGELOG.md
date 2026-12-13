@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [8.0.1] - 2026-12-13
+
 ### Changed
 
 - Handle simultaneous first Agent file imports while the database schema is being created. Imported agents remain inactive.
@@ -28,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Match the 8.0.0 or 8.0.1 preparation manifest to the exact version in the selected source tree.
 - Accept the standard Asterisk group on installer-created data directories during CLI upgrade preparation. Name mismatched data and preparation directories without changing ownership (#987).
 - Prevent the web update helper’s own memory limit from appearing as the guest’s total RAM on lxcfs (#986).
 - Keep audio conversion and input gain history with each conversation so a delayed provider stop after transfer cannot reset gain when the same Asterisk channel re-enters AVA. An in-flight predial bridge also checks ownership before changing transfer state or stopping providers.
