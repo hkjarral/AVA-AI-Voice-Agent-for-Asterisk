@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Consolidate duplicate main push checks in CI, preserve manual and maintenance-branch regression runs, and report slow Python tests. The root coverage gate now uses the stricter 26.5% baseline.
+- Add an opt-in, isolated SIP control and local-hybrid call pilot with caller-side audio checks and teardown evidence.
 - README and the 8.0 release notes link to the AVA 8.0 overview video.
 - CI limits skipped jobs to explicitly listed prose files. Packaged help, generated schemas, API references and release documents run the code checks. Invalid classification blocks the PR gate.
 - Document Debian 12, Ubuntu 24.04 LTS and RHEL 9 validation targets and separate FreePBX 16 runtime compatibility from upgrade prerequisites.

@@ -1,6 +1,8 @@
+import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 import pytest
 import yaml
@@ -251,3 +253,41 @@ def test_pr_gate_outcomes(tmp_path, code, changes, job, image, final, expected):
                GITHUB_STEP_SUMMARY=str(tmp_path / "summary"))
     result = subprocess.run(["bash", "-c", _ci_shell("pr-gate")], cwd=tmp_path, env=env)
     assert result.returncode == expected
+
+
+def test_main_push_retains_recovery_checks_and_profiles_both_suites():
+    workflows = ROOT / ".github/workflows"
+    ci = _load_yaml(workflows / "ci.yml")
+    fallback = _load_yaml(workflows / "regression-hardening.yml")
+    assert ci["on"]["push"] == {"branches": ["main", "release/*"]}
+    assert fallback["on"]["push"]["branches"] == ["release/*"]
+    assert "workflow_dispatch" in fallback["on"]
+
+    def commands(workflow, job):
+        return [step["run"].strip() for step in workflow["jobs"][job]["steps"] if "run" in step]
+
+    root = commands(ci, "build")
+    shadow = commands(fallback, "python")
+    for group in (root, shadow):
+        assert "python scripts/ci_coverage_summary.py" in group
+        suite, = (step for step in group if step.startswith("pytest "))
+        assert "--cov-fail-under=26.5" in suite and "--cov-report=json" in suite
+    assert next(step for step in root if step.startswith("pytest ")).replace(" --durations=30", "") == next(
+        step for step in shadow if step.startswith("pytest ")
+    )
+    assert any("--durations=30" in step for step in root)
+    assert any("--durations=30" in step for step in commands(ci, "admin-backend-tests"))
+    assert set(commands(fallback, "docker-build")) <= set(commands(ci, "image-size"))
+    assert set(commands(fallback, "cli")) <= set(commands(ci, "cli-cross-compile"))
+    frontend = commands(ci, "admin-frontend-tests")
+    assert {"npm ci", "npm test", "npm run build"} <= set(frontend)
+
+
+@pytest.mark.parametrize("percent, expected", [(59, "below"), (60, "meets"), (73, "meets")])
+def test_local_coverage_target_is_reporting_only(tmp_path, percent, expected):
+    (tmp_path / "coverage.json").write_text(json.dumps({"totals": {"percent_covered": percent}}))
+    (tmp_path / ".coveragerc").write_text("[report]\nfail_under = 60\n")
+    report = tmp_path / "summary"
+    subprocess.run([sys.executable, str(ROOT / "scripts/ci_coverage_summary.py")], cwd=tmp_path,
+                   env=dict(os.environ, GITHUB_STEP_SUMMARY=str(report)), check=True)
+    assert f"{expected} the local coverage target of 60%" in report.read_text()
