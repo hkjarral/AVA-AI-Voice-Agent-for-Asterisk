@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Update the Admin test and lint toolchain to remove vulnerable glob, minimatch and Vitest mocker dependencies. Refresh the development WebSocket dependency.
+- Replace python-jose with PyJWT for Admin sessions. Existing signed, unexpired HS256 sessions keep their original subject and revocation checks. Rebuild the Admin image to apply the dependency update.
 - The Admin YAML and email template editors now load Monaco locally and use DOMPurify 3.5.1. The production build checks which sanitizer it bundles.
 
 ### Fixed

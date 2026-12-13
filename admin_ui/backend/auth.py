@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from pydantic import BaseModel, Field
 from passlib.context import CryptContext
-from jose import JWTError, jwt
+import jwt
 from services.fs import atomic_write_text
 from services.proxy_peer import raw_http_peer
 from services.login_throttle import LoginThrottle, client_address, login_label, known_login_origin, remember_login_origin

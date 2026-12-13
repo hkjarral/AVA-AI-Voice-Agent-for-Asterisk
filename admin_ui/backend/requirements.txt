@@ -15,7 +15,7 @@ urllib3>=2.8.0,<3
 requests==2.34.2
 psutil==7.2.2
 passlib[bcrypt]==1.7.4
-python-jose[cryptography]==3.5.0
+PyJWT[crypto]==2.15.1
 python-multipart==0.0.33
 structlog==25.5.0
 websockets==17.4
