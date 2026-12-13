@@ -46,3 +46,20 @@ def test_conflict_lists_every_source_before_resolution():
         union(inputs)
     assert all(path in str(error.value) for path in MANIFESTS)
     assert "other:" in str(error.value)
+
+
+def test_live_agent_eval_install_has_compatible_direct_pins():
+    """The live job installs the offline suite (including the harness) with Admin."""
+    from scripts.root_test_requirements import pin_conflicts
+
+    suite = 'tests/agent_evals/requirements.txt'
+    manifests = {'admin_ui/backend/requirements.txt': (ROOT / 'admin_ui/backend/requirements.txt').read_text()}
+    direct = []
+    for line in (ROOT / suite).read_text().splitlines():
+        if line.startswith('-r '):
+            included = ((ROOT / suite).parent / line[3:].strip()).resolve()
+            manifests[str(included.relative_to(ROOT))] = included.read_text()
+        else:
+            direct.append(line)
+    manifests[suite] = '\n'.join(direct)
+    assert pin_conflicts(manifests) == []
