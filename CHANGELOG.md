@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Structured transfer recovery accepts polite lead-ins such as "I was just wondering if you could put me through to Sales", "I was hoping you could…" and "Do you think you could…". The "if" in the lead-in is no longer read as a condition that blocks recovery; a condition, refusal, hedge or second destination anywhere else in the request still does.
 - Convert ExternalMedia audio to the negotiated RTP codec before packetization and deliver 16 kHz PCM to pipeline speech recognition even with 8 kHz engine audio.
 - Stop OpenAI Realtime setup on a rejected handshake. Operators can opt into a same-project mini fallback for unavailable GPT Realtime 2 and 2.1 models.
 
