@@ -1,6 +1,8 @@
 # Upgrade to AVA 8.0
 
-**Start the 8.0 upgrade from AVA 7.7.7.** Update to 7.7.7, run **Prepare for 8.0**, then select the exact published 8.0 release or RC tag. A direct jump from 7.7.6 or older is not the supported path. Until 8.0 is available, stay on 7.7.7.
+**Already on 8.0.0?** Use the [patch steps](MIGRATION.md#v800-to-v801).
+
+**Start the 7.x to 8.0 upgrade from AVA 7.7.7.** Update to 7.7.7, run **Prepare for 8.0**, then select the exact published 8.0 release or RC tag. A direct jump from 7.7.6 or older is not the supported path.
 
 ## 1. If you are on 7.7.6 or older
 
@@ -9,7 +11,7 @@
 3. In the updated **Updates** page, select **Check updates** once before opening **Prepare for 8.0**. Review its report, then use the [CLI route](#route-2-host-cli) for the 7.7.7 → 8.0 upgrade because of the settings-check limitation below. A backup is recommended and advisory. If none is verified, AVA warns: "You have not verified a backup. If the upgrade fails, you may not be able to go back."
 4. If the page says **"AVA 8.0 is not available yet."**, stay on 7.7.7 and check later. When the intended 8.0 release or RC is published and preparation allows it, follow **Before you start** and the browser or CLI route below, then review the fresh check immediately before confirming that exact target.
 
-**Agents and settings is advisory in 8.0.0.** It can show **Not checked** on standard configurations with inline `${VAR}` credential keys or local `${LOCAL_WS_URL}` endpoints; this check will be corrected in 8.0.1. AVA validates settings when it starts; if it cannot start, restore with the verified recovery copy. The shipped 7.7.7 Admin **Prepare for 8.0** page cannot pass this item. Use the supported CLI route from 7.7.7: `agent prepare-8 --ref v8.0.0`, then, after backup and preview, `agent update --ref v8.0.0`. Replace the tag throughout when selecting a different published 8.0 release or RC.
+**Agents and settings remains advisory in 8.0.1.** The updated CLI checks inline credential references and local endpoints using the running engine and configuration. Review unresolved settings before updating. The shipped 7.7.7 Admin page retains its older settings check. Use the [verified target CLI](UPGRADE_8.md#install-and-verify-the-selected-80-cli-before-preparation) for this hop. Run `agent prepare-8 --ref v8.0.1` and, after backup and preview, `agent update --ref v8.0.1`. Use one exact published tag throughout.
 
 On 7.7.7, select **Check updates** once before opening **Prepare for 8.0**. This builds the source updater helper image; without it Prepare can say **“AVA 8.0 is not available yet.”** A host upgraded to 7.7.7 only through the CLI does not already have this helper. This makes target information available; it does not remove the 7.7.7 settings-check limitation or make the browser major-upgrade route supported.
 
@@ -73,7 +75,7 @@ Both tool dry runs print terminal-session advice as a reminder. Ctrl-C during a 
 5. Run `docker info --format '{{.DockerRootDir}}'`. This prints where Docker stores images on its server. Run `df -h . /PATH/PRINTED/BY/THAT/COMMAND`, replacing the second path. Read the **Avail** column for both the installation and image storage. If Docker runs on another server, measure there; your laptop's free space does not count.
 6. In **Agents**, open the active/default Agent and check its provider or pipeline; Local AI is selected when it uses `local` or a pipeline containing a local component. The update build list is not available yet. If unsure, budget for Local AI now; when Route 1 step 2 shows **Will rebuild**, check whether `local_ai_server` is included and repeat the capacity check before Proceed. Run `free -h` on that Linux server. Read available RAM and free swap; swap is disk space Linux can use when RAM is full. Review the planning numbers below. Add the resources named by a refusal before retrying; do not delete images needed for recovery.
 7. Pause new calls using the [FreePBX steps below](#pause-new-calls), then wait for existing calls to end. The updater can observe call activity but cannot stop new callers arriving. If Local AI runs on another server, also pause work from every engine using it; see [separate-server limits](CLI_TOOLS_GUIDE.md#interrupted-docker-builds-and-same-version-recovery).
-8. For rootful Docker, confirm you are still in the root shell entered **before** setting paths and downloading/checking/extracting the recovery tools; do not extract as another user and then run them through `sudo`. Rootless Docker keeps its original user. [Install and verify the selected 8.0 CLI](#install-and-verify-the-selected-80-cli-before-preparation) first, even if the older CLI already has `prepare-8`. Before the backup, run `umask 0022`, then `cd "$INSTALL" && agent prepare-8 --ref v8.0.0` once (substitute the selected published tag throughout). This creates the private `data/upgrade-prep` directory for the backup completion receipt. A recovery copy is recommended. If you choose this verified-copy route, follow [Make and test a recovery copy](MIGRATION.md#make-and-test-a-recovery-copy-before-upgrading). Run the published tag's `scripts/ava-upgrade-backup.sh` with `--install ABS --backup ABS --dry-run`, replacing both `ABS` values with the confirmed installation and a new private recovery path outside it. Download the release asset `ava-recovery-tools-v8.0.0.tar.gz`, verify its `.sha256`, then extract it as shown in that procedure; do not use `git archive`, whose source `tool-identity.json` is empty. This does not change the installed source. The 7.7.7 Admin cannot show **Recovery backup: Verified** for the 8.0 tools’ different identity; this is expected and advisory. Keep the tool verification result. The dry run shows what will be copied and any refusal; it does not stop services or create the recovery copy.
+8. For rootful Docker, confirm you are still in the root shell entered **before** setting paths and downloading/checking/extracting the recovery tools; do not extract as another user and then run them through `sudo`. Rootless Docker keeps its original user. [Install and verify the selected 8.0 CLI](#install-and-verify-the-selected-80-cli-before-preparation) first, even if the older CLI already has `prepare-8`. Before the backup, run `umask 0022`, then `cd "$INSTALL" && agent prepare-8 --ref v8.0.1` once (substitute the selected published tag throughout). This creates the private `data/upgrade-prep` directory for the backup completion receipt. A recovery copy is recommended. If you choose this verified-copy route, follow [Make and test a recovery copy](MIGRATION.md#make-and-test-a-recovery-copy-before-upgrading). Run the published tag's `scripts/ava-upgrade-backup.sh` with `--install ABS --backup ABS --dry-run`, replacing both `ABS` values with the confirmed installation and a new private recovery path outside it. Download the release asset `ava-recovery-tools-v8.0.1.tar.gz`, verify its `.sha256`, then extract it as shown in that procedure; do not use `git archive`, whose source `tool-identity.json` is empty. This does not change the installed source. The 7.7.7 Admin cannot show **Recovery backup: Verified** for the 8.0 tools’ different identity; this is expected and advisory. Keep the tool verification result. The dry run shows what will be copied and any refusal; it does not stop services or create the recovery copy.
 
    **Before copying on one disk**, require free space of at least `required_bytes + 14 GiB` for engine + Admin, or `required_bytes + 30 GiB` with Local AI. Here **1 GiB = 1,073,741,824 bytes**; convert the reported `required_bytes` before comparing with `df -h`. Larger snapshot inputs need more than these minimum update allowances. The backup check alone does not reserve the later build space.
 
@@ -94,10 +96,10 @@ Keep the actual backup verification and successful restore dry-run output; do no
 
 **Always install and verify the selected 8.0 release CLI before the first `agent prepare-8`**, even when the 7.7.6/7.7.7 CLI already has that command. The older command retains its mandatory settings gate and does not create the new receipt directory. Preparation does not self-update the CLI.
 
-Use the exact published tag chosen for the upgrade. The example below uses `v8.0.0`; for a prerelease, replace it with the exact published RC tag throughout. Do not use `latest` or `/releases/latest`: those omit prereleases. Run this in the server shell identified above. It uses the supported installer with `AGENT_VERSION` pinned, stages the binary privately, then checks the matching release's `SHA256SUMS` before installing it. The installer's own checksum step can warn and continue when verification is unavailable; the explicit check below must succeed.
+Use the exact published tag chosen for the upgrade. The example below uses `v8.0.1`; for a prerelease, replace it with the exact published RC tag throughout. Do not use `latest` or `/releases/latest`: those omit prereleases. Run this in the server shell identified above. It uses the supported installer with `AGENT_VERSION` pinned, stages the binary privately, then checks the matching release's `SHA256SUMS` before installing it. The installer's own checksum step can warn and continue when verification is unavailable; the explicit check below must succeed.
 
 ```bash
-AAVA_CLI_REF='v8.0.0'
+AAVA_CLI_REF='v8.0.1'
 (
   set -euo pipefail
   [[ "$AAVA_CLI_REF" =~ ^v8\.0\.[0-9]+(-rc[.-]?[0-9]+)?$ ]] || exit 2
@@ -139,7 +141,7 @@ On Docker hosts with a separate containerd image store (Docker 28 and later, inc
 2. Download the probe from that ref and run it as root from the AVA installation directory:
 
    ```bash
-   AAVA_RECOVERY_REF='v8.0.0'
+   AAVA_RECOVERY_REF='v8.0.1'
    AAVA_REPO='/REPLACE_WITH_CONFIRMED_INSTALLATION_PATH'
    (
      set -e
@@ -224,7 +226,7 @@ For the 7.7.7 → 8.0 hop, use [Route 2](#route-2-host-cli): the shipped 7.7.7 s
 In the selected rootful or original rootless shell, run `umask 0022` before normal preparation, update and build commands. Keep restrictive `umask 077` scoped to the recovery-asset extraction subshell; the backup tools enforce their own private-file modes.
 
 1. Open the confirmed installation directory in the root or rootless shell identified above. First [install and verify the selected 8.0 CLI](#install-and-verify-the-selected-80-cli-before-preparation), even if the older CLI has `prepare-8`; preparation does not self-update it. Run `agent update --help` to check the verified binary’s options.
-2. Confirm the installation is on 7.7.7 and run `agent prepare-8 --ref v8.0.0` (replace the tag if selecting a different published release or RC). Resolve required items; **Agents and settings** is advisory in 8.0.0. Then run `agent update --plan --plan-json --ref <published-tag>`, replacing `<published-tag>` with the exact published 8.0 release or RC. Here **ref** means the named release being selected. Read the target, edits, rebuilds, restarts and warnings. This checks Git state; it does not build or apply.
+2. Confirm the installation is on 7.7.7 and run `agent prepare-8 --ref v8.0.1` (replace the tag if selecting a different published release or RC). Resolve required items; **Agents and settings** is advisory in 8.0.1. Then run `agent update --plan --plan-json --ref <published-tag>`, replacing `<published-tag>` with the exact published 8.0 release or RC. Here **ref** means the named release being selected. Read the target, edits, rebuilds, restarts and warnings. This checks Git state; it does not build or apply.
 3. When `agent update-preflight --help` confirms the current binary has the command, run `agent update-preflight --services ai_engine,admin_ui`, adding `local_ai_server` only if selected by the preview. This is a resource/permission check, not an update. An older command-line tool may not have this command; update that tool first. The Docker prerequisite above applies before the 8.0 update regardless of CLI self-update.
 4. Apply the same reviewed target with `agent update --ref <published-tag> --local-changes=retain --include-ui=true`, replacing `<published-tag>` before running. If anything changed since the preview, review again. [CLI options and recovery](CLI_TOOLS_GUIDE.md#safe-updates)
 
@@ -269,10 +271,10 @@ An older Admin may reuse its cached 7.x updater even when the target is 8.0. Its
 
 If you are still on 7.7.6 or older, use the [7.7.7 ownership recovery guide](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/v7.7.7/docs/UPGRADE_7_7_6.md#update-file-ownership), update to 7.7.7 and prepare there first. The following 8.x recovery route is for an installation already on 7.7.7 or 8.0.
 
-**Release selection:** `v8.0.0` is an illustrative release tag, not evidence that it has been published or contains this correction. Use only the corrected published 8.x release or RC tag specified for this recovery path. If none is available, stop further updates, remain on the current version and [get upgrade help](../README.md#community-and-support). Do not fetch the v7.7.5 recovery script or substitute `main` for an unavailable tag.
+**Release selection:** `v8.0.1` is an illustrative release tag, not evidence that it has been published or contains this correction. Use only the corrected published 8.x release or RC tag specified for this recovery path. If none is available, stop further updates, remain on the current version and [get upgrade help](../README.md#community-and-support). Do not fetch the v7.7.5 recovery script or substitute `main` for an unavailable tag.
 
 1. Keep new calls paused and use the existing tmux/screen session on the actual AVA Docker server. Confirm the earlier update has stopped using the [stopped-job checks](UPDATER_RECOVERY.md#when-cancellation-is-refused). Keep the verified recovery copy from **Before you start**. The script's smaller pre-update copy does not replace it.
-2. Use an administrative SSH account with `sudo`. Replace both placeholders below: use the exact installation path found earlier and a verified corrected 8.x release or RC tag (for example, `v8.0.0` only after its publication). The block refuses unresolved placeholders before downloading or requesting elevated permission. The script runs with elevated permission for recovery, but runs the update as the installation's file owner. If already in the root shell described above, omit `sudo` on the `bash` line. Fetch the script and target the update at the **same exact published tag**, not a raw commit SHA or branch:
+2. Use an administrative SSH account with `sudo`. Replace both placeholders below: use the exact installation path found earlier and a verified corrected 8.x release or RC tag (for example, `v8.0.1` only after its publication). The block refuses unresolved placeholders before downloading or requesting elevated permission. The script runs with elevated permission for recovery, but runs the update as the installation's file owner. If already in the root shell described above, omit `sudo` on the `bash` line. Fetch the script and target the update at the **same exact published tag**, not a raw commit SHA or branch:
 
    ```bash
    AAVA_RECOVERY_REF='REPLACE_WITH_VERIFIED_8_X_RELEASE_OR_RC_TAG'
@@ -389,7 +391,7 @@ administrator account. **No account changes are needed before the upgrade.**
 
 This sign-in transition does not prove call readiness. The release's account,
 restart, reset and rootless observations will be recorded separately in the
-[8.0 validation matrix](baselines/golden/v8.0.0-validation-matrix.md).
+[8.0 validation matrix](baselines/golden/v8.0.1-validation-matrix.md).
 
 ### Preparation notice on 7.7.7
 

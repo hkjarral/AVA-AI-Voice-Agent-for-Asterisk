@@ -488,7 +488,7 @@ func TestPrepare8ConfigurationAdvisoryHumanOnly(t *testing.T) {
 		_ = command.Flags().Set("json", "false")
 	})
 	_ = command.Flags().Set("ref", "main")
-	notice := "Agents and settings is advisory in AVA 8.0.0 and does not block this upgrade. AVA 8.0 validates your settings when it starts; if it cannot, restore with your recovery backup."
+	notice := "The Agents and settings check is advisory for this upgrade. AVA 8.0 validates your settings at startup. If startup fails, restore from your recovery backup."
 	for _, state := range []string{"pass", "not_observed", "attention", "fail"} {
 		raw := json.RawMessage(`{"items":[{"id":"config_agents","state":"` + state + `","reason":"config_inputs_unavailable"}],"backup":{"state":"verified"},"can_record":true}`)
 		preparationCommand = func(options preparationOptions) (json.RawMessage, error) { return raw, nil }

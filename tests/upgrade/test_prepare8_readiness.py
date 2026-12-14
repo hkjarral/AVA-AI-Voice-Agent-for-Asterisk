@@ -75,3 +75,15 @@ def test_release_declarations_remain_stable_only(field):
 def test_observed_source_prerelease_remains_unknown():
     assert readiness.parse_readiness(json.dumps(evidence()).encode(),target_commit='a'*40,
         source_version='7.7.7-rc1',cli_version='8.0.0-rc1',docker_version='24.0.0',compose_version='2.20.0')['state']=='unknown'
+
+
+@pytest.mark.parametrize('tree,manifest,state',[
+    ('8.0.0','8.0.0','pass'), ('8.0.1','8.0.1','pass'),
+    ('8.0.1','8.0.0','unknown'), ('8.0.0','8.0.1','unknown'),
+    ('8.0.2','8.0.2','unknown'), (None,'8.0.1','unknown')])
+def test_readiness_matches_the_selected_release_tree(tree,manifest,state):
+    raw = json.dumps(dict(evidence(),target_version=manifest)).encode()
+    result = readiness.parse_readiness(raw, target_commit='a'*40, target_version=tree,
+        source_version='7.7.7', cli_version='8.0.1', docker_version='24.0.0', compose_version='2.20.0')
+    assert result['state'] == state
+    assert bool(result['evidence_sha256']) == (state == 'pass')

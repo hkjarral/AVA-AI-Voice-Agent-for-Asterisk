@@ -27,14 +27,14 @@ func TestShippedReleaseManifestThroughEmbeddedReadinessReader(t *testing.T) {
 import sys
 with open(sys.argv[1], 'rb') as stream:
     raw = stream.read(MAX_BYTES + 1)
-versions = dict(source_version='7.7.7', cli_version='7.7.6', docker_version='23.0.0', compose_version='2.0.0')
+versions = dict(target_version='8.0.1', source_version='7.7.7', cli_version='7.7.6', docker_version='23.0.0', compose_version='2.0.0')
 result = parse_readiness(raw, target_commit='a'*40, **versions)
 assert result['state'] == 'pass' and result['account_migration'] == 'included', result
 for key, bad in [('source_version','7.7.6'), ('cli_version','7.7.5'), ('docker_version','22.0.0'), ('compose_version','1.29.2')]:
     changed = dict(versions)
     changed[key] = bad
     assert parse_readiness(raw, target_commit='a'*40, **changed)['state'] == 'fail', key
-for cli, state in [('7.7.7','pass'), ('8.0.0-rc1','pass'), ('8.0.0-alpha1','pass'), ('8.0.0-beta1','pass'), ('7.7.6-rc1','fail'), ('8.0.0-dev','unknown')]:
+for cli, state in [('7.7.7','pass'), ('8.0.1-rc1','pass'), ('8.0.0-rc1','pass'), ('8.0.0-alpha1','pass'), ('8.0.0-beta1','pass'), ('7.7.6-rc1','fail'), ('8.0.0-dev','unknown')]:
     changed = dict(versions, cli_version=cli)
     assert parse_readiness(raw, target_commit='a'*40, **changed)['state'] == state, cli
 print(json.dumps(json.loads(raw)))
@@ -49,7 +49,7 @@ print(json.dumps(json.loads(raw)))
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatal(err)
 	}
-	expected := `{"schema_version":1,"target_version":"8.0.0","min_source_version":"7.7.7","cli_min_version":"7.7.6","docker_min":"23.0.0","compose_min":"2.0.0","account_migration":{"state":"included","note_id":"account_migration_included"},"notes":[]}`
+	expected := `{"schema_version":1,"target_version":"8.0.1","min_source_version":"7.7.7","cli_min_version":"7.7.6","docker_min":"23.0.0","compose_min":"2.0.0","account_migration":{"state":"included","note_id":"account_migration_included"},"notes":[]}`
 	var want map[string]any
 	if err := json.Unmarshal([]byte(expected), &want); err != nil {
 		t.Fatal(err)

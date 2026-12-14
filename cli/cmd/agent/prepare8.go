@@ -528,7 +528,7 @@ func init() {
 			}
 		}
 		if configurationAdvisory {
-			fmt.Fprintln(cmd.OutOrStdout(), "Agents and settings is advisory in AVA 8.0.0 and does not block this upgrade. AVA 8.0 validates your settings when it starts; if it cannot, restore with your recovery backup.")
+			fmt.Fprintln(cmd.OutOrStdout(), "The Agents and settings check is advisory for this upgrade. AVA 8.0 validates your settings at startup. If startup fails, restore from your recovery backup.")
 		}
 		if result.Backup.State != "verified" {
 			fmt.Fprintln(cmd.OutOrStdout(), "AVA full backup requires Python 3.6 or newer with a working SQLite module on the AVA host. AVA cannot verify the host Python prerequisite from this check.")
@@ -555,7 +555,7 @@ sys.exit(0 if ok else 1)'`)
 		}
 		return nil
 	}}
-	command.Flags().StringVar(&ref, "ref", "v8.0.0", "Exact update source to check")
+	command.Flags().StringVar(&ref, "ref", "v8.0.1", "Exact update source to check")
 	command.Flags().BoolVar(&jsonOutput, "json", false, "Print the bounded preparation report as JSON")
 	rootCmd.AddCommand(command)
 }

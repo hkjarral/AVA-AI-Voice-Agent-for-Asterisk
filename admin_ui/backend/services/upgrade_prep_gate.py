@@ -421,7 +421,9 @@ async def collect(root, database, users, engine_profile, *, selection=None, targ
     value = await upgrade_prep.read_installed_preparation_observations(root, database, users, engine_profile=engine_profile, source_commit=source, tool_identity=tool)
     versions = await system._update_docker_io(prerequisite_versions, source)
     helper = versions.pop('_helper', None)
-    readiness = canonical('readiness').parse_readiness(target['readiness_raw'], target_commit=target['commit'], **versions) if target['commit'] else dict(state='unknown', reason='target_readiness_unavailable', evidence_sha256=None)
+    readiness = canonical('readiness').parse_readiness(
+        target['readiness_raw'], target_commit=target['commit'], target_version=target.get('version'),
+        **versions) if target['commit'] else dict(state='unknown', reason='target_readiness_unavailable', evidence_sha256=None)
     observations = dict(value['observations'])
     from services import update_preflight
     server_ok = False

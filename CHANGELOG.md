@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Defer talk detection until connection playback stops, convert wideband pipeline audio for μ-law files and retire failed playback files after confirming the stop.
+## [8.0.1] - 2026-12-13
 
 ### Changed
 
@@ -32,9 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Defer talk detection until connection playback stops, convert wideband pipeline audio for μ-law files and retire failed playback files after confirming the stop.
+- Give Deepgram and Grok explicit hangup instructions when the tool is available. Ignore duplicate Grok disconnect requests after terminal cleanup begins. Count Local Full caller turns independently of median latency.
+- Recreate saved stopped services on their saved images without starting them during recovery. Refuse mismatched stopped service definitions before making changes.
+- Match the 8.0.0 or 8.0.1 preparation manifest to the exact version in the selected source tree.
 - Convert ExternalMedia audio to the negotiated RTP codec before packetization and deliver 16 kHz PCM to pipeline speech recognition even with 8 kHz engine audio.
 - Stop OpenAI Realtime setup on a rejected handshake. Operators can opt into a same-project mini fallback for unavailable GPT Realtime 2 and 2.1 models.
-
 - Accept the standard Asterisk group on installer-created data directories during CLI upgrade preparation. Name mismatched data and preparation directories without changing ownership (#987).
 - Prevent the web update helper’s own memory limit from appearing as the guest’s total RAM on lxcfs (#986).
 - Keep audio conversion and input gain history with each conversation so a delayed provider stop after transfer cannot reset gain when the same Asterisk channel re-enters AVA. An in-flight predial bridge also checks ownership before changing transfer state or stopping providers.
