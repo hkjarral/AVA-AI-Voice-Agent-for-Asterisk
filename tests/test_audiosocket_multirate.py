@@ -229,7 +229,7 @@ async def test_pipeline_talk_detect_prefers_per_profile_threshold():
     engine.ari_client = SimpleNamespace(set_channel_var=AsyncMock(return_value=True))
     engine._save_session = AsyncMock()
     engine._pipeline_forced = {"call-wideband": True}
-    session = SimpleNamespace(
+    session = CallSession(
         call_id="call-wideband",
         caller_channel_id="channel-wideband",
         vad_state={},
