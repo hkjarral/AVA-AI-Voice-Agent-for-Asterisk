@@ -352,6 +352,8 @@ def _validate(install, backup, m, check_archive=True):
             raise Refused("Immutable image ID does not match its saved content.")
         image_names[image_name] = image_id
         names.add(name)
+    if any(service.get("running") is not (service["name"] in running) for service in services):
+        raise Refused("Saved service states disagree with the running service set.")
     if len(set(running)) != len(running) or not set(running) <= names:
         raise Refused("The saved running service set is ambiguous.")
     try:
@@ -637,7 +639,7 @@ def _volume_plan(backup, m, runtime, current):
                     )
                 if (
                     key == "GPU_AVAILABLE"
-                    and "local_ai_server" in m["prior_running"]
+                    and any(s["name"] == "local_ai_server" for s in m["services"])
                     and value.lower()
                     not in ("", "false", "0", "off", "no", '"false"', "'false'")
                 ):
@@ -713,6 +715,18 @@ def _prepare_volumes(stage, plan, runtime, m, attempt, work=None, transaction=No
         os.chown(str(temporary), info.st_uid, info.st_gid)
         os.replace(str(temporary), str(path))
     return mapping
+
+
+def _stopped_targets(state, manifest):
+    saved = {row["name"] for row in manifest["services"]}
+    return {row["name"]: row for row in state["services"]
+            if not row["running"] and row["name"] in saved}
+
+
+def _verify_stopped(expected, observed):
+    actual = {s["name"]: s["image_id"] for s in observed if not s["running"]}
+    if any(actual.get(name) != row["image_id"] for name, row in expected.items()):
+        raise Refused("Saved stopped containers must be present, stopped and on their exact images.")
 
 
 class Runtime:
@@ -1185,9 +1199,9 @@ class Runtime:
         for service in services:
             configured = (model.get("services") or {}).get(service["name"])
             if not isinstance(configured, dict):
-                if service["running"]:
+                if service["running"] or name in {s["name"] for s in manifest["services"]}:
                     raise Refused(
-                        "A running service is absent from the current Compose configuration."
+                        "A service required for recovery is absent from the current Compose configuration."
                     )
                 service["dependencies"] = []
                 service["namespace_dependencies"] = []
@@ -1451,12 +1465,15 @@ class Runtime:
         self.docker("image", "tag", image, name)
 
     def start(self, state, services):
-        if not services:
+        if not services and not state.get("backout"):
             raise Refused("No running service set was recorded.")
         order = common.startup_order(state["services"], services)
         expected = {row["name"]: row for row in state["services"]}
+        # Rebind saved stopped containers too. Never create a configured-only
+        # optional service or reclaim an unrelated post-upgrade orphan.
+        stopped = _stopped_targets(state, self.manifest)
         failed = set()
-        for name in order:
+        for name in order + sorted(stopped):
             dependencies = set(expected[name].get("dependencies", []))
             if dependencies & failed:
                 failed.add(name)
@@ -1465,7 +1482,7 @@ class Runtime:
                 self.compose(
                     state,
                     "up",
-                    "-d",
+                    "--no-start" if name in stopped else "-d",
                     "--no-deps",
                     "--no-build",
                     "--pull",
@@ -1504,13 +1521,14 @@ class Runtime:
             labels.get("com.docker.compose.project.working_dir")
             != state["installation"]["path"]
             or row["Image"] != expected["image_id"]
-            or row["State"].get("Running") is not True
+            or row["State"].get("Running") is not expected["running"]
+            or (not expected["running"] and row["State"].get("Status") not in ("created", "exited"))
             or row["State"].get("Paused")
             or row["State"].get("Restarting")
             or row["State"].get("Health", {}).get("Status") == "unhealthy"
         ):
             raise Refused(
-                "A restarted service has not proved its exact image and running state."
+                "A recreated service has not proved its exact image and running state."
             )
 
     def verify(self, state, services):
@@ -1521,6 +1539,10 @@ class Runtime:
             actual[n]["image_id"] != expected[n]["image_id"] for n in services
         ):
             raise Refused("Running services do not match the exact saved image IDs.")
+        stopped = _stopped_targets(state, self.manifest)
+        _verify_stopped(stopped, current["services"])
+        expected.update(stopped)
+        actual.update({s["name"]: s for s in current["services"] if s["name"] in stopped})
         bindings = state.get("volume_bindings")
         if bindings is None:
             bindings = {
@@ -1529,10 +1551,10 @@ class Runtime:
             }
         if any(
             actual[name].get("volume_mounts", {}) != bindings.get(name, {})
-            for name in services
+            for name in expected
         ):
             raise Refused(
-                "Running service volume mappings do not match the reviewed state."
+                "Restored service volume mappings do not match the reviewed state."
             )
         for name, image in state.get("expected_tags", {}).items():
             if current["tags"].get(name) != image:
@@ -1947,16 +1969,17 @@ def _back_out(runtime, manifest, install, work, transaction, resume=False):
             common.sync_directory(install.parent)
             common.sync_directory(work)
     # The running image and its former local :latest tag can legitimately differ.
+    stopped = _stopped_targets(current, manifest)
     for service in current["services"]:
         name = service["image_name"]
         if (
-            service["running"]
+            (service["running"] or service["name"] in stopped)
             and not name.startswith("sha256:")
             and "@sha256:" not in name
         ):
             runtime.tag(service["image_id"], name)
     current["backout"] = True
-    if current["prior_running"]:
+    if current["prior_running"] or stopped:
         runtime.start(current, current["prior_running"])
     runtime.verify(current, current["prior_running"])
     for name, image in current["tags"].items():
@@ -2063,17 +2086,24 @@ def restore(
         return _recover_pending(install, backup, m, pending, runtime, apply, confirm)
     _check_image_provenance(backup, m, runtime)
     current = runtime.snapshot(install, m)
+    stopped = _stopped_targets(m, m)
+    backout_stopped = _stopped_targets(current, m)
+    if not set(stopped) <= {s["name"] for s in current["services"]}:
+        raise Refused("A saved stopped service is missing from the current installation. Review its recovery separately.")
+    if any(row.get("namespace_dependencies") for row in list(stopped.values()) + list(backout_stopped.values())):
+        raise Refused("Stopped services with shared network namespaces require a separate recovery plan.")
     running_tags = {}
     for service in current["services"]:
         name = service["image_name"]
         if (
-            service.get("running")
+            (service.get("running") or service["name"] in backout_stopped)
             and not name.startswith("sha256:")
             and "@sha256:" not in name
         ):
+            name = common.image_reference_key(name)
             if name in running_tags and running_tags[name] != service["image_id"]:
                 raise Refused(
-                    "Current running images share one mutable name ambiguously; no change was made."
+                    "Current service images share one mutable name ambiguously; no change was made."
                 )
             running_tags[name] = service["image_id"]
     volume_plan = _volume_plan(backup, m, runtime, current)
@@ -2087,6 +2117,7 @@ def restore(
         "state": "dry_run",
         "source_sha": m["installation"]["source_sha"],
         "services": m["prior_running"],
+        "recreate_without_start": sorted(stopped),
         "image_ids": [s["image_id"] for s in m["services"]],
         "volume_count": len(m.get("volumes") or []),
         "writes_performed": False,
@@ -2193,7 +2224,7 @@ def restore(
                 "prior_running": m["prior_running"],
                 "expected_source_sha": m["installation"]["source_sha"],
             }
-            bindings = {name: {} for name in m["prior_running"]}
+            bindings = {row["name"]: {} for row in m["services"]}
             if volume_mapping:
                 for name in bindings:
                     service = (volume_plan["model"].get("services") or {}).get(name, {})
@@ -2271,12 +2302,12 @@ def check_restored(install, backup, runtime=None):
         current["services"],
         common.live_counts(install, expected["database_counts"]),
     )
+    _verify_stopped(_stopped_targets(manifest, manifest), current["services"])
     mismatches = [key for key in expected if expected[key] != actual[key]]
     for service in manifest["services"]:
         name = service["image_name"]
         if (
-            service["running"]
-            and not name.startswith("sha256:")
+            not name.startswith("sha256:")
             and "@sha256:" not in name
             and current["tags"].get(name) != service["image_id"]
         ):
