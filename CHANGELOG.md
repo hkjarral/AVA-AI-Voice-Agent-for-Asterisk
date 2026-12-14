@@ -9,12 +9,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Handle simultaneous first Agent file imports while the database schema is being created. Imported agents remain inactive.
+- Update Local AI to llama-cpp-python 0.3.38, Faster-Whisper 1.2.1 and SoXR 1.2.0. Rebuild the image to install the updated libraries.
+- Update the Admin icon library to Lucide React 1.89.0. Some icon shapes have changed.
+- Update Admin dependencies and shared Python pins, use Monaco’s local package exports for YAML and email editors, and align CI evidence uploads on v7.
+- Add read-only dependency and release reports, flag conflicting test pins before installation, and check the same summary provider cases in Admin and the engine.
+- Consolidate duplicate main push checks in CI, preserve manual and maintenance-branch regression runs, and report slow Python tests. The root coverage gate now uses the stricter 26.5% baseline.
+- Add an opt-in, isolated SIP control and local-hybrid call pilot with caller-side audio checks and teardown evidence.
 - README and the 8.0 release notes link to the AVA 8.0 overview video.
-- CI classifies the changed paths first: docs-only changes (`docs/`, Markdown files, LICENSE) skip the test, build, CLI cross-compile and image-size jobs, and the regression-hardening workflow no longer runs for them; the release-documentation check runs in its own job on every change, and the PR gate accepts the skipped jobs only when the classification found no code change.
+- CI limits skipped jobs to explicitly listed prose files. Packaged help, generated schemas, API references and release documents run the code checks. Invalid classification blocks the PR gate.
+- Document Debian 12, Ubuntu 24.04 LTS and RHEL 9 validation targets and separate FreePBX 16 runtime compatibility from upgrade prerequisites.
+
+### Security
+
+- Refresh Debian libraries and the packaging tools bundled with Python. Admin and updater build Compose and Buildx with patched Go libraries. Rebuild the affected images to apply the fixes.
+
+- Update the Admin test and lint toolchain to remove vulnerable glob, minimatch and Vitest mocker dependencies. Refresh the development WebSocket dependency.
+- Replace python-jose with PyJWT for Admin sessions. Existing signed, unexpired HS256 sessions keep their original subject and revocation checks. Rebuild the Admin image to apply the dependency update.
+- The Admin YAML and email template editors now load Monaco locally and use DOMPurify 3.5.1. The production build checks which sanitizer it bundles.
 
 ### Fixed
 
 - Structured transfer recovery accepts polite lead-ins such as "I was just wondering if you could put me through to Sales", "I was hoping you could…" and "Do you think you could…". The "if" in the lead-in is no longer read as a condition that blocks recovery; a condition, refusal, hedge or second destination anywhere else in the request still does.
+- Convert ExternalMedia audio to the negotiated RTP codec before packetization and deliver 16 kHz PCM to pipeline speech recognition even with 8 kHz engine audio.
+- Stop OpenAI Realtime setup on a rejected handshake. Operators can opt into a same-project mini fallback for unavailable GPT Realtime 2 and 2.1 models.
+
+- Accept the standard Asterisk group on installer-created data directories during CLI upgrade preparation. Name mismatched data and preparation directories without changing ownership (#987).
+- Prevent the web update helper’s own memory limit from appearing as the guest’s total RAM on lxcfs (#986).
+- Keep audio conversion and input gain history with each conversation so a delayed provider stop after transfer cannot reset gain when the same Asterisk channel re-enters AVA. An in-flight predial bridge also checks ownership before changing transfer state or stopping providers.
+- Pipeline follow-ups now return parallel results together, skip repeated invocation IDs and stop stale audio when the caller interrupts or a session changes. The engine waits for the previous stream to drain, skips obsolete waiting messages and prevents a queued hangup after new caller speech. It can request a text answer after a blocked tool and reports uncertain writes without retrying them. Ollama keeps the caller's question and completed results through the full chain, including when retrying without tools (#1004).
+- Modular pipeline tool continuations keep the call's Agent prompt and tool list instead of the pipeline or global LLM defaults, and a tool called from a continuation is now spoken (its `speak` text) or returned to the model like a first-level tool result, in streaming and file TTS modes, instead of being dropped (#1004). Follow-up tools are limited to three runs per tool from the caller's turn; at the limit the model answers without tools and further calls are recorded as `blocked`. Follow-up dispatch and speech stop once the caller speaks again or cleanup starts, a follow-up `hangup_call` gets the same end-of-call intent check as one from the caller's turn, and a failed tool result without its own message is no longer described to the model as a success.
+- Stabilize Admin tests for proposal expiry and private wait details by controlling when the proposal becomes due and refreshing the simulated observation on each read.
+- Keep Add/Replace secret editors open when clicked before passive effects run, while still remasking accepted credentials before paint.
 - Modular provider creation and editor controls preserve the selected role through key edits and apply the capability suffix on save, distinguishing adapters such as Deepgram STT and Local LLM from full agents. Local pipeline roles can coexist with a Local full agent while preserving the full-agent singleton restriction. Gnani credential guidance matches the OpenAI-compatible LLM probe, points to the available **Test Connection** control, and requires engine recreation before calls after environment changes.
 - The Admin connection test for Gnani Evon sends one short chat request to its configured model. Evon does not expose a model-list endpoint.
 
@@ -28,6 +54,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Assess upgrade preparation credentials from the running engine and dotenv facts, keep unused provider ambiguity local, and resolve supported provider families and default endpoints consistently in CLI and Admin reports.
 
 - Re-pin the CI recovery-identity baseline to the published 8.0.0 commit after the squash merge and report a readable error when the baseline is not an ancestor of the target; the release-alignment test now allows `[Unreleased]` entries between releases.
+- Outbound dialer post-answer safety-net channel variable writes now use tri-state ARI status verification (`ARIClient.set_channel_var_result`) with a two-second elapsed reconciliation budget after each required variable's initial POST and one shared two-second window across recoverable/optional writes before AMD, covering follow-up reads and at most one retry POST per variable; initial POSTs retain their existing transport deadlines (#614). Required variables (`AAVA_OUTBOUND`, `AAVA_ATTEMPT_ID`, Agent routing `AI_AGENT`/`AI_CONTEXT`, `AAVA_VM_ENABLED`, and `AAVA_CONSENT_ENABLED`/`AAVA_CONSENT_TIMEOUT`/`AAVA_CONSENT_PLAYBACK` when consent is enabled — with explicit read-back confirmation on `AAVA_CONSENT_ENABLED="1"`) fail closed without entering AMD or starting an AI session when rejected or unconfirmed; only confirmed channel disappearance aborts fail-closed across all tiers (HTTP `404` alone is not proof); claimed HUMAN sessions seed recoverable metadata (`AAVA_CAMPAIGN_ID`, `AAVA_LEAD_ID`, `AAVA_OUTBOUND_PHONE`) and the attempt ID from their current local owner before registration, even if the outbound-flag GET fails. Other outbound attach paths can hydrate missing metadata from attempt state or SQLite when attach-time variable reads complete; an existing read exception, including malformed JSON in a successful ARI response, can skip that later fallback while attach continues without unseeded fields. On `outbound_amd` return, the engine now recovers attempt and campaign `agent_routing_method` metadata across restarts, enforces enabled consent fail-closed against `skipped`/empty results, verifies HUMAN routing refresh before attach, and routes `continueInDialplan` rejections and `consent_denied`/`consent_timeout` through idempotent terminal cleanup with hangup retries. HUMAN attachment and MACHINE actions atomically claim the current active lead and unfinished attempt before proceeding; acknowledged cancellation or replacement prevents those actions without rewriting that lead. Committed claims protect their action from concurrent cancellation and stale cleanup. Claims bind the actual channel, follow session or terminal-persistence ownership, and clear with terminal completion. A restart does not replay an uncertain claimed action; foreign claims remain protected until the claimed channel is independently confirmed absent. Classified ARI writes and read-back logs omit echoed response bodies and exception traces while preserving status and internal channel-loss proof. The routing-snapshot migration/backfill and nullable action-owner column must succeed before the store is ready to lease leads; transient initialization locks receive bounded retries, and a later lookup can retry initialization on the same cached configured store. The safety-net and recovery log messages added here record variable names and ARI status codes, not variable values, phone numbers, or lead names; the existing `Outbound originate` INFO log still includes the dialed endpoint.
+  Bounded background claim scans rotate through recovery work without blocking dispatch
+  or local terminal retries. Failed initialization of the same configured Store retries
+  off the Engine event loop with backoff, and Admin requests share one in-flight Store
+  lookup. Operator Ignore/Retry actions refuse live claims; completed attempts preserve
+  their recorded channel for terminal receipt checks. Required read-back keeps polling
+  within its existing deadline after an indeterminate retry, without another POST.
+  Claimed HUMAN outcomes remain based on Session state when History persistence fails;
+  History links are added only when available.
 - Return array and scalar responses from in-call HTTP tools with `return_raw_json` to the model instead of reporting the lookup as failed, including bounded response data in Google Live and modular pipeline continuations.
 
 ## [8.0.0] - 2026-12-06

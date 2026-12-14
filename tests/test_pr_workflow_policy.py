@@ -1,5 +1,10 @@
+import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 
+import pytest
 import yaml
 
 
@@ -112,3 +117,180 @@ def test_targeted_codex_review_separates_untrusted_request_and_credentials() -> 
             if step.get("uses", "").startswith("actions/checkout@"):
                 assert step["with"]["ref"] == "${{ github.sha }}"
                 assert step["with"]["persist-credentials"] == "false"
+
+
+def _ci_shell(job):
+    workflow = _load_yaml(ROOT / ".github/workflows/ci.yml")
+    return workflow["jobs"][job]["steps"][-1]["run"]
+
+
+def _fixture_env():
+    # Both the test setup and the workflow shell run Git. Inherited repository
+    # paths, index overrides and hooks must never redirect fixture operations.
+    return {"PATH": os.environ["PATH"], "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+
+
+def _git(repo, *args):
+    return subprocess.check_output(
+        ["git", "-c", "user.name=Fixture", "-c", "user.email=ci@example.invalid",
+         "-c", "commit.gpgsign=false", *args],
+        cwd=repo, env=_fixture_env(), text=True,
+    ).strip()
+
+
+def _classify(repo, base, after, **overrides):
+    output = repo / "classification"
+    output.write_text("")
+    env = dict(_fixture_env(), RUNNER_TEMP=str(repo), GITHUB_OUTPUT=str(output),
+               BASE_SHA=base, AFTER_SHA=after, HEAD_SHA="", EVENT_NAME="push", FORCE_FULL="false")
+    env.update(overrides)
+    subprocess.run(["bash", "-c", _ci_shell("changes")], cwd=repo, env=env, check=True)
+    return output.read_text().strip()
+
+
+def test_fixture_ignores_callers_git_environment(tmp_path, monkeypatch):
+    caller = tmp_path / "caller"
+    fixture = tmp_path / "fixture"
+    caller.mkdir()
+    fixture.mkdir()
+    _git(caller, "init", "-q")
+    monkeypatch.setenv("GIT_DIR", str(caller / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(caller))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(caller / ".git/index"))
+    monkeypatch.setenv("GIT_OBJECT_DIRECTORY", str(caller / ".git/objects"))
+
+    _git(fixture, "init", "-q")
+    assert (fixture / ".git").is_dir()
+    _git(fixture, "commit", "-qm", "base", "--allow-empty")
+    base = _git(fixture, "rev-parse", "HEAD")
+    (fixture / "GOVERNANCE.md").write_text("Policy")
+    _git(fixture, "add", "GOVERNANCE.md")
+    _git(fixture, "commit", "-qm", "prose")
+    head = _git(fixture, "rev-parse", "HEAD")
+    assert _classify(fixture, base, head) == "code=false"
+    assert not (caller / ".git/index").exists()
+    assert not (caller / ".git/objects" / head[:2] / head[2:]).exists()
+
+
+def test_classify_tested_merge_and_pushes(tmp_path):
+    # Exercise the real workflow with immutable commits, including a rename
+    # from a product input to an otherwise safe documentation path.
+    def commit(message):
+        _git(tmp_path, "add", "--", "docs", "GOVERNANCE.md")
+        _git(tmp_path, "commit", "-qm", message)
+        return _git(tmp_path, "rev-parse", "HEAD")
+
+    _git(tmp_path, "init", "-q", "-b", "base")
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    schema = docs / "contract.json"
+    schema.write_text("{}")
+    guide = tmp_path / "GOVERNANCE.md"
+    guide.write_text("Original")
+    base = commit("initial")
+    _git(tmp_path, "checkout", "-qb", "topic")
+    guide.write_text("Revised")
+    head = commit("prose")
+    _git(tmp_path, "checkout", "-q", "base")
+    _git(tmp_path, "merge", "--no-ff", "-qm", "merge", head)
+    merge = _git(tmp_path, "rev-parse", "HEAD")
+    assert _classify(tmp_path, base, merge, EVENT_NAME="pull_request", HEAD_SHA=head) == "code=false"
+    assert _classify(tmp_path, base, merge, EVENT_NAME="pull_request", HEAD_SHA=base) == "code=true"
+    assert _classify(tmp_path, head, merge, EVENT_NAME="pull_request", HEAD_SHA=head) == "code=true"
+    assert _classify(tmp_path, base, merge, FORCE_FULL="true") == "code=true"
+    assert _classify(tmp_path, merge, merge) == "code=true"
+    assert _classify(tmp_path, "0" * 40, merge) == "code=true"
+    assert _classify(tmp_path, base, merge, EVENT_NAME="workflow_dispatch") == "code=true"
+    schema.rename(docs / "MILESTONE_HISTORY.md")
+    renamed = commit("rename")
+    assert _classify(tmp_path, merge, renamed) == "code=true"
+
+
+def test_prose_list_and_contract_consumers(tmp_path):
+    policy = _load_yaml(ROOT / ".github/workflows/regression-hardening.yml")
+    prose = policy["on"]["push"]["paths-ignore"]
+    assert prose and all((ROOT / path).is_file() for path in prose)
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "commit", "-qm", "base", "--allow-empty")
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    for name in prose:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("Docs")
+        _git(tmp_path, "add", "--", name)
+    _git(tmp_path, "commit", "-qm", "prose")
+    head = _git(tmp_path, "rev-parse", "HEAD")
+    assert _classify(tmp_path, base, head) == "code=false"
+    for name in ("docs/local-ai-server/protocol.schema.json", "docs/api/v1.md", "docs/ava-bot.md",
+                 "admin_ui/frontend/src/content/call-ava.md", "docs/call-ava.md", "README.md",
+                 "docs/releases/v8.0.0.md", "docs/new.md", "src/engine.py", "GOVERNANCE.md\nother.md"):
+        assert name not in prose
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("Changed")
+        _git(tmp_path, "add", "--", name)
+        _git(tmp_path, "commit", "-qm", "add contract")
+        candidate = _git(tmp_path, "rev-parse", "HEAD")
+        assert _classify(tmp_path, head, candidate) == "code=true", name
+        head = candidate
+
+
+@pytest.mark.parametrize("code,changes,job,image,final,expected", [
+    ("false", "success", "skipped", "skipped", "true", 0),
+    ("", "success", "skipped", "skipped", "true", 1),
+    ("invalid", "success", "success", "success", "true", 1),
+    ("false", "failure", "skipped", "skipped", "true", 1),
+    ("false", "success", "cancelled", "skipped", "true", 1),
+    ("true", "success", "skipped", "success", "true", 1),
+    ("true", "success", "success", "skipped", "true", 1),
+    ("true", "success", "success", "skipped", "false", 0),
+    ("true", "success", "success", "success", "true", 0),
+])
+def test_pr_gate_outcomes(tmp_path, code, changes, job, image, final, expected):
+    env = dict(os.environ, CODE_CHANGED=code, CHANGES_RESULT=changes, DOCS_RESULT="success",
+               BUILD_RESULT=job, BACKEND_RESULT=job, FRONTEND_RESULT=job, CLI_RESULT=job,
+               IMAGE_SIZE_RESULT=image, FINAL_VALIDATION_REQUIRED=final,
+               GITHUB_STEP_SUMMARY=str(tmp_path / "summary"))
+    result = subprocess.run(["bash", "-c", _ci_shell("pr-gate")], cwd=tmp_path, env=env)
+    assert result.returncode == expected
+
+
+def test_main_push_retains_recovery_checks_and_profiles_both_suites():
+    workflows = ROOT / ".github/workflows"
+    ci = _load_yaml(workflows / "ci.yml")
+    fallback = _load_yaml(workflows / "regression-hardening.yml")
+    assert ci["on"]["push"] == {"branches": ["main", "release/*"]}
+    assert fallback["on"]["push"]["branches"] == ["release/*"]
+    assert "workflow_dispatch" in fallback["on"]
+
+    def commands(workflow, job):
+        return [step["run"].strip() for step in workflow["jobs"][job]["steps"] if "run" in step]
+
+    root = commands(ci, "build")
+    shadow = commands(fallback, "python")
+    probes = "pytest -q cli/internal/updatepreflight/probe_test.py cli/internal/updatepreflight/external_storage_test.py"
+    assert root.count(probes) == 1
+
+    def coverage_suite(group):
+        assert "python scripts/ci_coverage_summary.py" in group
+        suite, = (step for step in group if step.startswith("pytest ") and step != probes)
+        assert "--cov-fail-under=26.5" in suite and "--cov-report=json" in suite
+        return suite
+
+    assert coverage_suite(root).replace(" --durations=30", "") == coverage_suite(shadow)
+    assert any("--durations=30" in step for step in root)
+    assert any("--durations=30" in step for step in commands(ci, "admin-backend-tests"))
+    assert set(commands(fallback, "docker-build")) <= set(commands(ci, "image-size"))
+    assert set(commands(fallback, "cli")) <= set(commands(ci, "cli-cross-compile"))
+    frontend = commands(ci, "admin-frontend-tests")
+    assert {"npm ci", "npm test", "npm run build"} <= set(frontend)
+
+
+@pytest.mark.parametrize("percent, expected", [(59, "below"), (60, "meets"), (73, "meets")])
+def test_local_coverage_target_is_reporting_only(tmp_path, percent, expected):
+    (tmp_path / "coverage.json").write_text(json.dumps({"totals": {"percent_covered": percent}}))
+    (tmp_path / ".coveragerc").write_text("[report]\nfail_under = 60\n")
+    report = tmp_path / "summary"
+    subprocess.run([sys.executable, str(ROOT / "scripts/ci_coverage_summary.py")], cwd=tmp_path,
+                   env=dict(os.environ, GITHUB_STEP_SUMMARY=str(report)), check=True)
+    assert f"{expected} the local coverage target of 60%" in report.read_text()

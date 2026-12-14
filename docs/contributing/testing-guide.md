@@ -31,13 +31,14 @@ pytest tests/ --cov=src --cov-report=term-missing
 
 ## CI Integration
 
-CI runs for pull requests targeting `main` and pushes to `main`.
-Regression Hardening runs after pushes to `main` and can also run manually.
+CI runs for pull requests and pushes targeting `main` and `release/*`.
+The [PR workflow](PULL_REQUEST_WORKFLOW.md) describes the prose exception and final builds.
+For a supervised offline call run see the [SIP pilot](../../tests/qualification/sip_pilot/README.md).
 
 | Workflow | File | What It Does |
 |----------|------|-------------|
-| CI | `.github/workflows/ci.yml` | Python tests, coverage gate (~28% baseline), Docker image size checks, Trivy scan |
-| Regression Hardening | `.github/workflows/regression-hardening.yml` | CLI build, Admin UI build, Docker compose validation |
+| CI | `.github/workflows/ci.yml` | Core and Admin tests, production frontend build, native Go tests and build, release cross-builds, Docker qualification and coverage |
+| Regression Hardening | `.github/workflows/regression-hardening.yml` | Manual fallback or release branch push only. Repeats root coverage, CLI tests and build, frontend tests and build, and two image builds |
 
 CI must pass before PRs can be merged.
 
@@ -135,7 +136,12 @@ When adding a new feature or tool:
 
 ## Coverage
 
-Current coverage is ~28%. The CI gate enforces a baseline threshold. Help us increase it!
+Both full root jobs enforce 26.5% on the same source selection. The summary also compares
+coverage with the local 60% target from `.coveragerc` for information. Neither figure
+grades partial selections or the separate Admin suite. In CI the core and Admin backend
+test logs each list the 30 slowest setup, call or teardown phases. Review these across
+multiple runs before proposing parallel groups. Keep the suites intact until a shadow
+comparison shows identical collected tests, outcomes and combined coverage.
 
 **High-value areas for new tests:**
 - `src/tools/telephony/` — transfer, voicemail, hangup tools

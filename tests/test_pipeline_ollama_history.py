@@ -115,3 +115,70 @@ async def test_generate_initializes_and_retains_resolved_prompt(options, context
         assert len(captured[-1]) == 10
     finally:
         await adapter.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_reply", ["", "Checking the next step."])
+async def test_full_tool_chain_retains_caller_and_every_result_with_replayed_history(tool_reply):
+    """The last, tools-disabled continuation still needs the question and all four results."""
+    adapter = OllamaLLMAdapter(SimpleNamespace())
+    sent = []
+    response = SimpleNamespace(
+        status=200,
+        json=AsyncMock(return_value={"message": {"content": tool_reply}}),
+    )
+
+    def post(url, **kwargs):
+        sent.append(copy.deepcopy(kwargs["json"]))
+        return MagicMock(__aenter__=AsyncMock(return_value=response), __aexit__=AsyncMock(return_value=None))
+
+    adapter._session = SimpleNamespace(closed=False, post=post, close=AsyncMock())
+    history = _history(8, system=False)
+    question = "Verify my PIN, read my messages, then tell me what needs a reply."
+    options = {"system_prompt": "Call instructions", "tools": []}
+    try:
+        await adapter.generate("chain", question, {"prior_messages": history}, options)
+        history.append({"role": "user", "content": question})
+        for invocation in ("a1", "b1", "c1", "d1"):
+            if tool_reply:
+                history.append({"role": "assistant", "content": tool_reply})
+            history.extend([
+                {"role": "assistant", "content": None, "tool_calls": [{"id": invocation, "type": "function"}]},
+                {"role": "tool", "content": f"Result {invocation}", "tool_call_id": invocation},
+            ])
+            await adapter.generate("chain", "", {"prior_messages": history}, options)
+
+        messages = sent[-1]["messages"]
+        assert len(messages) <= 10
+        assert messages[0] == {"role": "system", "content": "Call instructions"}
+        assert {"role": "user", "content": question} in messages
+        for invocation in ("a1", "b1", "c1", "d1"):
+            assert sum(f"The tool returned: Result {invocation}" in m["content"] for m in messages) == 1
+        assert not any(m["role"] == "assistant" and not m["content"] for m in messages)
+        assert "tools" not in sent[-1]
+    finally:
+        await adapter.stop()
+
+
+@pytest.mark.asyncio
+async def test_repeated_caller_question_remains_the_latest_user_turn():
+    adapter = OllamaLLMAdapter(SimpleNamespace())
+    sent = []
+    response = SimpleNamespace(status=200, json=AsyncMock(return_value={"message": {"content": "Answer"}}))
+
+    def post(url, **kwargs):
+        sent.append(copy.deepcopy(kwargs["json"]["messages"]))
+        return MagicMock(__aenter__=AsyncMock(return_value=response), __aexit__=AsyncMock(return_value=None))
+
+    adapter._session = SimpleNamespace(closed=False, post=post, close=AsyncMock())
+    question = "Please repeat that."
+    history = []
+    try:
+        for _ in range(8):
+            await adapter.generate("repeated", question, {"prior_messages": history}, {})
+            history.extend([{"role": "user", "content": question}, {"role": "assistant", "content": "Answer"}])
+        assert len(sent[-1]) == 10
+        assert sent[-1][-1] == {"role": "user", "content": question}
+        assert sum(m == {"role": "user", "content": question} for m in sent[-1]) == 5
+    finally:
+        await adapter.stop()

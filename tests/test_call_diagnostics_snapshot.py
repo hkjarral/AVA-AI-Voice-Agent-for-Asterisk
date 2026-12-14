@@ -191,6 +191,8 @@ def test_setup_finalizer_recaptures_effective_provider_and_audio_profile():
 @pytest.mark.asyncio
 async def test_stasis_setup_failure_has_an_initial_diagnostics_snapshot():
     engine = Engine.__new__(Engine)
+    engine._outbound_attempt_meta_by_attempt_id = {}
+    engine._outbound_attempt_meta_by_channel_id = {}
     engine.config = SimpleNamespace(
         default_provider="google_live",
         audio_transport="audiosocket",

@@ -1,0 +1,9 @@
+[
+  {"id": "canonical", "name": "openai", "select": "openai_llm", "key": true, "admin": "ready", "engine": "start", "config": {"enabled": true, "api_key_env": "SUMMARY_TEST_KEY"}},
+  {"id": "role", "name": "openai_llm", "select": "openai_llm", "key": true, "admin": "ready", "engine": "start", "config": {"type": "openai", "enabled": true, "api_key_env": "SUMMARY_TEST_KEY"}},
+  {"id": "custom", "name": "billing_llm", "select": "billing_llm", "key": true, "admin": "ready", "engine": "start", "config": {"type": "openai", "enabled": true, "api_key_env": "SUMMARY_TEST_KEY"}},
+  {"id": "disabled", "name": "billing_llm", "select": "billing_llm", "key": true, "admin": "disabled", "engine": "disabled", "config": {"type": "openai", "enabled": false, "api_key_env": "SUMMARY_TEST_KEY"}},
+  {"id": "no-key", "name": "billing_llm", "select": "billing_llm", "key": false, "admin": "credential_missing", "engine": "unavailable", "config": {"type": "openai", "enabled": true, "api_key_env": "SUMMARY_TEST_KEY"}},
+  {"id": "deleted", "name": "backup_llm", "select": "removed_llm", "key": true, "admin": "absent", "engine": "unavailable", "config": {"type": "openai", "enabled": true, "api_key_env": "SUMMARY_TEST_KEY"}},
+  {"id": "wrong-role", "name": "billing_tts", "select": "billing_tts", "key": true, "admin": "absent", "engine": "not an LLM", "config": {"type": "openai", "enabled": true, "api_key_env": "SUMMARY_TEST_KEY"}}
+]

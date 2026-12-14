@@ -529,12 +529,10 @@ def ingress_engine(*, vertex=False, enabled=True, enhanced=False, rate=16000):
     e.audio_socket_server = None
     e._pipeline_forced = {}
     e._pipeline_queues = {}
-    e._resample_state_pipeline16k = {}
-    e._resample_state_vad8k = {}
     e.audio_capture.append_pcm16 = lambda *a: None
     e._observe_no_input_audio = AsyncMock()
     e._consume_attended_transfer_screening_audio = lambda *a: False
-    e._encode_for_provider = lambda call_id, name, p, pcm, hz: (pcm, 'slin16', hz)
+    e._encode_for_provider = lambda session, name, p, pcm, hz: (pcm, 'slin16', hz)
     e.streaming_playback_manager.is_stream_active = lambda _: True
     e.vad_manager = None
     if enhanced:

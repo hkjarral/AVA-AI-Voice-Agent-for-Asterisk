@@ -1330,7 +1330,7 @@ class FasterWhisperSTTBackend:
             try:
                 self.model = WhisperModel(self.model_size, **model_options)
             except ProxyError:
-                # Hub 1.x uses HTTPX, while Faster-Whisper 1.0.3 catches Requests errors.
+                # Hub 1.x propagates HTTPX proxy errors through Faster-Whisper.
                 logging.warning(
                     "Faster-Whisper model download proxy failed, retrying with the local cache"
                 )

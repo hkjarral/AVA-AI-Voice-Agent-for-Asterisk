@@ -190,7 +190,7 @@ def test_cancel_keeps_real_session_and_password_rotation_guards_before_docker(se
         username='synthetic-admin',hashed_password='synthetic-unused',must_change_password=rotation))
     app = FastAPI()
     app.include_router(system.router,prefix='/api/system',dependencies=[Depends(auth.get_current_user)])
-    token = auth.jwt.encode({'sub':subject},auth.SECRET_KEY,algorithm=auth.ALGORITHM)
+    token = auth.create_access_token({'sub': subject})
     result = TestClient(app).post('/api/system/updates/jobs/'+JOB+'/cancel',
         json={'expected_state':control.state_hash(job)},headers={'Authorization':'Bearer '+token})
     assert result.status_code == status

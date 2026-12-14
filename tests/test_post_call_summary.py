@@ -1,4 +1,6 @@
 import asyncio
+import json
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -190,3 +192,40 @@ async def test_summary_timeout_still_closes_one_shot_component():
 
     assert result.status == "timeout"
     assert events[-2:] == [("close", "post-call-summary:call-4"), "stop"]
+
+
+# The same saved settings and independent expectations drive the Admin catalog tests.
+SUMMARY_CASES = json.loads((Path(__file__).resolve().parents[1] / "tests/fixtures/summary_providers.json").read_text())
+
+
+@pytest.mark.parametrize("case", SUMMARY_CASES, ids=lambda case: case["id"])
+@pytest.mark.asyncio
+async def test_saved_summary_instance_factory(case, monkeypatch):
+    import src.pipelines.orchestrator as runtime
+
+    monkeypatch.delenv("SUMMARY_TEST_KEY", raising=False)
+    monkeypatch.setenv("BILLING_API_KEY", "wrong-instance")
+    if case["key"]:
+        monkeypatch.setenv("SUMMARY_TEST_KEY", "scoped-value")
+    settings = case["config"]
+    events = []
+
+    def offline_adapter(key, app, provider, options):
+        assert key == case["select"]
+        assert provider.api_key == "scoped-value"
+        return _RecordingLLM(key, events)
+
+    # Keep real registration, role checks, credential resolution and shutdown.
+    monkeypatch.setattr(runtime, "OpenAILLMAdapter", offline_adapter)
+    pipeline = PipelineOrchestrator(_app_config({case["name"]: settings}))
+    request = pipeline.generate_once(component_key=case["select"], call_id="summary:contract",
+                                     transcript="hello", system_prompt="Summarize.",
+                                     max_words=50, timeout_sec=1)
+    if case["engine"] != "start":
+        with pytest.raises(PipelineOrchestratorError, match=case["engine"]):
+            await request
+        assert events == []
+        return
+    text, _ = await request
+    assert text == "Concise result"
+    assert [e[0] if isinstance(e, tuple) else e for e in events] == ["start", "open", "generate", "close", "stop"]

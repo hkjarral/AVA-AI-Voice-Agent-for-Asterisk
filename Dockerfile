@@ -31,7 +31,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN apt-get -o Acquire::Retries=5 update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tzdata \
     && apt-get install -y --no-install-recommends --only-upgrade \
+        libc6 libc-bin bsdutils libblkid1 libmount1 libsmartcols1 libuuid1 mount util-linux util-linux-extra \
         zlib1g libzstd1 libpam0g libpam-modules libpam-modules-bin libpam-runtime \
+    && for package in libc6 libc-bin; do \
+        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$package")" ge '2.36-9+deb12u15' || exit 1; \
+    done \
+    && for package in bsdutils libblkid1 libmount1 libsmartcols1 libuuid1 mount util-linux util-linux-extra; do \
+        minimum='2.38.1-5+deb12u4'; \
+        if [ "$package" = bsdutils ]; then minimum="1:$minimum"; fi; \
+        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$package")" ge "$minimum" || exit 1; \
+    done \
     && for requirement in \
         'zlib1g=1:1.2.13.dfsg-1+deb12u1' \
         'libzstd1=1.5.4+dfsg2-5+deb12u1' \
@@ -65,6 +74,11 @@ RUN groupadd -g ${ASTERISK_GID} asterisk || true \
 
 # Copy the virtual environment from builder
 COPY --from=builder /opt/venv /opt/venv
+# WebRTC VAD still needs pkg_resources. Refresh both vendored tool copies.
+RUN /usr/local/bin/python -m pip install --no-cache-dir --no-deps setuptools==80.10.2 && \
+    /opt/venv/bin/python -m pip install --no-cache-dir --no-deps setuptools==80.10.2 && \
+    /opt/venv/bin/python -m pip check && \
+    /opt/venv/bin/python -c "import webrtcvad; webrtcvad.Vad(2)"
 
 # Copy application source code
 COPY --chown=appuser:appuser src/ ./src

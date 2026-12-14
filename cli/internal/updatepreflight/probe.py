@@ -49,6 +49,15 @@ G = 1024**3
 
 # Keep source out of argv: per-argument exec limits can be smaller than ARG_MAX.
 STDIN_BOOTSTRAP = "import sys; EMBEDDED_SOURCE=sys.stdin.read(); exec(compile(EMBEDDED_SOURCE, '<aava-update-preflight>', 'exec'))"
+# lxcfs reports the reader's memory cgroup even through a bind mount. Limit
+# this single Python process before loading the probe, leaving RAM visible.
+MEASURE_BOOTSTRAP = (
+    "import resource; "
+    "limits = resource.getrlimit(resource.RLIMIT_AS); "
+    "cap = min([64 * 1024**2] + [v for v in limits if v != resource.RLIM_INFINITY]); "
+    "resource.setrlimit(resource.RLIMIT_AS, (cap, cap)); "
+    + STDIN_BOOTSTRAP
+)
 
 
 class Refusal(Exception):
@@ -834,9 +843,9 @@ def measure_web(info, project):
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
         "--pids-limit=32",
-        "--memory=64m",
         "--entrypoint=python3",
     ]
+    bounded = base + ["--memory=64m"]
     mounts = [
         "--mount",
         "type=bind,src=" + project + ",dst=/project,readonly",
@@ -853,7 +862,7 @@ def measure_web(info, project):
         try:
             mounts += ["--mount", "type=bind,src=" + info["DockerRootDir"] + "/" + EXTERNAL_EVIDENCE + ",dst=/evidence,readonly"]
             storage_args = ["--storage-info", json.dumps({key: info[key] for key in ("ID", "DockerRootDir", "Containerd")})]
-            discovery = json.loads(helper_command(base + ["--user=0:0"] + mounts + [
+            discovery = json.loads(helper_command(bounded + ["--user=0:0"] + mounts + [
                 image, "-c", STDIN_BOOTSTRAP, "--helper", "storage-discover", "--expected-id", info["ID"],
             ] + storage_args, external_proof=True))
             evidence = validate_external_evidence(discovery["evidence"], info)
@@ -873,7 +882,7 @@ def measure_web(info, project):
             mounts, storage_args, evidence = original_mounts, [], None
     def measurement():
         return json.loads(helper_command(base + ["--user=0:0"] + mounts +
-            [image, "-c", STDIN_BOOTSTRAP, "--helper", "measure", "--expected-id", info["ID"],
+            [image, "-I", "-S", "-c", MEASURE_BOOTSTRAP, "--helper", "measure", "--expected-id", info["ID"],
              "--host-project", project, "--host-docker-root", info["DockerRootDir"]] + storage_args, external_proof=evidence is not None))
     try:
         measured = measurement()
@@ -904,7 +913,7 @@ def measure_web(info, project):
         group_args = [a for group in groups for a in ["--group-add", str(group)]]
         writer = json.loads(
             command(
-                base
+                bounded
                 + ["--user=" + str(uid) + ":" + str(gid)]
                 + group_args
                 + ["--mount", "type=bind,src=" + project + ",dst=/project"]

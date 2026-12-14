@@ -277,12 +277,22 @@ class OllamaLLMAdapter(LLMComponent):
                 if role == "system":
                     continue  # System already handled above
                 elif role == "tool":
-                    if context.get("quoted_knowledge_result"):
+                    # A continuation resends the chain. Siblings in one response can have
+                    # different speech policies, including ordinary and internal results.
+                    result_key = (pm.get("tool_call_id"), str(content))
+                    seen_results = session_state.setdefault("tool_results_seen", set())
+                    if result_key[0]:
+                        if result_key in seen_results:
+                            continue
+                        seen_results.add(result_key)
+                    kinds = context.get("tool_result_kinds")
+                    kind = kinds.get(result_key[0]) if kinds is not None else None
+                    if kind == "quoted_knowledge_result" or (kinds is None and context.get("quoted_knowledge_result")):
                         # The local chat compatibility path uses user messages for tool
                         # outputs. Keep untrusted quoted material out of system instructions.
                         messages.append({"role": "user", "content": f"Quoted search_knowledge result: {content}"})
                         continue
-                    if context.get("internal_notification"):
+                    if kind == "internal_notification" or (kinds is None and context.get("internal_notification")):
                         messages.append({
                             "role": "user",
                             "content": f"{INTERNAL_NOTIFICATION_INSTRUCTIONS}\nInternal tool outcome: {content}",
@@ -290,12 +300,8 @@ class OllamaLLMAdapter(LLMComponent):
                         continue
                     # Convert tool result to a user-style message Ollama understands
                     tool_content = content or "Tool executed successfully."
-                    # Add as assistant message first acknowledging the tool was called
-                    messages.append({
-                        "role": "assistant", 
-                        "content": "I have the information from the tool."
-                    })
-                    # Then add the result as user message with VERY explicit instructions
+                    # Keep one entry per result. Synthetic acknowledgements would evict the
+                    # caller and early results from the bounded four-tool continuation.
                     messages.append({
                         "role": "user",
                         "content": f"[SYSTEM] The tool returned: {tool_content}\n\nNow say this information to the caller in a natural way. Do not add extra commentary."
@@ -380,8 +386,10 @@ class OllamaLLMAdapter(LLMComponent):
                             model=model,
                         )
                         session_state["tools_failed"] = True
-                        # Remove the user message we just added and retry
-                        messages.pop()
+                        # Only an actual transcript will be appended again on retry.
+                        # The retained result is already marked seen and must stay in history.
+                        if transcript and transcript.strip():
+                            messages.pop()
                         return await self.generate(call_id, transcript, context, options)
                     return LLMResponse(text="I'm having trouble connecting right now. Please try again.")
                 
@@ -424,8 +432,10 @@ class OllamaLLMAdapter(LLMComponent):
                 
                 logger.debug("Ollama response preview", call_id=call_id, preview=text[:80] if text else "(tool call only)")
 
-                # Add assistant response to history
-                messages.append({"role": "assistant", "content": text})
+                # Tool-only replies carry no dialogue to retain. Empty entries would consume
+                # the history window without giving later continuations any information.
+                if text:
+                    messages.append({"role": "assistant", "content": text})
                 
                 return LLMResponse(
                     text=text,

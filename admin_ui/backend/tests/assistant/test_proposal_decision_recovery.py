@@ -229,9 +229,7 @@ def _wait(path):
         time.sleep(0.01)
 
 
-def _process_requests(
-    site, actions, *, crash=None, pause=None, ready=None, paused=None
-):
+def _process_requests(site, actions, *, crash=None, pause=None, paused=None):
     children = []
     root = site["root"]
     env = {
@@ -272,8 +270,6 @@ def _process_requests(
                 p.poll() is None for p in children
             ), "local decision worker did not start"
             time.sleep(0.02)
-        if ready:
-            ready()
         (root / "start").touch()
         if pause:
             _wait(root / "paused")
@@ -452,32 +448,24 @@ def test_real_expiry_worker_races_a_separate_mounted_decision(
     from assistant import proposals
     from services.revisions import RevisionStore
 
-    def arm():
-        deadline = datetime.now(timezone.utc) + timedelta(seconds=1.5)
-        with RevisionStore()._connect() as db:
-            db.execute(
-                "UPDATE proposals SET expires_at=? WHERE id=?",
-                (deadline.isoformat(), site["item"]["id"]),
-            )
-
     def sweep():
+        # Only make the proposal due once the worker is paused at the chosen
+        # boundary. An earlier deadline can expire during the worker's own read.
+        deadline = datetime.now(timezone.utc) - timedelta(seconds=1)
         with RevisionStore()._connect() as db:
-            (expiry,) = db.execute(
-                "SELECT expires_at FROM proposals WHERE id=?", (site["item"]["id"],)
-            ).fetchone()
             (n,) = db.execute(
                 "SELECT count(*) FROM proposal_decisions WHERE id=?",
                 (site["item"]["id"],),
             ).fetchone()
-        assert n == (0 if expired else 1)
-        remaining = (
-            datetime.fromisoformat(expiry) - datetime.now(timezone.utc)
-        ).total_seconds()
-        if remaining > 0:
-            time.sleep(remaining + 0.01)
+            assert n == (0 if expired else 1)
+            updated = db.execute(
+                "UPDATE proposals SET expires_at=? WHERE id=? AND state='pending'",
+                (deadline.isoformat(), site["item"]["id"]),
+            )
+            assert updated.rowcount == 1
         assert proposals.expire_due() == int(expired)
 
-    (result,) = _process_requests(site, [action], pause=stage, ready=arm, paused=sweep)
+    (result,) = _process_requests(site, [action], pause=stage, paused=sweep)
     assert result["status"] == (409 if expired else 200)
     assert proposals.get(site["item"]["id"])["state"] == (
         "expired" if expired else "approved"

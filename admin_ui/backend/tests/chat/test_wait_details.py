@@ -203,7 +203,8 @@ def test_real_signed_private_response_delivery_guard_and_no_model_memory(
         detail,
         "private_text",
         AsyncMock(
-            return_value=detail.PrivateText(
+            # Each delivery recheck observes the caller again.
+            side_effect=lambda *_: detail.PrivateText(
                 "Caller ID: Synthetic Caller · 15555550123. Ringing for 65 seconds.",
                 detail._clock(),
                 "b" * 64,

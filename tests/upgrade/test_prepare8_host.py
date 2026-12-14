@@ -1,9 +1,80 @@
 import importlib.util
+import os
 from pathlib import Path
 import pytest
 
 spec=importlib.util.spec_from_file_location('prep_host',Path(__file__).parents[2]/'cli/internal/prepare8/host.py')
 host=importlib.util.module_from_spec(spec); spec.loader.exec_module(host)
+
+
+@pytest.mark.parametrize("uid,gid,mode,asterisk_gid,admin,allowed", [
+    (1000, 995, 0o2775, 995, [1000, 1000], True),
+    (1000, 996, 0o2775, 996, [1000, 1000], True),
+    (101000, 101000, 0o700, None, [101000, 101000], True),
+    (1000, 995, 0o2775, None, [1000, 1000], False),
+    (1000, 995, 0o2775, 996, [1000, 1000], False),
+    (1001, 995, 0o2775, 995, [1000, 1000], False),
+    (1000, 995, 0o2775, 995, [1000, 1001], False),
+    (1000, 995, 0o775, 995, [1000, 1000], False),
+    (1000, 995, 0o2777, 995, [1000, 1000], False),
+    (1000, 0, 0o2775, 0, [1000, 1000], False),
+])
+def test_installer_data_group(monkeypatch,uid,gid,mode,asterisk_gid,admin,allowed):
+    from types import SimpleNamespace
+    def account(name):
+        assert name == 'asterisk'
+        if asterisk_gid is None:
+            raise KeyError(name)
+        return SimpleNamespace(pw_gid=asterisk_gid)
+    monkeypatch.setattr(host.pwd, 'getpwnam', account)
+    info = SimpleNamespace(st_uid=uid, st_gid=gid, st_mode=host.stat.S_IFDIR | mode)
+    if allowed:
+        host.check_data_owner(info, admin)
+    else:
+        with pytest.raises(host.Refused, match="data/ ownership"):
+            host.check_data_owner(info, admin)
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason='requires ownership changes in a temporary fixture')
+def test_root_installer_admits_existing_admin_lock(monkeypatch,tmp_path):
+    from types import SimpleNamespace
+    _,runtime,tool = real_collect_project(monkeypatch,tmp_path)
+    runtime['admin_host_ids'] = [1000,1000]
+    monkeypatch.setattr(host.pwd,'getpwnam',lambda name: SimpleNamespace(pw_gid=996))
+    data = tmp_path/'data'
+    os.chown(data,1000,996)
+    data.chmod(0o2775)
+    directory = host.state_directory(tmp_path,'.agent/updates',1000,create=True)
+    lock = directory/'control.lock'
+    lock.touch()
+    os.chown(lock,1000,1000)
+    options = dict(target_ref='main',target_commit=TARGET,cli_version='7.7.7',
+        selection=dict(schema_version=1,mode='main',ref='main'),tool_identity=tool)
+    assert host.collect(tmp_path,**options)['report']['can_record']
+    assert host.admit(tmp_path,**options)['source_commit']==SOURCE
+    for path in (data, data/'upgrade-prep'):
+        assert (path.stat().st_uid,path.stat().st_gid) == (1000,996)
+    assert lock.stat().st_gid == 1000
+    os.chown(lock,1000,997)
+    with pytest.raises(host.Refused):
+        host.control(tmp_path,1000)
+
+
+def test_collect_names_data_mismatch_before_reservation(monkeypatch,tmp_path):
+    _,runtime,_=real_collect_project(monkeypatch,tmp_path)
+    runtime['admin_host_ids'][0] += 1
+    with pytest.raises(host.Refused,match='data/ ownership'):
+        call_admit(tmp_path,skip_prepare=True)
+    assert not list((tmp_path/'.agent/updates/jobs').iterdir())
+
+
+def test_existing_prep_group_mismatch_is_never_repaired(tmp_path):
+    prep = tmp_path/'data/upgrade-prep'
+    prep.mkdir(parents=True, mode=0o700)
+    before = prep.stat()
+    with pytest.raises(host.Refused, match='data/upgrade-prep ownership'):
+        host.state_directory(tmp_path,'data/upgrade-prep',before.st_uid,create=True,leaf_gid=before.st_gid+1)
+    assert prep.stat().st_gid == before.st_gid
 
 
 def test_real_cli_version_is_required():
@@ -56,7 +127,6 @@ def test_read_tree_is_bound_to_exact_sha(monkeypatch,tmp_path):
 import copy
 import fcntl
 import json
-import os
 
 NOW='2026-12-03T12:00:00Z'
 SOURCE='a'*40

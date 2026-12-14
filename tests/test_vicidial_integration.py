@@ -3662,6 +3662,8 @@ async def test_engine_finalizer_uses_ai_failure_status_for_provider_failure(monk
 @pytest.mark.asyncio
 async def test_stasis_start_exception_requests_forced_caller_hangup():
     engine = Engine.__new__(Engine)
+    engine._outbound_attempt_meta_by_attempt_id = {}
+    engine._outbound_attempt_meta_by_channel_id = {}
     engine.ari_client = SimpleNamespace(
         send_command=AsyncMock(return_value={}),
         answer_channel=AsyncMock(side_effect=RuntimeError("answer failed")),

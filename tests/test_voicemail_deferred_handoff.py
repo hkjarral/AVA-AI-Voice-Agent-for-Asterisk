@@ -30,9 +30,9 @@ PROVIDERS = [OpenAIRealtimeProvider, GrokProvider, DeepgramProvider,
              GoogleLiveProvider, ElevenLabsAgentProvider, LocalProvider]
 
 
-async def setup_call(monkeypatch, provider_name="openai_realtime", *, response=True):
+async def setup_call(monkeypatch, provider_name="openai_realtime", *, response=True, call_id=None):
     engine = _build_engine()
-    session = CallSession(call_id="vm-handoff", caller_channel_id="vm-caller",
+    session = CallSession(call_id=call_id or "vm-handoff", caller_channel_id=call_id or "vm-caller",
                           provider_name=provider_name)
     session.allowed_tools = ["leave_voicemail"]
     session.transfer_active = False
@@ -532,12 +532,8 @@ async def test_cancelled_submitted_continue_records_uncertainty_after_routing_ta
 
 @pytest.mark.parametrize('settlement', ['accepted_before_cleanup', 'accepted_during_cleanup', 'rejected', 'cancelled', 'uncertain'])
 async def test_cleanup_history_and_post_call_share_terminal_outcome(monkeypatch, settlement):
-    engine, session, registry, ctx = await setup_call(monkeypatch)
-    await engine.session_store.remove_call(session.call_id)
-    session.call_id = session.caller_channel_id = 'cleanup-vm-' + settlement
-    ctx.call_id = ctx.caller_channel_id = session.call_id
+    engine, session, registry, ctx = await setup_call(monkeypatch, call_id="cleanup-vm-" + settlement)
     session.conversation_history = [{'role': 'user', 'content': 'Synthetic voicemail request'}]
-    await engine.session_store.upsert_call(session)
     await arm(engine, ctx)
     action = session.pending_deferred_transfer
     completed_state(engine, session, action)

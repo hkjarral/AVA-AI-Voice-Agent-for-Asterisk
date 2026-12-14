@@ -165,3 +165,29 @@ async def test_rtp_server_allowed_remote_hosts_rejects_first_packet():
             pass
         recv_sock.close()
         await server.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("codec,pt", [("ulaw", 0), ("alaw", 8)])
+async def test_g711_wire_payload_and_timestamp_follow_encoded_sample_count(codec, pt):
+    import audioop
+    from unittest.mock import Mock
+
+    server = RTPServer("127.0.0.1", 18080, engine_callback=None, codec=codec)
+    sock = Mock()
+    sock.send.side_effect = len
+    session = RTPSession(call_id="test", local_port=18080, socket=sock,
+                         created_at=0, last_packet_at=0, remote_host="127.0.0.1",
+                         remote_port=19000, timestamp=0xFFFFFFF0)
+    server.sessions["test"] = session
+    for size in (80, 160):
+        payload = bytes(range(size))
+        timestamp = session.timestamp
+        assert await server.send_audio("test", payload)
+        packet = sock.send.call_args.args[0]
+        assert packet[1] == pt
+        assert struct.unpack("!I", packet[4:8])[0] == timestamp
+        assert packet[12:] == payload
+        decode = audioop.ulaw2lin if codec == "ulaw" else audioop.alaw2lin
+        assert server._decode_payload(packet[12:]) == decode(payload, 2)
+        assert session.timestamp == (timestamp + size) & 0xFFFFFFFF

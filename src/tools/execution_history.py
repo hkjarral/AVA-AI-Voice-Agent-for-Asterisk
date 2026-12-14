@@ -522,6 +522,11 @@ async def execute_in_call_tool(tool, parameters, context, name):
             rec.tool_started(invocation, name)
         except Exception:
             logger.debug("Tool stage recording unavailable", tool=name)
+    turn_check = getattr(context, "turn_check", None)
+    if turn_check is not None and not turn_check():
+        if rec:
+            rec.tool_finished(invocation, "skipped")
+        return {"status": "blocked", "error_code": "stale_conversation"}
     try:
         result = await tool.execute(parameters, context)
     except Exception:

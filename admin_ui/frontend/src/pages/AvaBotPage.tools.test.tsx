@@ -139,8 +139,11 @@ it('shows the FreePBX row with its connection badge and opens the three drawer s
     const drawer = await screen.findByRole('dialog', {name: 'Full FreePBX control'});
     for (const name of ['1 · Connect', '2 · What AVA may read', '3 · Changes AVA may propose']) expect(within(drawer).getByRole('heading', {name})).toBeVisible();
     fireEvent.click(within(drawer).getAllByRole('button', {name: 'Close'}).slice(-1)[0]);
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(configure).toHaveFocus();
+    // The drawer leaves the DOM before the Modal effect restores focus.
+    await waitFor(() => {
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(configure).toHaveFocus();
+    });
 });
 
 it('keeps every control from the old Overview, Alerts, Operations and Calling tabs reachable', async () => {

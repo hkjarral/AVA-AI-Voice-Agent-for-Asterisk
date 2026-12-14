@@ -206,9 +206,16 @@ class NoInputWatchdog:
         policy: NoInputPolicy,
         *,
         is_outbound: bool,
+        owner_is_current: Optional[Callable[[], Awaitable[bool]]] = None,
     ) -> bool:
-        """Replace any prior state and start a watchdog when policy applies."""
+        """Replace prior state only while the registering call still owns it."""
+        if owner_is_current is not None and not await owner_is_current():
+            return False
         await self.stop(call_id)
+        # Stopping a prior timer can await cancellation while cleanup or a
+        # replacement admission wins. Do not register this retired owner.
+        if owner_is_current is not None and not await owner_is_current():
+            return False
         if not policy.applies_to(is_outbound=is_outbound):
             logger.info(
                 "Caller inactivity watchdog disabled for call",
