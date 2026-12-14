@@ -24,6 +24,8 @@ class TestPlaybackManager:
     def mock_ari_client(self):
         """Create a mock ARI client."""
         mock_client = MagicMock()
+        mock_client.engine = None
+        mock_client.stop_playback = AsyncMock(return_value=True)
         mock_client.play_audio_via_bridge = AsyncMock(return_value=True)
         mock_client.play_media_on_bridge_with_id = AsyncMock(return_value=True)
         return mock_client
@@ -262,6 +264,7 @@ async def test_only_confirmed_attributed_file_playback_marks_stage(tmp_path, pla
     session = CallSession(call_id="file-test", caller_channel_id="caller", bridge_id="bridge", provider_name="local")
     await store.upsert_call(session)
     ari = MagicMock()
+    ari.engine = None
     ari.play_media_on_channel_with_id = AsyncMock(return_value=True)
     ari.play_media_on_bridge_with_id = AsyncMock(return_value=True)
     manager = PlaybackManager(store, ari, str(tmp_path))
@@ -288,3 +291,21 @@ async def test_only_confirmed_attributed_file_playback_marks_stage(tmp_path, pla
     await manager.on_playback_finished(pid)
     await Engine._on_playback_started(engine, event)
     assert session.stage_events.to_dict()["events"] == block
+
+
+@pytest.mark.asyncio
+async def test_failed_channel_playback_removes_only_owned_file(tmp_path):
+    store = SessionStore()
+    await store.upsert_call(CallSession(call_id="gone", caller_channel_id="gone"))
+    ari = MagicMock()
+    ari.engine = None
+    ari.play_media_on_channel_with_id = AsyncMock(return_value=False)
+    ari.stop_playback = AsyncMock(return_value=True)
+    manager = PlaybackManager(store, ari, str(tmp_path))
+    other = tmp_path / "other.ulaw"
+    other.write_bytes(b"original")
+    assert await manager.play_audio("gone", b"audio", "pipeline-tts", playback_id="pipeline-owned") is None
+    ari.play_media_on_channel_with_id.assert_awaited_once()
+    ari.stop_playback.assert_awaited_once_with("pipeline-owned")
+    assert await store.get_playback("pipeline-owned") is None
+    assert list(tmp_path.iterdir()) == [other]

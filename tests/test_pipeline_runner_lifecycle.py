@@ -1966,3 +1966,75 @@ async def test_pipeline_tool_speak_text_is_said_verbatim_without_continuation(mo
         assert tts.texts == [expected]
     finally:
         await engine._cleanup_call(call_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disconnect", [True, False])
+async def test_ringback_handoff_precedes_channel_write(monkeypatch, disconnect):
+    from src.core.models import CallSession
+
+    engine = _failure_test_engine(monkeypatch, _StubTTS())
+    engine.pipeline_orchestrator._started = True
+    engine.config.barge_in.pipeline_talk_detect_enabled = True
+    engine.ari_client.stop_playback = AsyncMock(return_value=True)
+    session = CallSession(call_id="tone", caller_channel_id="tone")
+    session.pipeline_name = "test"
+    session.connection_audio_playback_id = "ring"
+    await engine.session_store.upsert_call(session)
+    release = asyncio.Event()
+    started = asyncio.Event()
+
+    async def slow_write(*args):
+        started.set()
+        await release.wait()
+        return True
+
+    engine.ari_client.set_channel_var = AsyncMock(side_effect=slow_write)
+    engine._pipeline_runner = AsyncMock()
+    await asyncio.wait_for(engine._ensure_pipeline_runner(session), 0.5)
+    await engine._pipeline_tasks["tone"]
+    engine.ari_client.set_channel_var.assert_not_called()
+    await engine._enable_pipeline_talk_detect(session)
+    await engine._stop_connection_audio(session, reason="first-pipeline-greeting-audio")
+    await asyncio.wait_for(started.wait(), 0.5)
+    await engine._enable_pipeline_talk_detect(session)
+    engine.ari_client.set_channel_var.assert_awaited_once()
+    tasks = list(engine._call_bg_tasks["tone"])
+    if disconnect:
+        session.cleanup_in_progress = True
+    release.set()
+    await asyncio.gather(*tasks)
+    assert bool(session.vad_state["pipeline_talk_detect"].get("enabled")) is not disconnect
+    assert "enabling" not in session.vad_state["pipeline_talk_detect"]
+
+
+@pytest.mark.asyncio
+async def test_pipeline_file_greeting_converts_wideband(monkeypatch):
+    from src.core.models import CallSession
+
+    class Wideband(_StubTTS):
+        async def synthesize(self, call_id, text, options):
+            yield b"\x10\x01" * 1600
+
+    engine = _failure_test_engine(monkeypatch, Wideband())
+    engine.config.downstream_mode = "file"
+    engine.streaming_playback_manager.cleanup_call = AsyncMock()
+    engine.ari_client.set_channel_var = AsyncMock(return_value=True)
+    engine.pipeline_orchestrator._started = True
+    resolution = engine.pipeline_orchestrator.get_pipeline("test")
+    resolution.tts_options["format"] = {"encoding": "linear16", "sample_rate": 16000}
+    played = asyncio.Queue()
+
+    async def play(call_id, audio, kind):
+        await played.put((kind, len(audio)))
+        return "id"
+
+    engine.playback_manager.play_audio = play
+    session = CallSession(call_id="wide", caller_channel_id="wide")
+    session.pipeline_name = "test"
+    await engine.session_store.upsert_call(session)
+    await engine._ensure_pipeline_runner(session, forced=True)
+    try:
+        assert await asyncio.wait_for(played.get(), 2) == ("pipeline-tts-greeting", 800)
+    finally:
+        await engine._cleanup_call("wide")
