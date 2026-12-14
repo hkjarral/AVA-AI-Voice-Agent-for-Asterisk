@@ -11,7 +11,7 @@ kokoro==0.9.4
 torch==2.13.0
 # TorchAudio 2.11.0 has official CPU and CUDA 12.6 wheels.
 torchaudio==2.11.0
-transformers==5.10.1
+transformers==5.27.1
 huggingface-hub==1.27.0
 # MeloTTS pins librosa before it added SoXR.
 soxr==1.2.0
