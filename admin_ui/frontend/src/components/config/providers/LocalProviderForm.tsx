@@ -6,7 +6,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
 import { Link } from 'react-router-dom';
 import { AlertCircle, RefreshCw } from 'lucide-react';
-import { localAIStatusFromLiveSnapshot } from '../../../utils/liveStatus';
+import { enginePipelinesFromLiveSnapshot, localAIStatusFromLiveSnapshot, pipelineLLMRowsForLocalStatus } from '../../../utils/liveStatus';
 import { KOKORO_LANGUAGE_OPTIONS, KOKORO_VOICES } from '../../../config/kokoroVoices';
 
 interface LocalProviderFormProps {
@@ -27,6 +27,7 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
     // Current status from Local AI Server
     const [currentStatus, setCurrentStatus] = useState<any>(null);
     const [statusLoading, setStatusLoading] = useState(true);
+    const [enginePipelines, setEnginePipelines] = useState<Record<string, unknown> | null>(null);
     const installedKokoroVoices = Object.keys(modelCatalog.tts.find((model: any) => model.id === 'kokoro_82m')?.voice_files || {});
     const kokoroVoices = installedKokoroVoices.length ? installedKokoroVoices : KOKORO_VOICES.map(voice => voice.id);
     const kokoroDisplayedVoice = currentStatus?.kokoro?.voice || config.kokoro_voice || 'af_heart';
@@ -69,6 +70,11 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                 axios.get('/api/system/live-status'),
                 axios.get('/api/system/health'),
             ]);
+            setEnginePipelines(
+                (liveStatusRes.status === 'fulfilled' ? enginePipelinesFromLiveSnapshot(liveStatusRes.value.data) : null)
+                || (healthRes.status === 'fulfilled' ? healthRes.value.data?.ai_engine?.details?.pipelines : null)
+                || null
+            );
             if (liveStatusRes.status === 'fulfilled') {
                 const liveLocalAI = localAIStatusFromLiveSnapshot(liveStatusRes.value.data);
                 if (liveLocalAI?.connected) {
@@ -122,6 +128,7 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
 
     const name = (config?.name || '').toLowerCase();
     const caps = config?.capabilities || [];
+    const pipelineLLMRows = pipelineLLMRowsForLocalStatus(currentStatus, enginePipelines);
     const isFullAgent = (caps.includes('stt') && caps.includes('llm') && caps.includes('tts'));
 
     // For modular providers, detect role by name or capability
@@ -236,7 +243,21 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                             )}
                         </div>
 
-                        {/* LLM Status */}
+                        {/* LLM Status: in minimal mode show the LLMs pipelines really use, not the unused local default */}
+                        {pipelineLLMRows ? pipelineLLMRows.map(row => (
+                            <div key={row.pipeline} className="py-2.5">
+                                <div className="flex items-center gap-2">
+                                    <span className="text-[10px] uppercase tracking-wider text-muted-foreground w-8 flex-shrink-0">LLM</span>
+                                    <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${row.state === 'ok' ? 'bg-green-500' : row.state === 'error' ? 'bg-red-500' : 'bg-yellow-500'}`}></span>
+                                    <span className="text-sm font-medium truncate">{row.llm}</span>
+                                    <span className="text-[10px] px-1.5 py-0.5 bg-blue-100 dark:bg-blue-900/30 text-blue-600 rounded-full">Pipeline: {row.pipeline}</span>
+                                </div>
+                                <div className="ml-8 text-xs text-muted-foreground truncate" title={row.error}>
+                                    {row.state === 'ok' ? 'Passed AI Engine pipeline check' : row.error || 'Not checked yet'}
+                                    {' · '}Local LLM not loaded (minimal mode)
+                                </div>
+                            </div>
+                        )) : (
                         <div className="py-2.5">
                             <div className="flex items-center gap-2">
                                 <span className="text-[10px] uppercase tracking-wider text-muted-foreground w-8 flex-shrink-0">LLM</span>
@@ -257,6 +278,7 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                 )}
                             </div>
                         </div>
+                        )}
 
                         {/* TTS Status */}
                         <div className="py-2.5 last:pb-0">

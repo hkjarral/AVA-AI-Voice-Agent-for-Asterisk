@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The Local provider's Currently Loaded panel no longer shows the unused default LLM in yellow when Local AI Server runs in minimal mode. It shows the LLM each local pipeline uses, with the result of the AI Engine's pipeline connectivity check (run at startup; only unhealthy local pipelines are re-checked).
+
 ## [8.0.1] - 2026-12-13
 
 ### Changed
