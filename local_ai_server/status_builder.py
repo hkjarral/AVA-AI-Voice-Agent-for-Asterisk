@@ -146,7 +146,23 @@ def build_status_response(server) -> Dict[str, Any]:
     llm_display = os.path.basename(server.llm_model_path)
     runtime_mode = (getattr(server, "runtime_mode", None) or "full").strip().lower()
     llm_loaded = server.mock_models or server.llm_model is not None
-    if runtime_mode == "minimal":
+    remote_llm: Dict[str, Any] = {}
+    if getattr(server, "llm_backend", "llama_cpp") == "openai_compatible":
+        # Remote LLM: "loaded" means the server answers and lists the model.
+        client = server.llm_model
+        health = client.health() if client is not None and hasattr(client, "health") else {
+            "ok": False, "error": (server.startup_errors or {}).get("llm") or "not connected",
+        }
+        model = getattr(client, "model", "") or server.llm_remote_model
+        llm_loaded = server.mock_models or bool(health.get("ok"))
+        llm_display = f"{model or 'unknown model'} (remote)"
+        remote_llm = {
+            "backend": "openai_compatible",
+            "path": model,
+            "base_url": getattr(client, "base_url", "") or server.llm_base_url,
+            "error": None if llm_loaded else health.get("error"),
+        }
+    elif runtime_mode == "minimal":
         llm_loaded = False
 
     # Prompt-fit diagnostics (best-effort; used for UI guidance).
@@ -227,6 +243,7 @@ def build_status_response(server) -> Dict[str, Any]:
                 },
                 "auto_context": dict(getattr(server, "_llm_auto_ctx_meta", {}) or {}),
                 "tool_capability": dict(getattr(server, "_llm_tool_capability_meta", {}) or {}),
+                **remote_llm,
             },
             "tts": {
                 "backend": server.tts_backend,

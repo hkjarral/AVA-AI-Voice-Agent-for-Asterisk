@@ -891,6 +891,35 @@ turn. If the Agent does not answer, check that `curl -s http://127.0.0.1:8081/he
 still reports ok and look for the pipeline error in **Call History** or
 `docker logs ai_engine`.
 
+**Optional: share the server with `local_ai_server`**
+
+Full Local agents and the `local_llm` pipeline adapter use `local_ai_server`'s
+own LLM. To serve them from the same llama.cpp server instead of loading a
+second model, set in `.env`:
+
+```bash
+LOCAL_LLM_BACKEND=openai_compatible
+LOCAL_LLM_BASE_URL=http://127.0.0.1:8081   # as seen from local_ai_server; /v1 is optional
+LOCAL_LLM_MODEL=local-moe                  # the alias from /v1/models; empty uses the first one
+#LOCAL_LLM_API_KEY=                        # only if the server requires a key
+```
+
+Then recreate the container: `docker compose up -d --force-recreate local_ai_server`.
+`local_ai_server` then loads no GGUF, also with `LOCAL_AI_MODE=minimal`. It sends
+chat and completion requests with the `LOCAL_LLM_*` sampling settings
+(`MAX_TOKENS`, `TEMPERATURE`, `TOP_P`, `REPEAT_PENALTY`, `STOP_TOKENS`,
+`INFER_TIMEOUT_SEC`); GPU layers and the model are set on the llama.cpp
+server. `local_ai_server` still trims the conversation to `LOCAL_LLM_CONTEXT`
+tokens (estimated by word count), which defaults to 8192 in this mode; set it
+to the server's context per slot (`LLAMA_MOE_CTX` / `LLAMA_MOE_PARALLEL`).
+Calls are still serialized one at a time inside `local_ai_server`.
+The Admin UI Models page shows the LLM as `local-moe (remote)`, and the Local
+provider's **Currently Loaded** panel shows `local-moe` with a Remote badge.
+It counts as loaded while
+`/v1/models` answers and lists the model; otherwise the error is shown there.
+Leave `LOCAL_LLM_CHAT_FORMAT` empty so the server's own `--jinja` template is
+used. Without `LOCAL_LLM_BACKEND`, nothing changes.
+
 ---
 
 ## Troubleshooting

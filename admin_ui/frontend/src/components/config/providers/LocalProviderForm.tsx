@@ -248,6 +248,9 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                 <span className="text-sm font-medium truncate">
                                     {currentStatus.models?.llm?.path?.split('/').pop() || 'Not loaded'}
                                 </span>
+                                {currentStatus.models?.llm?.backend === 'openai_compatible' && (
+                                    <span className="text-[10px] px-1.5 py-0.5 bg-blue-100 dark:bg-blue-900/30 text-blue-600 rounded-full" title={currentStatus.models.llm.base_url}>Remote</span>
+                                )}
                             </div>
                             <div className="ml-8 flex items-center gap-3 text-xs text-muted-foreground mt-0.5">
                                 <span>ctx: <span className="font-mono">{currentStatus.models?.llm?.config?.context || '—'}</span></span>

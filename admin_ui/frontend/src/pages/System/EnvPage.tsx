@@ -69,7 +69,7 @@ const managedSecretKeys = new Set([
     'ASTERISK_ARI_PASSWORD', 'HEALTH_API_TOKEN', 'OPENAI_API_KEY', 'GROQ_API_KEY', 'DEEPGRAM_API_KEY',
     'GOOGLE_API_KEY', 'TELNYX_API_KEY', 'RESEND_API_KEY', 'ELEVENLABS_API_KEY', 'XAI_API_KEY',
     'GOOGLE_APPLICATION_CREDENTIALS', 'SMTP_PASSWORD', 'LOCAL_WS_AUTH_TOKEN', 'KROKO_API_KEY',
-    'KOKORO_API_KEY', 'JWT_SECRET', 'VICIDIAL_API_PASS', 'AAVA_EXPORT_DB_URL',
+    'KOKORO_API_KEY', 'LOCAL_LLM_API_KEY', 'JWT_SECRET', 'VICIDIAL_API_PASS', 'AAVA_EXPORT_DB_URL',
 ]);
 const MODULAR_PROVIDER_KEY_RE = /_(stt|llm|tts|vad)$/;
 
@@ -242,6 +242,7 @@ const EnvironmentEditor = () => {
     }, [activeTab, authLoading, token, beginRead, cancelRead]);
 
     const kokoroMode = (env['KOKORO_MODE'] || 'local').toLowerCase();
+    const llmRemote = (env['LOCAL_LLM_BACKEND'] || '').toLowerCase() === 'openai_compatible';
     const showHfKokoroMode = showAdvancedKokoro || kokoroMode === 'hf';
     const sttBackend = env['LOCAL_STT_BACKEND'] || 'vosk';
     const whisperFamilyStt = sttBackend === 'faster_whisper' || sttBackend === 'whisper_cpp';
@@ -766,6 +767,7 @@ const EnvironmentEditor = () => {
         'KOKORO_VOICE', 'KOKORO_LANG', 'KOKORO_MODEL_PATH', 'KOKORO_MODE', 'KOKORO_API_BASE_URL', 'KOKORO_API_MODEL',
         'MELOTTS_VOICE', 'MELOTTS_DEVICE', 'MELOTTS_SPEED',
         // Local AI Server - LLM
+        'LOCAL_LLM_BACKEND', 'LOCAL_LLM_BASE_URL', 'LOCAL_LLM_MODEL',
         'LOCAL_LLM_MODEL_PATH', 'LOCAL_LLM_THREADS',
         'LOCAL_LLM_CONTEXT', 'LOCAL_LLM_BATCH', 'LOCAL_LLM_MAX_TOKENS', 'LOCAL_LLM_TEMPERATURE', 'LOCAL_LLM_INFER_TIMEOUT_SEC',
         'LOCAL_LLM_GPU_LAYERS', 'LOCAL_LLM_GPU_LAYERS_AUTO_DEFAULT', 'LOCAL_LLM_TOP_P', 'LOCAL_LLM_REPEAT_PENALTY',
@@ -1988,6 +1990,32 @@ const EnvironmentEditor = () => {
                     <ConfigSection id="env-llm" title="LLM (large language model)" description="Local language model for pipeline-based processing.">
                         <ConfigCard>
                             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+                                <FormSelect
+                                    label="LLM Backend"
+                                    value={env['LOCAL_LLM_BACKEND'] || 'llama_cpp'}
+                                    onChange={(e) => updateEnv('LOCAL_LLM_BACKEND', e.target.value)}
+                                    options={[
+                                        { value: 'llama_cpp', label: 'Local GGUF (llama.cpp in Local AI)' },
+                                        { value: 'openai_compatible', label: 'Remote OpenAI-compatible server' },
+                                    ]}
+                                    tooltip="Remote sends Local AI's LLM requests to an external server such as llama.cpp llama-server, so one loaded model can be shared. Recreate Local AI to apply."
+                                />
+                                {llmRemote && <>
+                                    <FormInput
+                                        label="LLM Server Base URL"
+                                        value={env['LOCAL_LLM_BASE_URL'] || ''}
+                                        placeholder="http://127.0.0.1:8081"
+                                        onChange={(e) => updateEnv('LOCAL_LLM_BASE_URL', e.target.value)}
+                                        tooltip="Address as seen from the local_ai_server container (host networking by default). /v1 is optional."
+                                    />
+                                    <FormInput
+                                        label="LLM Server Model"
+                                        value={env['LOCAL_LLM_MODEL'] || ''}
+                                        onChange={(e) => updateEnv('LOCAL_LLM_MODEL', e.target.value)}
+                                        tooltip="Model id or alias as listed by the server's /v1/models. Empty uses the first one listed."
+                                    />
+                                    {renderSecretInput('LLM Server API Key (optional)', 'LOCAL_LLM_API_KEY', undefined, 'Sent as a Bearer token if the server requires one.')}
+                                </>}
                                 <div className="col-span-full">
                                     <FormInput
                                         label="LLM Model Path"

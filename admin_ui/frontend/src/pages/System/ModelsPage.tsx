@@ -36,6 +36,10 @@ interface ActiveModels {
         path: string;
         loaded: boolean;
         display?: string;
+        /** Present only for LOCAL_LLM_BACKEND=openai_compatible (remote LLM server). */
+        backend?: string;
+        base_url?: string;
+        error?: string | null;
         config?: {
             context?: number;
             batch?: number;
@@ -118,7 +122,7 @@ type LoadEngine = 'stt' | 'llm' | 'tts';
 interface LoadContext {
     serverStatus: ServerStatus;
     runtimeMode: string | null;
-    models: Partial<Record<LoadEngine, { path: string; loaded: boolean }>> | null;
+    models: Partial<Record<LoadEngine, { path: string; loaded: boolean; backend?: string }>> | null;
 }
 
 /** Three-tier load status (green loaded · amber expected gap · red blocker · grey while checking). */
@@ -128,7 +132,7 @@ export function loadState(engine: LoadEngine, { serverStatus, runtimeMode, model
     if (serverStatus === 'error') return { tone: 'failed', label: 'Unreachable' };
     const model = models?.[engine];
     if (model?.loaded) return { tone: 'completed', label: 'Loaded' };
-    const expected = serverStatus === 'degraded' || (engine === 'llm' && runtimeMode === 'minimal') || !model?.path;
+    const expected = serverStatus === 'degraded' || (engine === 'llm' && runtimeMode === 'minimal' && model?.backend !== 'openai_compatible') || !model?.path;
     return { tone: expected ? 'abandoned' : 'failed', label: 'Not loaded' };
 }
 
@@ -243,6 +247,9 @@ const ModelsPage = () => {
                 path: details?.models?.llm?.path || '',
                 loaded: details?.models?.llm?.loaded || false,
                 display: details?.models?.llm?.display || '',
+                backend: details?.models?.llm?.backend,
+                base_url: details?.models?.llm?.base_url,
+                error: details?.models?.llm?.error,
                 config: details?.models?.llm?.config || {},
                 prompt_fit: details?.models?.llm?.prompt_fit || {},
                 auto_context: details?.models?.llm?.auto_context || {},
@@ -983,6 +990,7 @@ const ModelsPage = () => {
     const loadOf = (engine: LoadEngine) => loadState(engine, { serverStatus, runtimeMode, models: activeModels });
     const sttName = activeModels ? activeModels.stt.display || getModelName(activeModels.stt.path) : '';
     const llmName = activeModels ? activeModels.llm.display || getModelName(activeModels.llm.path) : '';
+    const llmRemote = activeModels?.llm.backend === 'openai_compatible';
     const ttsName = activeModels ? activeModels.tts.display || getModelName(activeModels.tts.path) : '';
     const activePaths = activeModels ? [activeModels.stt.path, activeModels.tts.path, activeModels.llm.path].filter(Boolean) : [];
     const onGpu = runtimeGpuKnown ? runtimeGpuUsable : gpuDetected;
@@ -1405,9 +1413,16 @@ const ModelsPage = () => {
                                 {/* LLM Model */}
                                 <section aria-labelledby="runtime-llm" className="rounded-xl border border-border bg-surface-1 p-5">
                                     <h3 id="runtime-llm" className="mb-3 flex flex-wrap items-center gap-2 font-semibold">LLM{loadBadge('llm')}
-                                        {runtimeMode === 'minimal' && <span className="rounded-md bg-brand-muted px-2 py-0.5 text-xs font-medium text-brand-text">Minimal mode</span>}
+                                        {runtimeMode === 'minimal' && !llmRemote && <span className="rounded-md bg-brand-muted px-2 py-0.5 text-xs font-medium text-brand-text">Minimal mode</span>}
+                                        {llmRemote && <StatusBadge>Remote</StatusBadge>}
                                     </h3>
-                                    {runtimeMode === 'minimal' && (
+                                    {llmRemote && (
+                                        <p className="mb-3 text-xs text-muted-foreground">
+                                            Served by the OpenAI-compatible server at <code>{activeModels.llm.base_url}</code> (<code>LOCAL_LLM_BACKEND=openai_compatible</code>); nothing is loaded in Local AI. The model is set on that server; keep <code>LOCAL_LLM_CONTEXT</code> at or below its context per slot.
+                                            {activeModels.llm.error && <span className="block text-danger">{activeModels.llm.error}</span>}
+                                        </p>
+                                    )}
+                                    {runtimeMode === 'minimal' && !llmRemote && (
                                         <div className="mb-3 flex items-start gap-1.5 text-xs text-amber-500 bg-amber-500/10 rounded px-2 py-1.5">
                                             <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
                                             <span>Minimal mode — no LLM loaded; tuning changes (context, max tokens, filler) have no effect. Set <code>LOCAL_AI_MODE=full</code> with an LLM model, or add a GPU.</span>
@@ -1428,7 +1443,7 @@ const ModelsPage = () => {
                                         onChange={(e) => {
                                             setPendingChanges(prev => ({ ...prev, llm: e.target.value }));
                                         }}
-                                        disabled={restarting}
+                                        disabled={restarting || llmRemote}
                                     >
                                         {availableModels?.llm?.map((m: any) => (
                                             <option key={m.path} value={m.path}>{m.name}</option>

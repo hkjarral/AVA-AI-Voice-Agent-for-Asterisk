@@ -30,4 +30,10 @@ describe('loadState (three-tier load status)', () => {
         expect(loadState('stt', { serverStatus: 'connected', runtimeMode: 'minimal', models: models(false) })).toEqual({ tone: 'failed', label: 'Not loaded' });
         expect(loadState('llm', { serverStatus: 'error', runtimeMode: 'full', models: models(true) })).toEqual({ tone: 'failed', label: 'Unreachable' });
     });
+
+    it('does not excuse a remote LLM in minimal mode: it should be reachable', () => {
+        const remote = (loaded: boolean) => ({ ...models(loaded), llm: { path: 'shared-llm', loaded, backend: 'openai_compatible' } });
+        expect(loadState('llm', { serverStatus: 'connected', runtimeMode: 'minimal', models: remote(true) })).toEqual({ tone: 'completed', label: 'Loaded' });
+        expect(loadState('llm', { serverStatus: 'connected', runtimeMode: 'minimal', models: remote(false) })).toEqual({ tone: 'failed', label: 'Not loaded' });
+    });
 });

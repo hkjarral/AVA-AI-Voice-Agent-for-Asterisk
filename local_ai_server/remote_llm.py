@@ -1,0 +1,107 @@
+"""OpenAI-compatible LLM client that stands in for a llama-cpp-python ``Llama``.
+
+With ``LOCAL_LLM_BACKEND=openai_compatible`` the Local AI Server sends its LLM
+requests to an external server (for example llama.cpp ``llama-server``) instead
+of loading a GGUF itself. The class mirrors the two ``Llama`` calls the server
+uses, ``create_chat_completion`` and ``__call__``, and returns the same
+OpenAI-shaped dicts, so every existing LLM path works unchanged.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import urllib.request
+from time import monotonic
+from typing import Any, Dict, Iterator, List, Optional
+
+# Llama keyword arguments that map onto the OpenAI request body.
+# repeat_penalty is a llama.cpp extension; other servers ignore it.
+_REQUEST_KEYS = ("max_tokens", "stop", "temperature", "top_p", "repeat_penalty")
+
+
+def normalize_base_url(raw: str) -> str:
+    base = (raw or "").strip().rstrip("/")
+    return base[:-3] if base.endswith("/v1") else base
+
+
+class OpenAICompatibleLLM:
+    health_ttl_sec = 10.0
+
+    def __init__(self, base_url: str, model: str = "", api_key: str = "", timeout_sec: float = 20.0):
+        self.base_url = normalize_base_url(base_url)
+        self.model = (model or "").strip()
+        self.api_key = (api_key or "").strip()
+        self.timeout_sec = float(timeout_sec)
+        self._health: Dict[str, Any] = {"ok": False, "error": "not checked yet"}
+        self._health_at = 0.0
+        self._health_refreshing = False
+        self._health_lock = threading.Lock()
+
+    def _request(self, path: str, body: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None):
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        req = urllib.request.Request(f"{self.base_url}/v1{path}", data=data, headers=headers)
+        return urllib.request.urlopen(req, timeout=timeout or self.timeout_sec)  # noqa: S310 - operator-configured URL
+
+    def _body(self, kwargs: Dict[str, Any], **extra: Any) -> Dict[str, Any]:
+        body: Dict[str, Any] = {"model": self.model}
+        body.update({k: kwargs[k] for k in _REQUEST_KEYS if kwargs.get(k) is not None})
+        body.update(extra)
+        return body
+
+    def __call__(self, prompt: str, **kwargs: Any) -> Dict[str, Any]:
+        """Raw-prompt completion (``Llama.__call__``) via ``/v1/completions``."""
+        with self._request("/completions", self._body(kwargs, prompt=prompt)) as resp:
+            return json.load(resp)
+
+    def create_chat_completion(self, messages: List[Dict[str, Any]], stream: bool = False, **kwargs: Any):
+        body = self._body(kwargs, messages=messages, stream=bool(stream))
+        if stream:
+            return self._stream_chat(body)
+        with self._request("/chat/completions", body) as resp:
+            return json.load(resp)
+
+    def _stream_chat(self, body: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+        # Closing this generator early (barge-in) closes the connection, which
+        # makes llama-server stop generating.
+        with self._request("/chat/completions", body) as resp:
+            for raw in resp:
+                line = raw.decode("utf-8", errors="replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                payload = line[5:].strip()
+                if payload == "[DONE]":
+                    return
+                yield json.loads(payload)
+
+    def check_health(self) -> Dict[str, Any]:
+        """Blocking: ask ``/v1/models`` whether the server is up and serves the model."""
+        try:
+            with self._request("/models", timeout=min(self.timeout_sec, 3.0)) as resp:
+                listed = json.load(resp)
+            ids = [str(m.get("id")) for m in (listed.get("data") or []) if isinstance(m, dict) and m.get("id")]
+            if not self.model and ids:
+                self.model = ids[0]
+            if self.model in ids:
+                health = {"ok": True, "error": None}
+            else:
+                health = {"ok": False, "error": f"model '{self.model}' not served (available: {', '.join(ids) or 'none'})"}
+        except Exception as exc:
+            health = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:300]}
+        with self._health_lock:
+            self._health = health
+            self._health_at = monotonic()
+            self._health_refreshing = False
+        return dict(health)
+
+    def health(self) -> Dict[str, Any]:
+        """Non-blocking: last result, refreshed in the background once it is stale."""
+        with self._health_lock:
+            stale = monotonic() - self._health_at >= self.health_ttl_sec
+            if stale and not self._health_refreshing:
+                self._health_refreshing = True
+                threading.Thread(target=self.check_health, name="remote-llm-health", daemon=True).start()
+            return dict(self._health)

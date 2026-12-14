@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Local AI can use an external OpenAI-compatible LLM server, such as the llama.cpp server from `docker-compose.llama-moe.yml`, instead of loading its own GGUF. Set `LOCAL_LLM_BACKEND=openai_compatible`, `LOCAL_LLM_BASE_URL` and `LOCAL_LLM_MODEL`, then recreate Local AI. Models and the Local provider show the remote model and whether it is reachable. Rebuild the Local AI and Admin images to apply.
+
 ## [8.0.1] - 2026-12-13
 
 ### Changed

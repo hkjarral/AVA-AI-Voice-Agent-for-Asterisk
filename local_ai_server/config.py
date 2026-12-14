@@ -131,6 +131,12 @@ class LocalAIConfig:
     llm_use_mlock: bool = False
     llm_infer_timeout_sec: float = 20.0
     llm_chat_format: str = ""
+    # llama_cpp loads llm_model_path in-process; openai_compatible sends LLM
+    # requests to an external OpenAI-compatible server (e.g. llama-server).
+    llm_backend: str = "llama_cpp"
+    llm_base_url: str = ""
+    llm_remote_model: str = ""
+    llm_api_key: str = ""
     llm_voice_preamble: str = (
         "You are a voice assistant on a phone call. "
         "Keep responses short and conversational. "
@@ -241,11 +247,20 @@ class LocalAIConfig:
         # - If LOCAL_LLM_CONTEXT is set, respect it.
         # - Otherwise, if GPU is available (per preflight), default larger so typical
         #   system prompts don't exceed n_ctx and crash llama.cpp.
+        llm_backend = (os.getenv("LOCAL_LLM_BACKEND", "llama_cpp") or "llama_cpp").strip().lower()
         raw_llm_context = (os.getenv("LOCAL_LLM_CONTEXT") or "").strip()
         if raw_llm_context:
             llm_context = int(raw_llm_context)
+        elif llm_backend == "openai_compatible":
+            # Prompts are trimmed to this budget; match a typical llama-server slot (-c 16384 -np 2).
+            llm_context = 8192
         else:
             llm_context = 2048 if _parse_bool(os.getenv("GPU_AVAILABLE", "0"), default=False) else 768
+
+        llm_chat_format = (os.getenv("LOCAL_LLM_CHAT_FORMAT", "") or "").strip()
+        if llm_backend == "openai_compatible" and not llm_chat_format:
+            # The remote server applies its own chat template.
+            llm_chat_format = "auto"
 
         # Backward-compatibility aliases for older UI keys.
         whisper_cpp_model_path = (
@@ -318,7 +333,11 @@ class LocalAIConfig:
             llm_stop_tokens=stop_tokens,
             llm_use_mlock=_parse_bool(os.getenv("LOCAL_LLM_USE_MLOCK", "0")),
             llm_infer_timeout_sec=float(os.getenv("LOCAL_LLM_INFER_TIMEOUT_SEC", "20.0")),
-            llm_chat_format=(os.getenv("LOCAL_LLM_CHAT_FORMAT", "") or "").strip(),
+            llm_chat_format=llm_chat_format,
+            llm_backend=llm_backend,
+            llm_base_url=(os.getenv("LOCAL_LLM_BASE_URL", "") or "").strip(),
+            llm_remote_model=(os.getenv("LOCAL_LLM_MODEL", "") or "").strip(),
+            llm_api_key=(os.getenv("LOCAL_LLM_API_KEY", "") or "").strip(),
             llm_voice_preamble=os.getenv(
                 "LOCAL_LLM_VOICE_PREAMBLE",
                 "You are a voice assistant on a phone call. "

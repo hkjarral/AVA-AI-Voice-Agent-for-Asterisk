@@ -103,6 +103,7 @@ _MAX_SESSION_END_CALL_MARKER_LENGTH = 160
 from stt_backends import KrokoSTTBackend, SherpaONNXSTTBackend, ToneSTTBackend
 from tts_backends import KokoroTTSBackend
 from audio_processor import AudioProcessor, SynthesizedAudio
+from remote_llm import OpenAICompatibleLLM
 
 
 class LocalAIServer:
@@ -435,6 +436,10 @@ class LocalAIServer:
         self.llm_stop_tokens = list(config.llm_stop_tokens)
         self.llm_use_mlock = config.llm_use_mlock
         self.llm_chat_format = config.llm_chat_format
+        self.llm_backend = config.llm_backend
+        self.llm_base_url = config.llm_base_url
+        self.llm_remote_model = config.llm_remote_model
+        self.llm_api_key = config.llm_api_key
         self.llm_voice_preamble = config.llm_voice_preamble
         self.tool_gateway_enabled = bool(config.tool_gateway_enabled)
 
@@ -496,7 +501,8 @@ class LocalAIServer:
             return
 
         await self._load_stt_model()
-        if self.runtime_mode == "minimal":
+        # A remote LLM costs no local memory, so it is connected in minimal mode too.
+        if self.runtime_mode == "minimal" and not self._llm_is_remote():
             logging.info(
                 "🤖 Local AI runtime_mode=minimal: skipping LLM preload (set LOCAL_AI_MODE=full to enable)"
             )
@@ -1099,8 +1105,41 @@ class LocalAIServer:
             "at_epoch_ms": int(time() * 1000),
         }
 
+    def _llm_is_remote(self) -> bool:
+        return getattr(self, "llm_backend", "llama_cpp") == "openai_compatible"
+
+    async def _connect_remote_llm(self) -> None:
+        """Use an external OpenAI-compatible server as the LLM; nothing is loaded locally."""
+        client = OpenAICompatibleLLM(
+            self.llm_base_url,
+            self.llm_remote_model,
+            self.llm_api_key,
+            timeout_sec=self.config.llm_infer_timeout_sec,
+        )
+        # Keep the client even when the server is down now, so calls recover
+        # when it comes back; status reports the live health.
+        self.llm_model = client
+        self._llm_auto_ctx_meta = {"enabled": False, "source": "remote"}
+        health = await asyncio.to_thread(client.check_health)
+        if health.get("ok"):
+            logging.info("✅ Remote LLM ready: model=%s url=%s", client.model, client.base_url)
+            self._llm_tool_capability_meta = await asyncio.to_thread(self._probe_llm_tool_capability)
+        else:
+            logging.error("❌ Remote LLM not ready (url=%s): %s", client.base_url, health.get("error"))
+            self._llm_tool_capability_meta = {
+                "level": "unknown",
+                "source": "remote_unreachable",
+                "notes": str(health.get("error")),
+                "structured_mode": "parser_fallback",
+                "validated_at": int(time() * 1000),
+                "model_fingerprint": self._llm_model_fingerprint(),
+            }
+
     async def _load_llm_model(self, *, allow_auto_ctx: bool = False):
         """Load LLM model with optimized parameters for faster inference"""
+        if self._llm_is_remote():
+            await self._connect_remote_llm()
+            return
         if Llama is None:
             logging.warning(
                 "🤖 LLM backend disabled: llama-cpp-python not installed. "
@@ -1263,7 +1302,9 @@ class LocalAIServer:
         """
         model_fingerprint = self._llm_model_fingerprint()
         model_name = os.path.basename(self.llm_model_path or "") or self.llm_model_path or "unknown"
-        if self.runtime_mode == "minimal":
+        if self._llm_is_remote():
+            model_name = getattr(self.llm_model, "model", "") or self.llm_remote_model or "unknown"
+        elif self.runtime_mode == "minimal":
             return {
                 "level": "none",
                 "source": "runtime_mode",
@@ -1383,6 +1424,9 @@ class LocalAIServer:
             }
 
     def _llm_model_fingerprint(self) -> str:
+        if self._llm_is_remote():
+            model = getattr(self.llm_model, "model", "") or getattr(self, "llm_remote_model", "")
+            return f"{model}|remote={getattr(self, 'llm_base_url', '')}"
         model_path = (self.llm_model_path or "").strip()
         model_name = os.path.basename(model_path) or "unknown"
         ctx = int(getattr(self, "llm_context", 0) or 0)
