@@ -157,6 +157,7 @@ class PlaybackManager:
                 await self._cancel_playback_start(call_id, playback_id, audio_file, False, notify_no_input=False)
                 return None
             if not gating_success:
+                await self._cleanup_audio_file(audio_file)
                 logger.error(
                     "Failed to start playback gating",
                     call_id=call_id,
@@ -206,14 +207,9 @@ class PlaybackManager:
                 await self._cancel_playback_start(call_id, playback_id, audio_file, True, notify_no_input=False)
                 return None
             if not success:
-                # Cleanup if playback failed to start
-                await self.session_store.pop_playback(playback_id)
-                # Cleanup gating token
-                if self.conversation_coordinator:
-                    await self.conversation_coordinator.cancel_tts(call_id, playback_id)
-                    await self.conversation_coordinator.update_conversation_state(call_id, "listening")
-                else:
-                    await self.session_store.clear_gating_token(call_id, playback_id)
+                # A failed request can also mean a lost response. Stop the exact
+                # playback and retain its retry owner until ARI confirms absence.
+                await self._cancel_playback_start(call_id, playback_id, audio_file, True)
                 return None
             
             # Schedule token-aware fallback to ensure gating is cleared even if PlaybackFinished is missed
@@ -258,6 +254,10 @@ class PlaybackManager:
                 stopped = False
         if stopped and playback_id:
             retired_ref = await self.session_store.pop_playback(playback_id)
+            # PlaybackFinished or a confirmed retry may have already won.
+            # Before registration there is no reference to arbitrate cleanup.
+            if ari_attempted and retired_ref is None:
+                return
             policy_ref = retired_ref if retired_ref is not None else retained_ref
             if policy_ref is not None:
                 notify_no_input = notify_no_input and policy_ref.cancel_notify_no_input

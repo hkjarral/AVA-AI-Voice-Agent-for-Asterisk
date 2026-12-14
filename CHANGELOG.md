@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Defer talk detection until connection playback stops, convert wideband pipeline audio for μ-law files and retire failed playback files after confirming the stop.
+
 ### Changed
 
 - Handle simultaneous first Agent file imports while the database schema is being created. Imported agents remain inactive.

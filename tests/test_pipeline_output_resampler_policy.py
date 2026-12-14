@@ -637,3 +637,22 @@ def test_deepgram_modular_conversion_passes_explicit_policy(monkeypatch):
         "bandlimited",
     )
     assert calls == [(24000, 8000, {"mode": "bandlimited"})]
+
+
+@pytest.mark.parametrize("pcm", [False, True])
+def test_azure_file_playback_uses_actual_flat_target_on_narrowband(pcm):
+    engine = object.__new__(Engine)
+    adapter = AzureTTSAdapter("tts", _app_config(), AzureTTSProviderConfig())
+    options = {"format": {"encoding": "linear16", "sample_rate": 16000}}
+    if pcm:
+        options.update(target_encoding="linear16", target_sample_rate_hz=16000)
+    resolution = SimpleNamespace(pipeline_name="azure", tts_adapter=adapter, tts_options=options)
+    session = _session("azure", "telephony_ulaw_8k", "linear")
+    session.transport_profile.wire_encoding = "ulaw"
+    session.transport_profile.wire_sample_rate = 8000
+    engine._apply_pipeline_output_resampler_policy(session, resolution)
+    audio = bytes(range(160)) if not pcm else b"\x10\x01" * 320
+    result = engine._pipeline_audio_for_file_playback(options, audio)
+    assert len(result) == 160
+    if not pcm:
+        assert result == audio
