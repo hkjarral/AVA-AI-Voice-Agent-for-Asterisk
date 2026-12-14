@@ -841,6 +841,9 @@ def test_orchestrated_failure_uses_real_partial_cleanup_before_source_backout(ca
         None,
         "missing_tag",
         "stopped_missing_definition",
+        "stopped_changed_image",
+        "stopped_changed_volume",
+        "stopped_matching",
         "foreign_workdir",
         "foreign_config",
         "literal_namespace",
@@ -880,7 +883,8 @@ def test_real_snapshot_includes_profiled_bot_but_refuses_foreign_ownership(
                 "HostConfig": {"NetworkMode": "bridge"},
             }
         )
-    if invalid == "stopped_missing_definition":
+    if invalid and invalid.startswith("stopped_"):
+        rows[1]["Mounts"] = [{"Type": "volume", "Destination": "/models", "Name": "existing"}]
         rows[1]["State"]["Running"] = False
         case[2]["services"].append({
             "name": "ava_bot", "running": False, "image_name": "fixture/ava_bot:latest",
@@ -951,6 +955,17 @@ def test_real_snapshot_includes_profiled_bot_but_refuses_foreign_ownership(
         assert args == ("--profile", "*", "config", "--format", "json")
         if invalid == "stopped_missing_definition":
             return json.dumps({"services": {"ai_engine": {}}}).encode()
+        if invalid and invalid.startswith("stopped_"):
+            return json.dumps({
+                "volumes": {"models": {"name": "other" if invalid == "stopped_changed_volume" else "existing"}},
+                "services": {
+                    "ai_engine": {},
+                    "ava_bot": {
+                        "image": "fixture/ava_bot:new" if invalid == "stopped_changed_image" else "fixture/ava_bot",
+                        "volumes": [{"type": "volume", "source": "models", "target": "/models"}],
+                    },
+                },
+            }).encode()
         return json.dumps(
             {
                 "services": {
@@ -968,12 +983,20 @@ def test_real_snapshot_includes_profiled_bot_but_refuses_foreign_ownership(
         ).encode()
 
     runtime.compose = compose
-    if invalid and invalid != "missing_tag":
+    if invalid == "stopped_matching":
+        snapshot = runtime.snapshot(install, case[2])
+        assert snapshot["prior_running"] == ["ai_engine"]
+        assert snapshot["services"][1]["volume_mounts"] == {"/models": "existing"}
+    elif invalid and invalid != "missing_tag":
         with pytest.raises(module.Refused) as refusal:
             runtime.snapshot(install, case[2])
         reason = str(refusal.value)
         if invalid == "stopped_missing_definition":
             assert "absent from the current Compose configuration" in reason
+        if invalid == "stopped_changed_image":
+            assert "image reference differs" in reason
+        if invalid == "stopped_changed_volume":
+            assert "volume mappings differ" in reason
         if invalid == "transient":
             assert (
                 "temporary recovery setup" in reason

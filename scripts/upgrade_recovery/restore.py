@@ -723,6 +723,33 @@ def _stopped_targets(state, manifest):
             if not row["running"] and row["name"] in saved}
 
 
+def _check_stopped_definition(service, configured, model, project):
+    """Back-out recreates this stopped container from the current Compose files."""
+    name = service["name"]
+    reference = common.model_image_references({"services": {name: configured}}, project)[name]
+    if common.image_reference_key(reference) != common.image_reference_key(service["image_name"]):
+        raise Refused("A stopped service image reference differs from the current Compose configuration.")
+    bindings = {}
+    definitions = model.get("volumes") or {}
+    mounts = configured.get("volumes") or []
+    if not isinstance(mounts, list) or not isinstance(definitions, dict):
+        raise Refused("Stopped service volume definitions cannot be verified.")
+    for mount in mounts:
+        if not isinstance(mount, dict):
+            raise Refused("Stopped service mount type cannot be verified.")
+        if mount.get("type") != "volume":
+            continue
+        source, target = mount.get("source"), mount.get("target")
+        definition = definitions.get(source) if isinstance(source, str) else None
+        volume = definition.get("name") if isinstance(definition, dict) else None
+        if (not isinstance(target, str) or not target or target in bindings
+                or not isinstance(volume, str) or not volume):
+            raise Refused("Stopped service volume identity is ambiguous.")
+        bindings[target] = volume
+    if bindings != service["volume_mounts"]:
+        raise Refused("Stopped service volume mappings differ from the current Compose configuration.")
+
+
 def _verify_stopped(expected, observed):
     actual = {s["name"]: s["image_id"] for s in observed if not s["running"]}
     if any(actual.get(name) != row["image_id"] for name, row in expected.items()):
@@ -1207,6 +1234,10 @@ class Runtime:
                 service["dependencies"] = []
                 service["namespace_dependencies"] = []
                 continue
+            if not service["running"] and service["name"] in saved_names:
+                _check_stopped_definition(
+                    service, configured, model, manifest["installation"]["project"]
+                )
             if str(configured.get("network_mode", "")).startswith("container:"):
                 raise Refused(
                     "A literal container namespace cannot be durably recreated; use a reviewed service namespace."
