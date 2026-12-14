@@ -82,6 +82,43 @@ def test_unmarked_index_cannot_bootstrap_unrelated_vault(site):
     assert FTSBackend(layout.index).indexed_notes() == prior and records(store)==[]
 
 
+def _repin(layout, *, device=0, inode=0):
+    from services import knowledge_identity as identity
+    path = identity.anchor_path(layout)
+    phase, token, dev, ino = path.read_bytes().split()
+    path.write_bytes(b"%s %s %d %d\n" % (phase, token, int(dev) + device, int(ino) + inode))
+
+
+def test_device_number_change_on_remount_keeps_the_same_vault(site):
+    from services import knowledge_backup
+    layout, store, worker = site
+    _repin(layout, device=40)  # what a recreated container on ZFS or overlay reports
+    assert knowledge_startup.prepare()["state"] == "ready"
+    assert scan.reconcile(store=store).external_revisions == 0
+    writes.ensure_layout()
+    assert knowledge_backup.summary()["note_count"] == 5
+    (layout.vault/"N0.md").write_text("edited after the remount")
+    assert worker.run().external_revisions == 1 and records(store)
+
+
+@pytest.mark.parametrize("change", ["inode", "token", "missing-marker"])
+def test_vault_identity_still_requires_inode_and_marker(site, change):
+    layout, store, worker = site
+    marker = layout.vault/".ava-vault-id"
+    _repin(layout, device=40, inode=1 if change == "inode" else 0)
+    if change == "token":
+        marker.write_bytes(b"5"*32)
+    elif change == "missing-marker":
+        marker.unlink()
+    prior = FTSBackend(layout.index).indexed_notes()
+    assert knowledge_startup.prepare()["state"] == "vault_changed"
+    with pytest.raises(OSError):
+        scan.reconcile(store=store)
+    with pytest.raises(OSError):
+        writes.ensure_layout()
+    assert FTSBackend(layout.index).indexed_notes() == prior and records(store) == []
+
+
 def test_full_hash_and_manual_rebuild_observe_same_size_same_mtime_rewrite(site, monkeypatch):
     layout, store, worker = site
     p = layout.vault/"N0.md"

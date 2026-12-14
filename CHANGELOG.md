@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Knowledge no longer reports a changed folder when only the device number of `data/knowledge/vault` changes, as happens on ZFS, btrfs and some network mounts after a container is recreated. The folder inode and identity marker must still match.
+
 ## [8.0.1] - 2026-12-13
 
 ### Changed

@@ -48,6 +48,13 @@ def _anchor(directory):
     return phase, token, int(device), int(inode)
 
 
+def _pins(record, info):
+    # Only the inode is durable. st_dev is assigned at mount time on ZFS, btrfs
+    # and network filesystems and can change when a container is recreated.
+    # The random marker token still has to match, so a copy or another folder is refused.
+    return record[3] == info.st_ino
+
+
 def _publish(directory, name, raw, *, create):
     if name not in (_ANCHOR, _MARKER):
         raise VaultIdentityError()
@@ -103,13 +110,13 @@ def _check(layout, *, allow_fresh=False):
                 if allow_fresh and record is not None and record[0] == b"pending" and not _indexed(layout, root):
                     with _directory("vault", parent_fd=root) as directory:
                         info = os.fstat(directory)
-                        if (info.st_dev, info.st_ino) == record[2:] and _read(directory, _MARKER) in (None, record[1]):
+                        if _pins(record, info) and _read(directory, _MARKER) in (None, record[1]):
                             return
                 if record is None or record[0] != b"ready":
                     raise VaultIdentityError()
                 with _directory("vault", parent_fd=root) as directory:
                     info = os.fstat(directory)
-                    if (info.st_dev, info.st_ino) != record[2:] or _read(directory, _MARKER) != record[1]:
+                    if not _pins(record, info) or _read(directory, _MARKER) != record[1]:
                         raise VaultIdentityError()
                     return record[1]
         except FileNotFoundError:
@@ -162,10 +169,10 @@ def initialize(layout):
                     payload = b"%s %d %d\n" % (token, info.st_dev, info.st_ino)
                     _publish(private, _ANCHOR, b"pending " + payload, create=True)
                 else:
-                    _, token, device, inode = record
-                    if (device, inode) != (info.st_dev, info.st_ino) or marker not in (None, token):
+                    token = record[1]
+                    if not _pins(record, info) or marker not in (None, token):
                         raise VaultIdentityError()
-                    payload = b"%s %d %d\n" % (token, device, inode)
+                    payload = b"%s %d %d\n" % (token, info.st_dev, info.st_ino)
                 if marker is None:
                     _publish(directory, _MARKER, token, create=True)
                 with _knowledge(layout) as visible, _directory("vault", parent_fd=visible) as current:
