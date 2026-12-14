@@ -22,3 +22,9 @@ Returning to an older release requires restoring the pre-upgrade snapshot or a q
 2. It must also prove sign-in with a saved account and usable pages, not merely database counts. Exact verification commands and expected tool messages will be added after qualification; no current 8.0 restore success is claimed.
 
 No backup or restore action is enabled by this pending guide. Plan downtime for a procedure that stops services which write data.
+
+## Stopped services and custom Compose layouts
+
+Review both the running service list and `recreate_without_start` in the restore preview. A saved stopped container can still reference a newer image after restoring its old tag. The updated restore uses [Compose without starting the service](https://docs.docker.com/reference/cli/docker/compose/up/) and verifies the container image, stopped state and volume mappings before reporting success. If the image reference or named volumes in the current Compose files differ from a stopped container, the dry run refuses before changing the installation. Review the drift and establish a matching recovery plan. Compare every saved service after restoration. An optional service that was never installed should remain absent.
+
+If a service uses a separate activation directory or a generated rollback Compose file, preserve the active configuration and its referenced data. A shared project name alone does not establish checkout ownership. Keep the refusal in place. Capture both Compose roots, their exact image IDs, mount sources and volumes in the installation-specific recovery plan. Verify that plan on an isolated copy with the same layout before any in-place upgrade. Do not edit Docker labels, move the active file or substitute a default Compose command to get past preflight.

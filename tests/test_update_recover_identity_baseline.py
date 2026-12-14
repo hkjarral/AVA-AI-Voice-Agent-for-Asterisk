@@ -179,6 +179,7 @@ def test_refusal_inventory_detects_non_sqlite_and_metadata_mutations(tmp_path,mu
     (tmp_path/'.env').write_text('synthetic fixture');(tmp_path/'.env').chmod(0o600)
     ordinary=tmp_path/'config/users-shm';ordinary.write_text('synthetic original')
     link=tmp_path/'config/link';link.symlink_to('users-shm')
+    (tmp_path/'data').chmod(0o750)  # Ensure the later chmod changes mode even with umask 077.
     before=rig.application_snapshot(tmp_path)
     if mutation=='non_sqlite_shm':ordinary.write_text('synthetic changed')
     elif mutation=='env_mode':(tmp_path/'.env').chmod(0o644)
