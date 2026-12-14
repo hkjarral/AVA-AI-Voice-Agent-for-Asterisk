@@ -688,6 +688,16 @@ def test_speak_field_reads_json_text_and_ignores_errors():
     assert tool._speak_text(text_result) == "See you then."
     assert tool._speak_text({"content": [{"type": "text", "text": "not json"}]}) == ""
     assert tool._speak_text({"structuredContent": {"reply": {"text": 5}}}) == ""
+    # A plain-text block beside the JSON block doesn't hide it.
+    mixed = {"content": [{"type": "text", "text": "Done."}, text_result["content"][0]]}
+    assert tool._speak_text(mixed) == "See you then."
+    # A deeply nested text block is skipped, not raised; structured speech still wins.
+    deep = {"structuredContent": {"reply": {"text": "Booked."}},
+            "content": [{"type": "text", "text": "[" * 100000 + "]" * 100000}]}
+    assert tool._speak_text(deep) == "Booked."
+    # A JSON document split across text blocks is still read once they are joined.
+    split = {"content": [{"type": "text", "text": '{"reply": {"text":'}, {"type": "text", "text": '"See you then."}}'}]}
+    assert tool._speak_text(split) == "See you then."
 
 
 def test_speak_text_is_capped_and_stripped_of_control_characters():
@@ -718,3 +728,81 @@ async def test_a_failed_result_never_carries_speak():
     )
     result = await tool.execute({}, SimpleNamespace(call_id="test"))
     assert result["status"] == "error" and "speak" not in result
+
+
+@pytest.mark.asyncio
+async def test_a_split_json_document_speaks_its_own_top_level_field():
+    from src.tools.mcp_tool import MCPTool, MCPToolBehavior
+
+    # Joined, the blocks are {"speech":"Monday","x": {"speech":"Tuesday"} }: the middle block alone is nested data.
+    split = {"content": [{"type": "text", "text": '{"speech":"Monday","x":'},
+                         {"type": "text", "text": '{"speech":"Tuesday"}'}, {"type": "text", "text": "}"}]}
+
+    class Manager:
+        async def call_tool(self, **_):
+            return split
+
+    tool = MCPTool(
+        exposed_name="mcp_remote_x", server_id="remote", mcp_tool_name="x", description="",
+        input_schema=None, manager=Manager(), behavior=MCPToolBehavior(speak_field="speech"),
+    )
+    assert tool._speak_text(split) == "Monday"
+    assert (await tool.execute({}, SimpleNamespace(call_id="test")))["speak"] == "Monday"
+    # A joined document without the field at its top level speaks nothing, as before; a fragment doesn't stand in.
+    nested = {"content": [{"type": "text", "text": '{"x":'}, split["content"][1], split["content"][2]]}
+    assert tool._speak_text(nested) == ""
+    # structuredContent still wins over the joined text.
+    assert tool._speak_text({**split, "structuredContent": {"speech": "Wednesday"}}) == "Wednesday"
+
+
+@pytest.mark.asyncio
+async def test_json_fragments_that_do_not_join_into_a_document_are_not_spoken():
+    from src.tools.mcp_tool import MCPTool, MCPToolBehavior
+
+    # With prose after them the blocks don't join into JSON, and the middle fragment alone is nested data.
+    blocks = ['{"speech":"Monday","x":', '{"speech":"Tuesday"}', "}", "Done."]
+    mixed = {"content": [{"type": "text", "text": t} for t in blocks]}
+
+    class Manager:
+        async def call_tool(self, **_):
+            return mixed
+
+    tool = MCPTool(
+        exposed_name="mcp_remote_x", server_id="remote", mcp_tool_name="x", description="",
+        input_schema=None, manager=Manager(), behavior=MCPToolBehavior(speak_field="speech"),
+    )
+    assert tool._speak_text(mixed) == ""
+    result = await tool.execute({}, SimpleNamespace(call_id="test"))
+    assert result["status"] == "success" and "speak" not in result
+    # structuredContent still speaks, and a standalone JSON block beside prose still does.
+    assert tool._speak_text({**mixed, "structuredContent": {"speech": "Wednesday"}}) == "Wednesday"
+    prose = {"content": [{"type": "text", "text": "Done."}, {"type": "text", "text": '{"speech":"Thursday"}'}]}
+    assert tool._speak_text(prose) == "Thursday"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "blocks, said",
+    [
+        (['Here: {"speech":"Monday","x":', '{"speech":"Tuesday"}', "}", "Done."], ""),  # a fragment after prose
+        (["[warning] slow", '{"speech":"Thursday"}'], ""),  # an opener that doesn't parse: as on main
+        (['  {"speech":"Friday"}'], "Friday"),
+        (['{"speech":"Friday"}', "Done."], "Friday"),
+        (["Done.", '{"speech":"Friday"}'], "Friday"),
+    ],
+)
+async def test_a_block_with_an_unparsed_json_opener_blocks_direct_speech(blocks, said):
+    from src.tools.mcp_tool import MCPTool, MCPToolBehavior
+
+    result = {"content": [{"type": "text", "text": t} for t in blocks]}
+
+    class Manager:
+        async def call_tool(self, **_):
+            return result
+
+    tool = MCPTool(
+        exposed_name="mcp_remote_x", server_id="remote", mcp_tool_name="x", description="",
+        input_schema=None, manager=Manager(), behavior=MCPToolBehavior(speak_field="speech"),
+    )
+    assert tool._speak_text(result) == said
+    assert (await tool.execute({}, SimpleNamespace(call_id="test"))).get("speak", "") == said
