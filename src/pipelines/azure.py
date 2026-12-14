@@ -1123,6 +1123,11 @@ class AzureTTSAdapter(TTSComponent):
         factory = self._session_factory or aiohttp.ClientSession
         self._session = factory()
 
+    def effective_output_format(self, options: Dict[str, Any]) -> Dict[str, Any]:
+        """Report the same flat target fields used by Azure synthesis."""
+        merged = self._compose_options(options)
+        return {"encoding": merged["target_encoding"], "sample_rate": merged["target_sample_rate_hz"]}
+
     def _compose_options(self, runtime_options: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         runtime_options = runtime_options or {}
         options = {
