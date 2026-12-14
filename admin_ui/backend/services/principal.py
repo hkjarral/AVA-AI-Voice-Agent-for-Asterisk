@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from fastapi import HTTPException, Request
-from jose import JWTError, jwt
+import jwt
 
 from services.accounts import AccountStore, ROLE_CAPABILITIES
 
@@ -41,8 +41,11 @@ def named_user(account, password_hash):
 def _resolve_session(token):
     import auth
     try:
-        claims = jwt.decode(token, auth.SECRET_KEY, algorithms=[auth.ALGORITHM])
-    except JWTError:
+        claims = jwt.decode(
+            token, auth.SECRET_KEY, algorithms=[auth.ALGORITHM],
+            options={"require": ["sub", "exp"]},
+        )
+    except jwt.PyJWTError:
         raise _unauthorized() from None
     subject = claims.get("sub")
     if not isinstance(subject, str) or not subject:

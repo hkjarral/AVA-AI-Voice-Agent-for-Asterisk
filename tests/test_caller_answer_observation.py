@@ -34,6 +34,8 @@ async def test_bridge_failure_and_repeated_cleanup_preserve_only_confirmed_answe
 
     channel_id = 'fixture-pre-registration'
     engine = Engine.__new__(Engine)
+    engine._outbound_attempt_meta_by_attempt_id = {}
+    engine._outbound_attempt_meta_by_channel_id = {}
     engine.session_store = SessionStore()
     engine._seen_caller_stasis_channels = {channel_id}
     engine._attended_transfer_agent_channel_to_call_id = {}
@@ -93,6 +95,8 @@ async def test_answered_inbound_stasis_start_registers_and_continues_to_media(mo
 
     channel_id = 'fixture-answered-inbound'
     engine = engine_module.Engine.__new__(engine_module.Engine)
+    engine._outbound_attempt_meta_by_attempt_id = {}
+    engine._outbound_attempt_meta_by_channel_id = {}
     engine.config = SimpleNamespace(default_provider='fixture-provider', audio_transport='audiosocket')
     engine.session_store = SessionStore()
     engine.conversation_coordinator = None

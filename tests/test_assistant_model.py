@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import hmac
 import json
 import secrets
 import time
@@ -256,6 +257,9 @@ async def test_pinned_conversation_never_probes_or_exports_to_a_different_target
 
     settings = provider("http://127.0.0.1:9999/v1")
     app = engine({"local_llm": settings, "hosted_llm": provider("https://synthetic.invalid/v1")})
+    # This fixture produces a valid digest containing the literal digits 9999.
+    binding_key = (888).to_bytes(32, "big")
+    app._assistant_model._binding_key = binding_key
     constructed, sent = [], []
     status = 200
 
@@ -282,7 +286,10 @@ async def test_pinned_conversation_never_probes_or_exports_to_a_different_target
     first = await app._assistant_complete_handler(request({**BODY, "model_binding":"auto"}))
     assert first.status == 200
     binding = json.loads(first.text)["model_binding"]
-    assert len(binding) == 64 and "9999" not in binding
+    # Short decimal strings (even the port) can occur in an opaque hex digest.
+    identity = b'["local_llm","local-model","openai","http://127.0.0.1:9999/v1"]'
+    assert binding == hmac.digest(binding_key, identity, "sha256").hex()
+    assert settings["chat_base_url"] not in first.text
     constructed.clear()
     sent.clear()
     if change == "disabled":

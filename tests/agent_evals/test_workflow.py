@@ -29,5 +29,5 @@ def test_offline_job_never_goes_live_and_nightly_is_gated():
     assert "schedule" in on
 
 
-def test_main_ci_coverage_floor_is_unchanged():
-    assert "--cov-fail-under=26.0" in (REPO / ".github/workflows/ci.yml").read_text()
+def test_main_ci_preserves_stricter_push_coverage_floor():
+    assert "--cov-fail-under=26.5" in (REPO / ".github/workflows/ci.yml").read_text()

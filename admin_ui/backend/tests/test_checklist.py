@@ -513,3 +513,16 @@ def test_checking_for_a_completed_call_only_creates_storage_with_evidence(setup)
     assert svc._completed("local", None) == (False, None)
     with closing(sqlite3.connect(_path())) as db:
         assert db.execute("PRAGMA schema_version").fetchone() == schema
+
+@pytest.mark.asyncio
+async def test_evon_inference_receipt_belongs_to_configured_credential(setup):
+    svc, _, tmp = setup
+    (tmp / "installed.yaml").write_text(
+        "default_provider: desk_llm\nproviders:\n  desk_llm:\n"
+        "    type: openai\n    chat_base_url: https://api.vachana.ai/v1\n    api_key_env: GNANI_API_KEY\n"
+    )
+    (tmp / ".env").write_text("GNANI_API_KEY=fixture-key")
+    await svc.note_modular_verification("https://api.vachana.ai/v1/chat/completions", "fixture-key", 200, "inference")
+    assert states(await svc.read())["provider"] == "done"
+    (tmp / ".env").write_text("GNANI_API_KEY=changed-key")
+    assert states(await svc.read())["provider"] == "unknown"

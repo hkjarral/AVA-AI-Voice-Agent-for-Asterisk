@@ -931,6 +931,14 @@ in_call_tools:
     error_message: "I wasn't able to book that appointment. Would you like to try a different time?"
 ```
 
+With `return_raw_json: true`, an in-call HTTP tool returns the endpoint's JSON
+document in `data`, including objects, arrays, strings, numbers, booleans, and
+null. Google Live and modular pipelines include this data in the model's tool
+response, subject to the existing item, nesting, and byte limits. Large responses
+can be truncated or omitted; use `output_variables` to select the fields the
+model needs. Internal notifications continue silently without exposing response
+data in these paths.
+
 ---
 
 ## Post-Call Tools (Webhooks)

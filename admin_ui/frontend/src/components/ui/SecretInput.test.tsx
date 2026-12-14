@@ -2,6 +2,7 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { useLayoutEffect } from 'react';
 import { SecretInput } from './SecretInput';
 
 afterEach(() => {cleanup();vi.restoreAllMocks();});
@@ -104,4 +105,28 @@ it('honors an explicit editor ID and keeps caption/action IDs distinct across cr
     expect(sales.control).toBe(screen.getByLabelText('SALES_PROVIDER_CREDENTIAL'));
     const ids=Array.from(document.querySelectorAll('[id]')).map(element=>element.id);
     expect(new Set(ids).size).toBe(ids.length);
+});
+
+
+it.each([true, false])('keeps an explicit %s marker edit opened before passive effects flush', set => {
+    const onChange = vi.fn();
+    const action = set ? 'Replace' : 'Add';
+    function OpenOnCommit() {
+        useLayoutEffect(() => {
+            // The DOM is committed before passive effects run. An explicit
+            // edit request must not be overwritten by a stale marker reset.
+            screen.getByRole('button', {name: action + ' RACE_KEY'}).click();
+        }, []);
+        return <SecretInput name="RACE_KEY" value={{set}} onChange={onChange}/>;
+    }
+    render(<OpenOnCommit/>);
+    const input = screen.getByLabelText('RACE_KEY');
+    expect(input).toHaveAttribute('type', 'password');
+    expect(input).toHaveValue('');
+    expect(input).toHaveFocus();
+    expect(onChange).not.toHaveBeenCalled();
+    const label = Array.from(document.querySelectorAll('label')).find(label => label.textContent === 'RACE_KEY')!;
+    expect(label.control).toBe(input);
+    fireEvent.change(input, {target: {value: 'synthetic-replacement'}});
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('synthetic-replacement');
 });

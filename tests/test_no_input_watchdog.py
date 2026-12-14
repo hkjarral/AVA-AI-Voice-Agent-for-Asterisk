@@ -718,6 +718,8 @@ async def test_outbound_calls_require_context_level_opt_in_even_if_global_is_tru
         is_outbound=True,
     )
 
+    engine.session_store = SessionStore()
+    await engine.session_store.upsert_call(session)
     await engine._configure_no_input_watchdog(session, SimpleNamespace(no_input={}))
     disabled_policy = engine.no_input_watchdog.register.await_args.args[1]
     assert disabled_policy.outbound_enabled is False

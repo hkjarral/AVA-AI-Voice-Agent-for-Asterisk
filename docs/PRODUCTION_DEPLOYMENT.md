@@ -21,8 +21,8 @@ This guide covers production deployment considerations, security hardening, scal
 ### Infrastructure Requirements
 
 - [ ] **Hardware**: Sized per [HARDWARE_REQUIREMENTS.md](HARDWARE_REQUIREMENTS.md)
-- [ ] **Operating System**: Linux (Ubuntu 20.04+, CentOS 8+, Debian 11+)
-- [ ] **Docker**: Version 20.10+
+- [ ] **Operating System**: Maintained x86_64 Linux. Check the [platform matrix](SUPPORTED_PLATFORMS.md) for qualification and legacy limits.
+- [ ] **Docker**: Use a maintained Engine release. Web updates and rollback require Engine 23 or later and the [update prerequisites](SUPPORTED_PLATFORMS.md#update-prerequisites).
 - [ ] **Docker Compose**: Version 2.0+
 - [ ] **Asterisk**: Version 18+ with ARI and AudioSocket modules
 - [ ] **Network**: Ports 8088, 8090, 15000, 18080 accessible

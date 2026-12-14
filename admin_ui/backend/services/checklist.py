@@ -19,7 +19,7 @@ _now = time.time
 _PROVIDERS = {"openai":"OPENAI_API_KEY","deepgram":"DEEPGRAM_API_KEY","groq":"GROQ_API_KEY",
               "google":"GOOGLE_API_KEY","elevenlabs":"ELEVENLABS_API_KEY","grok":"XAI_API_KEY",
               "telnyx":"TELNYX_API_KEY","minimax":"MINIMAX_API_KEY","fish":"FISH_AUDIO_API_KEY",
-              "openrouter":"OPENROUTER_API_KEY","deepseek":"DEEPSEEK_API_KEY","azure":"AZURE_SPEECH_KEY"}
+              "openrouter":"OPENROUTER_API_KEY","deepseek":"DEEPSEEK_API_KEY","gnani":"GNANI_API_KEY","azure":"AZURE_SPEECH_KEY"}
 _ITEMS = (
     ("pbx","Connect Asterisk","ARI connection and authentication","/wizard"),
     ("provider","Connect a provider","Validated provider credential or a ready local stack","/providers"),
@@ -73,9 +73,10 @@ async def note_http_verification(provider, credential, status, *, authenticated=
 
 
 def _modular_vendor(url):
-    from services.provider_validation import DEFAULT_BASES
+    from services.provider_validation import DEFAULT_BASES, GNANI_CHAT_BASE
     providers = {base+"/models":kind for kind,base in DEFAULT_BASES.items() if kind!="telenyx"}
-    providers.update({"https://openrouter.ai/api/v1/models":"openrouter",
+    providers.update({GNANI_CHAT_BASE+"/chat/completions":"gnani",
+                      "https://openrouter.ai/api/v1/models":"openrouter",
                       "https://api.deepseek.com/v1/models":"deepseek"})
     return providers.get(url)
 

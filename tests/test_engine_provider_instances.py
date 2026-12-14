@@ -116,7 +116,7 @@ async def test_call_owned_local_provider_uses_terminal_close():
     provider.close = AsyncMock()
     provider.stop_session = AsyncMock()
 
-    await engine._stop_call_provider_instance("call-local", provider, "local")
+    await engine._stop_call_provider_instance(CallSession("call-local", "call-local"), provider, "local")
 
     provider.close.assert_awaited_once_with()
     provider.stop_session.assert_not_awaited()

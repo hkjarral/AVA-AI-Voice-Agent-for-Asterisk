@@ -298,6 +298,53 @@ class TestInCallHTTPTool:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
+        "response_data",
+        [[{"slot": "10:00"}, {"slot": "10:30"}], [], "confirmed", 3, None, True, False, 0, 3.5],
+    )
+    async def test_return_raw_json_non_object(self, execution_context, response_data):
+        """A raw response that isn't a JSON object is still a successful lookup."""
+        tool = InCallHTTPTool(InCallHTTPConfig(
+            name="raw_json_tool",
+            url="https://api.example.com/data",
+            return_raw_json=True,
+        ))
+
+        mock_response = AsyncMock()
+        mock_response.status = 200
+        mock_response.headers = {}
+        mock_response.charset = "utf-8"
+        mock_response.content = self._make_content([json.dumps(response_data).encode("utf-8")])
+
+        mock_request_cm = AsyncMock()
+        mock_request_cm.__aenter__ = AsyncMock(return_value=mock_response)
+        mock_request_cm.__aexit__ = AsyncMock(return_value=None)
+
+        mock_session = AsyncMock()
+        mock_session.request = MagicMock(return_value=mock_request_cm)
+
+        mock_session_cm = MagicMock()
+        mock_session_cm.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_session_cm.__aexit__ = AsyncMock(return_value=None)
+
+        with patch("aiohttp.ClientSession", return_value=mock_session_cm):
+            result = await tool.execute({}, execution_context)
+
+        assert result["status"] == "success"
+        assert result["delivery_status"] == "accepted"
+        assert result["data"] == response_data
+
+        # Verify the returned document reaches both model continuation paths.
+        from src.config import GoogleProviderConfig
+        from src.providers.google_live import GoogleLiveProvider
+        from src.tools.adapters.sanitize import prepare_pipeline_tool_result
+
+        provider = GoogleLiveProvider(config=GoogleProviderConfig(), on_event=lambda e: None)
+        assert provider._build_tool_response_payload("raw_json_tool", result)["data"] == response_data
+        message, _, _ = prepare_pipeline_tool_result("raw_json_tool", result, {})
+        assert json.loads(message)["data"] == response_data
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
         ("status", "body"),
         [
             (201, b'{"data":{"available":true}}'),

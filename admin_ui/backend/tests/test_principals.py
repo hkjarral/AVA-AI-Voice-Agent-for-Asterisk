@@ -1,11 +1,12 @@
 import importlib.util
 import subprocess
+import time
 from pathlib import Path
 
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 import pytest
-from jose import jwt
+import jwt
 
 import auth
 from services.accounts import AccountStore, CAPABILITIES
@@ -16,7 +17,7 @@ from services.principal import Principal, get_principal
 def site(tmp_path, monkeypatch):
     monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(tmp_path))
     monkeypatch.setattr(auth, "USERS_PATH", str(tmp_path / "users.json"))
-    monkeypatch.setattr(auth, "SECRET_KEY", "local-fixture-session-signing")
+    monkeypatch.setattr(auth, "SECRET_KEY", "local-fixture-session-signing-key-for-auth-tests-only")
     auth.save_users({"admin":{"username":"admin", "hashed_password":auth.get_password_hash("legacy-fixture")}})
     app = FastAPI()
     app.include_router(auth.router,prefix="/api/auth")
@@ -51,6 +52,27 @@ def test_existing_admin_token_and_rollback(site,tmp_path):
     assert auth.load_users()[claims["sub"]]["username"] == "admin"
 
 
+def test_session_validation_keeps_expiring_hs256_sessions_only(site):
+    client, _ = site
+    claims = {"sub": "admin", "exp": int(time.time()) + 600}
+    # Older recovery sessions do not require a password version or a token ID.
+    legacy = jwt.encode(claims, auth.SECRET_KEY, algorithm="HS256")
+    assert client.get("/api/auth/me", headers=bearer(legacy)).status_code == 200
+
+    for token in (
+        "invalid",
+        jwt.encode(claims, "unrelated-fixture-key-for-admin-tests-only", algorithm="HS256"),
+        jwt.encode(claims, auth.SECRET_KEY, algorithm="HS384"),
+        jwt.encode({"sub": "admin"}, auth.SECRET_KEY, algorithm="HS256"),
+        jwt.encode({**claims, "exp": 1}, auth.SECRET_KEY, algorithm="HS256"),
+        jwt.encode({**claims, "exp": "invalid"}, auth.SECRET_KEY, algorithm="HS256"),
+        jwt.encode({**claims, "sub": 42}, auth.SECRET_KEY, algorithm="HS256"),
+    ):
+        response = client.get("/api/auth/me", headers=bearer(token))
+        assert response.status_code == 401
+        assert response.headers["www-authenticate"] == "Bearer"
+
+
 def test_previous_release_handler_accepts_new_recovery_token(site, tmp_path):
     client, _ = site
     token = login(client, "admin", "legacy-fixture")
@@ -62,6 +84,9 @@ def test_previous_release_handler_accepts_new_recovery_token(site, tmp_path):
     old = subprocess.run(["git", "show", "9f1cdfd2:admin_ui/backend/auth.py"], cwd=root, capture_output=True)
     if old.returncode:
         pytest.skip("Previous-release Git object is unavailable in this checkout")
+    # The archived handler imports its original JWT library. Only a separate
+    # compatibility environment should supply this retired dependency.
+    pytest.importorskip("jose", reason="Previous-release JWT library unavailable")
     source = old.stdout
     path=tmp_path/"legacy_auth.py"
     path.write_bytes(source)

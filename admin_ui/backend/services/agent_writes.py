@@ -24,7 +24,7 @@ def _agent_path():
 
 
 @contextmanager
-def _agent_reader(path=None):
+def _agent_reader(path=None, *, wait_for_schema=False):
     path = Path(path) if path is not None else _agent_path()
     try:
         path.stat()
@@ -33,15 +33,20 @@ def _agent_reader(path=None):
         return
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
-        # A store being created by another thread exists before its schema is
-        # committed; until then it has no agents, like a missing file. The check
-        # never waits on a lock: a locked store is left to the caller's policy.
-        db.execute("PRAGMA busy_timeout=0")
+        # File operations already allow SQLite's default wait for their row
+        # query. Use the same wait for schema discovery so a busy first open
+        # cannot be mistaken for a committed agents table. Other readers
+        # retain their own lock policy and the nonblocking probe.
+        if not wait_for_schema:
+            db.execute("PRAGMA busy_timeout=0")
         try:
             empty = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agents'").fetchone() is None
         except sqlite3.OperationalError:
+            if wait_for_schema:
+                raise
             empty = False
-        db.execute("PRAGMA busy_timeout=5000")  # sqlite3.connect's default wait
+        if not wait_for_schema:
+            db.execute("PRAGMA busy_timeout=5000")  # sqlite3.connect's default wait
         if empty:
             yield None
             return

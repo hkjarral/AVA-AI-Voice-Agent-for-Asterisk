@@ -158,11 +158,13 @@ async def test_pipeline_path_copies_per_agent_email_onto_session():
         providers = {}  # pipeline provider absent -> early return after email copy
         config = SimpleNamespace(default_provider="local_hybrid")
 
-        async def _save_session(self, session, *, new=False):
+        async def _save_session(self, session, *, new=False, require_current=False):
             saved.append(session)
 
     session = SimpleNamespace(
         call_id="call-pipe-1",
+        cleanup_in_progress=False,
+        cleanup_completed=False,
         context_name=None,
         routing_method=None,
         provider_name=None,

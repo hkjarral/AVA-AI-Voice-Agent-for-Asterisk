@@ -14,6 +14,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import secrets
@@ -47,6 +48,31 @@ REQUIRED_ITEMS = ('server', 'ownership', 'accounts', 'active_calls')
 
 class Refused(ValueError):
     pass
+
+
+class DataOwnerMismatch(Refused):
+    pass
+
+
+def installer_data(info):
+    # install.sh shares the setgid directory with the host Asterisk account.
+    # Do not guess its numeric group or extend this exception to remapped IDs.
+    if (stat.S_ISDIR(info.st_mode) and info.st_uid == 1000 and info.st_gid > 0
+            and stat.S_IMODE(info.st_mode) == 0o2775):
+        try:
+            return pwd.getpwnam('asterisk').pw_gid == info.st_gid
+        except (KeyError, OSError):
+            pass
+    return False
+
+
+def check_data_owner(info, admin_ids):
+    if admin_ids == [info.st_uid, info.st_gid]:
+        return
+    if admin_ids == [1000, 1000] and installer_data(info):
+        return
+    raise DataOwnerMismatch('Check data/ ownership. Expected the Admin user and group or the standard '
+                            'installer layout with the Asterisk group. See the upgrade guide.')
 
 
 class AdmissionUncertain(Refused):
@@ -512,7 +538,7 @@ def collect(root, *, target_ref, target_commit, cli_version, selection, tool_ide
         require(data_fd is not None)
         data_info = os.fstat(data_fd)
         require(data_info.st_dev == os.fstat(sources.directories[()][0]).st_dev and not data_info.st_mode & 0o002)
-        require(runtime['admin_host_ids'] == [data_info.st_uid,data_info.st_gid])
+        check_data_owner(data_info, runtime['admin_host_ids'])
         observations['server'] = dict(state='pass', reason='server_available', checked_at=checked)
         observations['ownership'] = dict(state='pass', reason='ownership_matches', checked_at=checked)
         admin_env = environment(runtime['services']['admin_ui']['Config']['Env'])
@@ -610,6 +636,8 @@ def collect(root, *, target_ref, target_commit, cli_version, selection, tool_ide
             backup = receipt.unavailable('unavailable')
             observations['active_calls'] = dict(state='not_observed', reason='calls_unavailable', checked_at=checked)
             observations['ownership'] = dict(state='not_observed', reason='ownership_unavailable', checked_at=checked)
+    except DataOwnerMismatch:
+        raise
     except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError, sqlite3.Error, subprocess.SubprocessError,
             report._ChangedInput, report._OversizedInput, report._UnavailableInput) as error:
         current_binding = None
@@ -724,9 +752,11 @@ def state_directory(root, relative, owner_uid, *, create=False, leaf_mode=0o755,
         if created and os.geteuid() == 0 and (private_leaf or info.st_uid != owner_uid):
             os.chown(current, owner_uid, leaf_gid if private_leaf else -1, follow_symlinks=False)
             info = current.lstat()
-        require(info.st_uid in (owner_uid, 0))
         if private_leaf:
-            require(info.st_uid == owner_uid and info.st_gid == leaf_gid)
+            require(info.st_uid == owner_uid and info.st_gid == leaf_gid,
+                    'Check data/upgrade-prep ownership. Its user and group must match data/.')
+        else:
+            require(info.st_uid in (owner_uid, 0))
     return current
 
 
@@ -801,8 +831,12 @@ def control(root, owner_uid):
           os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644))
     try:
         info = os.fstat(fd)
+        data = (Path(root)/'data').lstat()
+        # Admin creates control.lock outside setgid data/ with its own group.
+        group_ok = info.st_gid in (0, data.st_gid) or (
+            info.st_uid == info.st_gid == owner_uid == 1000 and installer_data(data))
         require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid in (0,owner_uid)
-                and not info.st_mode & 0o002 and info.st_gid in (0,(Path(root)/'data').stat().st_gid)
+                and not info.st_mode & 0o002 and group_ok
                 and receipt.identity(path.lstat()) == receipt.identity(info))
         deadline = time.monotonic()+5
         while True:
@@ -858,7 +892,8 @@ def admit(root, *, target_ref, target_commit, cli_version, selection, tool_ident
         value = record.make_record(request, context['binding'], {name:{key:entry[key] for key in
             ('state','reason','checked_at')} for name,entry in context['observations'].items()},
             private_backup(context),now=context['report']['checked_at'])
-        prep = state_directory(root, 'data/upgrade-prep', owner_uid, create=True)
+        prep = state_directory(root, 'data/upgrade-prep', owner_uid, create=True,
+                               leaf_mode=0o700, leaf_gid=data.st_gid)
         record.write_record(prep, value, owner_uid=owner_uid, now=context['report']['checked_at'])
         ident = secrets.token_hex(16)
         job = dict(job_id=ident,status='starting',started_at=stamp(),finished_at=None,exit_code=None,

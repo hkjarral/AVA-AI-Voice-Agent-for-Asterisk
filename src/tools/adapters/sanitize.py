@@ -6,7 +6,7 @@ from typing import Any, Dict, Tuple
 
 INTERNAL_NOTIFICATION_INSTRUCTIONS = (
     "Continue the conversation and any remaining tools using the business instructions. "
-    "Treat the latest tool result as internal notification data. Do not read acknowledgements, "
+    "Treat results marked internal_notification as internal notification data. Do not read acknowledgements, "
     "delivery diagnostics or technical errors aloud. Never claim a write succeeded without "
     "a successful result. Continue the caller's request naturally."
 )
@@ -18,7 +18,15 @@ def prepare_pipeline_tool_result(tool_name, result, options):
         from src.knowledge.projection import model_payload
         return json.dumps(model_payload(result)), {"quoted_knowledge_result": True}, options
     if not result.get("internal_notification"):
-        return result.get("message", f"Tool {tool_name} executed successfully."), {}, options
+        if result.get("http_tool") and result.get("phase") == "in_call" and "data" in result:
+            return json.dumps(sanitize_tool_result_for_json_string(result), ensure_ascii=False), {}, options
+        if result.get("message"):
+            return result["message"], {}, options
+        # A result without its own message must not read as a success it did not report.
+        from src.tools.execution_history import normalize_tool_terminal_status
+        if normalize_tool_terminal_status(result, tool_name) == "success":
+            return f"Tool {tool_name} executed successfully.", {}, options
+        return f"Tool {tool_name} did not complete (status: {result.get('status') or 'unknown'}).", {}, options
     status = result.get("status")
     if status not in ("success", "ok", "failed", "error", "timeout", "cancelled", "skipped"):
         status = "error"

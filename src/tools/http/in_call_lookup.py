@@ -505,12 +505,14 @@ class InCallHTTPTool(Tool):
                                 context.call_id,
                             )
                     
+                    # Raw responses may be any JSON document, not only an object.
+                    output = result["data"]
                     logger.info(
                         f"In-call HTTP tool completed: {self.config.name}",
                         extra={
                             "status": response.status,
                             "call_id": context.call_id,
-                            "output_keys": list(result.get("data", {}).keys()),
+                            "output_keys": list(output) if isinstance(output, dict) else [],
                         }
                     )
                     

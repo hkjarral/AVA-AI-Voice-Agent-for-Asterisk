@@ -1,4 +1,6 @@
 import importlib.util
+import subprocess
+import sys
 from pathlib import Path
 import pytest
 
@@ -129,9 +131,17 @@ def test_web_mounts_only_sentinel_and_meminfo_and_fixed_project(monkeypatch):
     monkeypatch.setenv("PROJECT_ROOT", "/app/project")
     monkeypatch.setattr(m, "command", fake)
     monkeypatch.setattr(m.os, "getuid", lambda: 1000)
-    m.measure_web({"DockerRootDir": "/var/lib/docker", "ID": "daemon", "ServerVersion": "23.0.0"}, "/install")
+    result = m.measure_web({"DockerRootDir": "/var/lib/docker", "ID": "daemon", "ServerVersion": "23.0.0"}, "/install")
+    assert result["mem_total"] == 99999999999
     runs = [a for a in calls if a[:2] == ["docker", "run"]]
     assert len(runs) == 3
+    for args in runs:
+        if "measure" in args:
+            assert not any(arg.startswith("--memory") for arg in args)
+            assert args[args.index("-c") + 1] == m.MEASURE_BOOTSTRAP
+            assert "type=bind,src=/proc/meminfo,dst=/meminfo,readonly" in args
+        else:
+            assert "--memory=64m" in args
     assert all(
         "--network=none" in a and "--cap-drop=ALL" in a and "--read-only" in a
         for a in runs
@@ -139,6 +149,19 @@ def test_web_mounts_only_sentinel_and_meminfo_and_fixed_project(monkeypatch):
     mounts = [a[i + 1] for a in runs for i, x in enumerate(a) if x == "--mount"]
     assert "type=bind,src=/var/lib/docker/engine-id,dst=/sentinel,readonly" in mounts
     assert not any("src=/var/lib/docker," in x for x in mounts)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Docker helper runs on Linux")
+@pytest.mark.parametrize("inherited", [48, 128])
+def test_measure_limits_address_space_before_loading_probe(inherited):
+    prefix = ("import resource; n = %d * 1024**2; "
+              "resource.setrlimit(resource.RLIMIT_AS, (n, n)); ") % inherited
+    script = Path(m.__file__).read_text().split('if __name__ == "__main__":')[0]
+    output = subprocess.check_output(
+        [sys.executable, "-I", "-S", "-c", prefix + m.MEASURE_BOOTSTRAP],
+        input=(script + "\nprint(*resource.getrlimit(resource.RLIMIT_AS))").encode(),
+    )
+    assert list(map(int, output.split())) == [min(64, inherited) * 1024**2] * 2
 
 
 def test_spool_denied_to_normal_writer(monkeypatch, tmp_path):

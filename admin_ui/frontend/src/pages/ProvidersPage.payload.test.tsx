@@ -4,6 +4,7 @@ import {fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {createMemoryRouter, MemoryRouter, RouterProvider} from 'react-router-dom';
 import {beforeEach,expect,it,vi} from 'vitest';
 import axios from 'axios';
+import {load as parseYaml} from 'js-yaml';
 import {QueryContext, QueryStore} from '../lib/query';
 import Page from './ProvidersPage';
 import SettingsNavigationGuard from '../components/SettingsNavigationGuard';
@@ -41,6 +42,67 @@ it('keeps the draft and declines a stale whole-document write',async()=>{
     await waitFor(()=>expect(screen.getByRole('alert').textContent).toMatch(/configuration changed/i));
     expect(axios.post).not.toHaveBeenCalled();
     expect(screen.getByDisplayValue('Front desk')).toBeTruthy();
+});
+
+it('opens a modular provider draft from the modular directory', async () => {
+    render(<MemoryRouter initialEntries={['/providers?tab=modular']}><Page/></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', {name: '+ Add provider'}));
+    const dialog = await screen.findByRole('dialog', {name: 'Add Provider'});
+    expect(within(dialog).getByRole('option', {name: 'Select capability...'})).toBeInTheDocument();
+});
+
+it.each([
+    ['stt', 'deepgram', 'Deepgram Nova'],
+    ['llm', 'local', 'Local AI Server (WebSocket)'],
+])('preserves a modular %s role through draft key edits for types that also support full agents', async (capability, type, label) => {
+    mock.config.providers.local_stt = {type: 'local', capabilities: ['stt']};
+    mock.config.providers.local = {type: 'local', capabilities: ['stt', 'llm', 'tts']};
+    render(<MemoryRouter initialEntries={['/providers?tab=modular']}><Page/></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', {name: '+ Add provider'}));
+    const dialog = await screen.findByRole('dialog', {name: 'Add Provider'});
+    fireEvent.change(within(dialog).getByPlaceholderText('acme_google_live'), {target: {value: 'desk'}});
+    fireEvent.change(within(dialog).getByRole('option', {name: 'Select capability...'}).closest('select')!, {target: {value: capability}});
+    fireEvent.change(within(dialog).getByRole('option', {name: label}).closest('select')!, {target: {value: type}});
+    expect(within(dialog).getByRole('option', {name: 'Select capability...'}).closest('select')).toHaveValue(capability);
+    expect(within(dialog).queryByRole('option', {name: 'OpenAI Realtime'})).toBeNull();
+    fireEvent.change(within(dialog).getByPlaceholderText('acme_google_live'), {target: {value: 'renamed'}});
+    expect(within(dialog).getByRole('option', {name: 'Select capability...'}).closest('select')).toHaveValue(capability);
+    expect(within(dialog).queryByRole('option', {name: 'OpenAI Realtime'})).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', {name: 'Create provider'}));
+
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/config/yaml', expect.any(Object)));
+    const [, request] = vi.mocked(axios.post).mock.calls.find(([url]) => url === '/api/config/yaml')!;
+    const saved = parseYaml((request as {content: string}).content) as {providers: Record<string, unknown>};
+    expect(saved.providers[`renamed_${capability}`]).toMatchObject({type, capabilities: [capability]});
+    expect(saved.providers.fixture).toEqual(mock.config.providers.fixture);
+    expect(saved.providers.local_stt).toEqual(mock.config.providers.local_stt);
+    expect(saved.providers.local).toEqual(mock.config.providers.local);
+    expect(saved.providers.desk).toBeUndefined();
+    expect(saved.providers.renamed).toBeUndefined();
+    expect(saved.providers[`desk_${capability}`]).toBeUndefined();
+});
+
+it.each([false, true])('keeps the Local full-agent singleton independent of modular entries (existing full agent: %s)', async (hasFullAgent) => {
+    vi.mocked(axios.get).mockImplementation(async (url) => ({data: url === '/api/local-ai/models' ? {stt: {}, tts: {}, llm: []} : {}}));
+    mock.config.providers.local_stt = {type: 'local', capabilities: ['stt']};
+    if (hasFullAgent) mock.config.providers.local = {type: 'full', capabilities: ['stt', 'llm', 'tts']};
+    render(<MemoryRouter><Page/></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', {name: '+ Add provider'}));
+    const dialog = await screen.findByRole('dialog', {name: 'Add Provider'});
+    fireEvent.change(within(dialog).getByPlaceholderText('acme_google_live'), {target: {value: 'desk'}});
+    fireEvent.change(within(dialog).getByRole('option', {name: 'Local'}).closest('select')!, {target: {value: 'local'}});
+    fireEvent.click(within(dialog).getByRole('button', {name: 'Create provider'}));
+
+    if (hasFullAgent) {
+        await waitFor(() => expect(document.body.textContent).toContain('Only one local full-agent provider can be configured.'));
+        expect(axios.post).not.toHaveBeenCalled();
+    } else {
+        await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/config/yaml', expect.any(Object)));
+        const [, request] = vi.mocked(axios.post).mock.calls.find(([url]) => url === '/api/config/yaml')!;
+        const saved = parseYaml((request as {content: string}).content) as {providers: Record<string, unknown>};
+        expect(saved.providers.desk).toMatchObject({type: 'local', capabilities: ['stt', 'llm', 'tts']});
+        expect(saved.providers.local_stt).toEqual(mock.config.providers.local_stt);
+    }
 });
 
 it('retains an independent create action and a labelled dialog',async()=>{
