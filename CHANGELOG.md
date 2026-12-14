@@ -8,7 +8,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ## [8.0.1] - 2026-12-13
-- Defer talk detection until connection playback stops, convert wideband pipeline audio for μ-law files and retire failed playback files after confirming the stop.
 
 ### Changed
 
@@ -33,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Defer talk detection until connection playback stops, convert wideband pipeline audio for μ-law files and retire failed playback files after confirming the stop.
+- Give Deepgram and Grok explicit hangup instructions when the tool is available. Ignore duplicate Grok disconnect requests after terminal cleanup begins. Count Local Full caller turns independently of median latency.
+- Recreate saved stopped services on their saved images without starting them during recovery. Refuse mismatched stopped service definitions before making changes.
 - Match the 8.0.0 or 8.0.1 preparation manifest to the exact version in the selected source tree.
 - Convert ExternalMedia audio to the negotiated RTP codec before packetization and deliver 16 kHz PCM to pipeline speech recognition even with 8 kHz engine audio.
 - Stop OpenAI Realtime setup on a rejected handshake. Operators can opt into a same-project mini fallback for unavailable GPT Realtime 2 and 2.1 models.

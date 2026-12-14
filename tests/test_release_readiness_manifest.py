@@ -39,7 +39,7 @@ def committed_target(tmp_path):
         path.write_bytes(raw)
     git('add', '--', *files)
     git('-c', 'user.name=Synthetic fixture', '-c', 'user.email=fixture@example.invalid',
-        'commit', '-qm', 'Synthetic target')
+        'commit', '--no-gpg-sign', '-qm', 'Synthetic target')
     return tmp_path, git('rev-parse', 'HEAD'), git
 
 
@@ -50,7 +50,7 @@ def test_admin_gate_reads_committed_manifest_only_after_an_8_tag_exists(committe
     unavailable = gate.resolve_target(root, selection, lambda _: commit)
     assert unavailable['state'] == 'resolved' and unavailable['readiness_raw'] is None
     # Only a synthetic local fixture tag; never create/publish a real release tag.
-    git('tag', 'v8.0.1-rc1')
+    git('-c', 'tag.gpgSign=false', 'tag', 'v8.0.1-rc1')
     (root / 'updater/upgrade-readiness.json').write_text('{"invalid_worktree":true}')
     target = gate.resolve_target(root, selection, lambda _: commit)
     raw = MANIFEST.read_bytes()
