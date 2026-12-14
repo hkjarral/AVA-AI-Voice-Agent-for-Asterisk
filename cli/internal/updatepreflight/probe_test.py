@@ -331,3 +331,22 @@ def test_builder_inspection_accepts_only_one_native_driver_header(monkeypatch, r
     else:
         with pytest.raises(m.Refusal):
             m.check_builder()
+
+
+@pytest.mark.parametrize("total_mib,available_mib,allowed", [
+    (49152, 32768, True), (64, 48, False), (49152, 2048, False),
+])
+def test_lxcfs_guest_memory_still_enforces_capacity(tmp_path, total_mib, available_mib, allowed):
+    # Model the values visible to a reader inside a guest, including a real
+    # 64 MiB limit. Never substitute the outer node's RAM for guest capacity.
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(f"MemTotal: {total_mib * 1024} kB\nMemAvailable: {available_mib * 1024} kB\nSwapFree: 0 kB\n")
+    values = m.memory(meminfo)
+    req = m.requirements(["local_ai_server"])
+    measured = dict(docker_free=req["disk"], project_free=2 * G, mem_total=values["MemTotal"],
+                    mem_available=values["MemAvailable"], swap_free=values["SwapFree"])
+    if allowed:
+        m.assess(req, measured)
+    else:
+        with pytest.raises(m.Refusal, match="memory"):
+            m.assess(req, measured)

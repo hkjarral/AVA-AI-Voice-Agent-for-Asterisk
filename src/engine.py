@@ -6615,6 +6615,8 @@ class Engine:
         if not isinstance(fmt, dict) or not audio:
             return audio
         encoding = str(fmt.get("encoding") or fmt.get("format") or "mulaw").strip().lower()
+        if encoding in ("alaw", "a-law", "g711_alaw"):
+            return pcm16le_to_mulaw(audioop.alaw2lin(audio, 2))
         if encoding not in ("slin", "slin16", "linear16", "pcm16", "pcm"):
             return audio
         try:
@@ -13222,7 +13224,14 @@ class Engine:
             if not getattr(session, "vad_state", None):
                 session.vad_state = {}
             td = session.vad_state.setdefault("pipeline_talk_detect", {})
-            if bool(td.get("enabled", False)):
+            if td.get("enabled") or td.get("enabling"):
+                return
+            if session.cleanup_in_progress or session.cleanup_completed or call_id in _cleanup_in_progress:
+                return
+            # Asterisk serializes channel variable writes behind playback. A looping
+            # tone would prevent the pipeline that stops it from ever starting.
+            if getattr(session, "connection_audio_playback_id", None):
+                td["deferred"] = True
                 return
             silence_ms = int(getattr(cfg, "pipeline_talk_detect_silence_ms", 1200))
             talking_thr = int(getattr(cfg, "pipeline_talk_detect_talking_threshold", 256))
@@ -13236,7 +13245,19 @@ class Engine:
                 talking_thr = int(profile_threshold)
                 threshold_source = "audio_profile"
             value = f"{silence_ms},{talking_thr}"
-            ok = await self.ari_client.set_channel_var(channel_id, "TALK_DETECT(set)", value)
+            td["enabling"] = True
+            try:
+                ok = await asyncio.wait_for(
+                    self.ari_client.set_channel_var(channel_id, "TALK_DETECT(set)", value),
+                    timeout=2.0,
+                )
+            except asyncio.TimeoutError:
+                logger.warning("TALK_DETECT setup timed out", call_id=call_id)
+                return
+            finally:
+                td.pop("enabling", None)
+            if session.cleanup_in_progress or session.cleanup_completed or call_id in _cleanup_in_progress:
+                return
             td.update(
                 {
                     "enabled": bool(ok),
@@ -14399,6 +14420,19 @@ class Engine:
         except Exception:
             logger.debug("Failed to persist abandoned call record", channel_id=channel_id, exc_info=True)
 
+    def _history_turn_count(self, session: CallSession) -> int:
+        samples = len(getattr(session, "turn_latencies_ms", None) or [])
+        if self._get_provider_kind(session.provider_name) != "local" or session.pipeline_name:
+            return samples
+        # Local Full can omit latency samples, particularly on a tool turn.
+        # Count actual caller messages without manufacturing timing records.
+        caller_turns = sum(
+            1 for message in session.conversation_history or []
+            if isinstance(message, dict) and message.get("role") == "user"
+            and isinstance(message.get("content"), str) and message["content"].strip()
+        )
+        return caller_turns or samples
+
     async def _persist_call_history(self, session: CallSession, call_id: str) -> None:
         """Persist call record to history database (Milestone 21)."""
         if getattr(session, "routing_method", None) == "system_phone":
@@ -14495,7 +14529,7 @@ class Engine:
                 post_call_tool_calls=[],
                 avg_turn_latency_ms=avg_latency,
                 max_turn_latency_ms=max_latency,
-                total_turns=len(turn_latencies),
+                total_turns=self._history_turn_count(session),
                 caller_audio_format=session.caller_audio_format,
                 codec_alignment_ok=session.codec_alignment_ok,
                 barge_in_count=barge_in_count,
@@ -20521,6 +20555,9 @@ class Engine:
             await self._enable_pipeline_talk_detect(session)
         except Exception:
             logger.debug("Pipeline talk detect enable failed", call_id=call_id, exc_info=True)
+        if (call_id in self._pipeline_tasks or self._pipeline_queues.get(call_id) is not q
+                or session.cleanup_in_progress or session.cleanup_completed or call_id in _cleanup_in_progress):
+            return
         task = asyncio.create_task(self._pipeline_runner(call_id))
         self._pipeline_tasks[call_id] = task
         logger.info("Pipeline runner started", call_id=call_id, pipeline=session.pipeline_name)
@@ -20942,7 +20979,8 @@ class Engine:
                                 await self._stop_connection_audio(
                                     session, reason="pipeline-greeting-file-ready"
                                 )
-                                await self.playback_manager.play_audio(call_id, bytes(tts_bytes), "pipeline-tts-greeting")
+                                audio = self._pipeline_audio_for_file_playback(pipeline.tts_options, bytes(tts_bytes))
+                                await self.playback_manager.play_audio(call_id, audio, "pipeline-tts-greeting")
                                 
                                 # AAVA-85: Persist greeting to session history so it appears in email summary
                                 try:
@@ -22164,7 +22202,7 @@ class Engine:
                                 try:
                                     playback_id = await self.playback_manager.play_audio(
                                         call_id,
-                                        bytes(tts_bytes),
+                                        self._pipeline_audio_for_file_playback(pipeline.tts_options, bytes(tts_bytes)),
                                         "pipeline-tts",
                                     )
                                     try:
@@ -22777,7 +22815,8 @@ class Engine:
                                                     if chunk:
                                                         wait_bytes.extend(chunk)
                                                 if wait_bytes:
-                                                    wait_pid = await self.playback_manager.play_audio(call_id, bytes(wait_bytes), "pipeline-wait")
+                                                    wait_audio = self._pipeline_audio_for_file_playback(pipeline.tts_options, bytes(wait_bytes))
+                                                    wait_pid = await self.playback_manager.play_audio(call_id, wait_audio, "pipeline-wait")
                                                     if wait_pid:
                                                         await self.playback_manager.wait_for_playback_end(
                                                             call_id,
@@ -24020,6 +24059,14 @@ class Engine:
             session.connection_audio_playback_id = None
             session.connection_audio_media_uri = None
             session.connection_audio_started_ts = 0.0
+            td = (getattr(session, "vad_state", None) or {}).get("pipeline_talk_detect", {})
+            if (td.pop("deferred", False) and reason != "call-cleanup"
+                    and not session.cleanup_in_progress and not session.cleanup_completed
+                    and session.call_id not in _cleanup_in_progress):
+                self._fire_and_forget_for_call(
+                    session.call_id, self._enable_pipeline_talk_detect(session),
+                    name=f"talk-detect-{session.call_id}",
+                )
             try:
                 await self._save_session(session, require_current=True)
             except Exception:
@@ -25233,6 +25280,11 @@ class Engine:
                     adapter=type(adapter).__name__,
                     wire_sample_rate=wire_rate,
                 )
+        # Adapters with flat output settings can override a stale nested
+        # format. Use the same per-call format for streaming and file output.
+        resolve_format = getattr(type(adapter), "effective_output_format", None)
+        if resolve_format is not None:
+            resolution.tts_options["format"] = resolve_format(adapter, resolution.tts_options)
         resolution.tts_options["_wideband_output_applied"] = wideband_applied
         resolution.tts_options["_output_resampler_resolved"] = True
         logger.info(

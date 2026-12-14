@@ -1336,8 +1336,8 @@ const CallHistoryPage = () => {
                                         <CallOutcomeBadge outcome={modalCall.outcome} />
                                         <div className="mt-1 text-xs text-muted-foreground">Outcome</div>
                                     </div>
-                                    <Figure className="rounded-lg border p-3" size="sm" value={formatClockDuration(modalCall.duration_seconds)} caption="Duration" />
-                                    <Figure className="rounded-lg border p-3" size="sm" value={callDetails?.median_latency_ms == null ? 'Unavailable' : seconds(callDetails.median_latency_ms)} caption={`Median latency · ${plural(modalCall.total_turns, 'turn')}`} />
+                                    <Figure className="rounded-lg border p-3" size="sm" value={formatClockDuration(modalCall.duration_seconds)} caption={`Duration · ${plural(modalCall.total_turns, 'turn')}`} />
+                                    <Figure className="rounded-lg border p-3" size="sm" value={callDetails?.median_latency_ms == null ? 'Unavailable' : seconds(callDetails.median_latency_ms)} caption="Median latency" />
                                     {selectedCall?.max_turn_latency_ms != null && (
                                         <Figure className="rounded-lg border p-3" size="sm" value={seconds(selectedCall.max_turn_latency_ms)} caption="Max latency" />
                                     )}

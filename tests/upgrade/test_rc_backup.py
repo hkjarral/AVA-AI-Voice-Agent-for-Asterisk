@@ -1383,3 +1383,15 @@ ns["backup"].run(root, target, True, runtime, lambda _: next(prompts), True)
     assert runtime.calls == [] and not (tmp_path / "new").exists()
     runtime.running = {"admin_ui", "ai_engine"}
     assert backup.run(install, tmp_path / "new", runtime=runtime)["dry_run"]
+
+
+def test_separate_rollback_compose_root_is_refused_before_stop(tmp_path, monkeypatch):
+    install = installation(tmp_path)
+    monkeypatch.setattr(backup, "check_host_storage", lambda p: None)
+    runtime = NativeFixture(install)
+    labels = runtime.containers[1]["Config"]["Labels"]
+    labels["com.docker.compose.project.working_dir"] = str(tmp_path / "activation")
+    labels["com.docker.compose.project.config_files"] = str(tmp_path / "activation/rollback.json")
+    with pytest.raises(common.Refused, match="another installation directory"):
+        runtime.observe(install)
+    assert all("stop" not in command for command in runtime.commands)

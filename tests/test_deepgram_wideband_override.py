@@ -277,3 +277,17 @@ async def test_deepgram_user_started_speaking_preserves_terminal_farewell():
     await provider._handle_user_started_speaking()
 
     assert events == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_deepgram_hangup_guidance_requires_declared_function_and_survives_retry(enabled):
+    provider = DeepgramProvider({}, LLMConfig(), None)
+    provider.call_id = "deepgram-completion"
+    provider.websocket = _CapturingWebSocket()
+    provider._allowed_tools = ["hangup_call"] if enabled else []
+    provider.tool_adapter.get_tools_config = lambda names: [{"name": k} for k in names]
+    await provider._configure_agent()
+    primary = json.loads(provider.websocket.messages[0])["agent"]["think"]["prompt"]
+    assert ("before speaking any goodbye" in primary) is enabled
+    assert provider._last_settings_minimal["agent"]["think"]["prompt"] == primary

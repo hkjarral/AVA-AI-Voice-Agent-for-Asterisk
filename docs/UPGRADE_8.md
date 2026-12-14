@@ -415,3 +415,23 @@ or a rendered notice as proof that post-upgrade sign-in was tested.
 - **On FreePBX, the server's firewall can block the optional services.** If AVA Bot can't be installed or stays offline, select **Fix host network** where AVA names the cause, or run `sudo bash scripts/host-network-fix.sh` from the installation. After any Docker restart, the same command repeats the update storage preparation. [Steps](ava-bot.md#if-the-chat-service-cant-be-installed-or-stays-offline)
 
 A fork, split-server installation, GPU host or remote PBX needs the recovery plan for that installation and a test through its actual call route. If that plan is missing, [get upgrade help](../README.md#community-and-support).
+
+## Proxmox LXC memory check for issue 986
+
+**Guest verification pending.** The 8.0.0 Admin preview can report only 64 MiB when Docker runs inside a Proxmox LXC guest with lxcfs. Use the [host CLI route](#route-2-host-cli) from the AVA installation inside the guest to reach the first published fix. Follow the normal preparation, recovery and call pause requirements. Installing a newer CLI alone does not replace the Admin preview.
+
+[lxcfs](https://linuxcontainers.org/lxcfs/introduction/) can serve cgroup-aware values for procfs files. A [Docker memory limit](https://docs.docker.com/engine/containers/resource_constraints/) on the process reading the guest's memory file can therefore affect the measurement itself. The updated helper limits its own [address space](https://docs.python.org/3/library/resource.html#resource.RLIMIT_AS) before loading the probe. It retains the read-only mount, network isolation and process limit. Other helpers keep their memory caps. Do not disable lxcfs, grant privileged access or override the reported capacity.
+
+### Reporter check on the next published tag
+
+1. Record the installed tag, Admin image revision, Proxmox VE and lxcfs versions, guest distribution, Docker version and the guest's configured RAM and swap. Use the installation owner inside the guest. Keep hostnames, addresses and credentials private.
+2. From the AVA checkout, inspect the guest and the CLI checks close together. Use the same services in the preview. Include Local AI only if installed and selected.
+
+   ```sh
+   grep -E '^(MemTotal|MemAvailable|SwapFree):' /proc/meminfo
+   docker version --format '{{.Server.Version}}'
+   agent update-preflight --services ai_engine,admin_ui,local_ai_server
+   ```
+
+3. In the updated Admin UI, open **System → Updates** and request a fresh preview with the same selection. Stop before applying a change. If there is no available preview, record that limitation. For the reported 48 GiB allocation, check that the false 64 MiB refusal has disappeared. Compare with guest capacity, never the physical Proxmox node's total. Allow for changing free memory.
+4. Local AI still requires at least 3584 MiB physical memory and 8 GiB across available RAM and free swap. Genuine resource and storage refusals must remain in effect. Report the redacted values, selected services, preview result and CLI outcome in [issue 986](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/986). A preview alone does not verify upgrade or recovery.

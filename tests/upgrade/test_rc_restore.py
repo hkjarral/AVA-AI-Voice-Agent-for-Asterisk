@@ -786,7 +786,19 @@ def test_default_verifier_binds_real_source_inventory_images_and_unchanged_newer
     common.write_json(backup / "recovery.json", m)
     runtime = FakeRuntime(module, (install, backup, m, old, new))
     before = common.tree_inventory(install)
+    with pytest.raises(module.Refused, match="saved stopped service is missing"):
+        module.restore(install, backup, runtime=runtime)
+    assert not runtime.events and common.tree_inventory(install) == before
+
+    class WithStoppedAdmin(FakeRuntime):
+        def snapshot(self, path, manifest):
+            current = super().snapshot(path, manifest)
+            current["services"].append(dict(m["services"][1], image_id=new))
+            return current
+
+    runtime = WithStoppedAdmin(module, (install, backup, m, old, new))
     report = module.restore(install, backup, runtime=runtime)
+    assert report["recreate_without_start"] == ["admin_ui"]
     assert report["state"] == "dry_run" and common.tree_inventory(install) == before
     report = module.restore(
         install, backup, apply=True, runtime=runtime, confirm=lambda _: True
@@ -828,6 +840,10 @@ def test_orchestrated_failure_uses_real_partial_cleanup_before_source_backout(ca
     [
         None,
         "missing_tag",
+        "stopped_missing_definition",
+        "stopped_changed_image",
+        "stopped_changed_volume",
+        "stopped_matching",
         "foreign_workdir",
         "foreign_config",
         "literal_namespace",
@@ -867,6 +883,13 @@ def test_real_snapshot_includes_profiled_bot_but_refuses_foreign_ownership(
                 "HostConfig": {"NetworkMode": "bridge"},
             }
         )
+    if invalid and invalid.startswith("stopped_"):
+        rows[1]["Mounts"] = [{"Type": "volume", "Destination": "/models", "Name": "existing"}]
+        rows[1]["State"]["Running"] = False
+        case[2]["services"].append({
+            "name": "ava_bot", "running": False, "image_name": "fixture/ava_bot:latest",
+            "image_id": case[3], "container_id": "b" * 64,
+        })
     if invalid == "foreign_workdir":
         rows[1]["Config"]["Labels"][
             "com.docker.compose.project.working_dir"
@@ -930,6 +953,19 @@ def test_real_snapshot_includes_profiled_bot_but_refuses_foreign_ownership(
 
     def compose(state, *args):
         assert args == ("--profile", "*", "config", "--format", "json")
+        if invalid == "stopped_missing_definition":
+            return json.dumps({"services": {"ai_engine": {}}}).encode()
+        if invalid and invalid.startswith("stopped_"):
+            return json.dumps({
+                "volumes": {"models": {"name": "other" if invalid == "stopped_changed_volume" else "existing"}},
+                "services": {
+                    "ai_engine": {},
+                    "ava_bot": {
+                        "image": "fixture/ava_bot:new" if invalid == "stopped_changed_image" else "fixture/ava_bot",
+                        "volumes": [{"type": "volume", "source": "models", "target": "/models"}],
+                    },
+                },
+            }).encode()
         return json.dumps(
             {
                 "services": {
@@ -947,10 +983,20 @@ def test_real_snapshot_includes_profiled_bot_but_refuses_foreign_ownership(
         ).encode()
 
     runtime.compose = compose
-    if invalid and invalid != "missing_tag":
+    if invalid == "stopped_matching":
+        snapshot = runtime.snapshot(install, case[2])
+        assert snapshot["prior_running"] == ["ai_engine"]
+        assert snapshot["services"][1]["volume_mounts"] == {"/models": "existing"}
+    elif invalid and invalid != "missing_tag":
         with pytest.raises(module.Refused) as refusal:
             runtime.snapshot(install, case[2])
         reason = str(refusal.value)
+        if invalid == "stopped_missing_definition":
+            assert "absent from the current Compose configuration" in reason
+        if invalid == "stopped_changed_image":
+            assert "image reference differs" in reason
+        if invalid == "stopped_changed_volume":
+            assert "volume mappings differ" in reason
         if invalid == "transient":
             assert (
                 "temporary recovery setup" in reason
@@ -1246,3 +1292,42 @@ ns["run"](module, case, ns["FakeRuntime"](module, case), apply=True, confirm=lam
     )
     assert runtime.running == ["ai_engine"] and runtime.image == case[4]
     assert (case[0] / ".env").read_text() == "SYNTHETIC_NEWER=1\n"
+
+
+@pytest.mark.parametrize("backout", [False, True])
+def test_restore_rebinds_stopped_container_without_running_it(case, monkeypatch, backout):
+    module = load()
+    manifest = case[2]
+    stopped = dict(name="local_ai_server", running=False, image_id=case[3],
+                   image_name="fixture/local:latest")
+    manifest["services"].append(stopped)
+    runtime = module.Runtime(manifest)
+    state = dict(manifest, backout=backout)
+    calls = []
+    monkeypatch.setattr(runtime, "compose", lambda state, *args: calls.append(args))
+    monkeypatch.setattr(runtime, "verify_started", lambda state, row: None)
+    runtime.start(state, ["ai_engine"])
+    assert calls == [
+        ("up", "-d", "--no-deps", "--no-build", "--pull", "never", "--force-recreate", "ai_engine"),
+        ("up", "--no-start", "--no-deps", "--no-build", "--pull", "never", "--force-recreate", "local_ai_server"),
+    ]
+    live = [dict(row) for row in manifest["services"]]
+    monkeypatch.setattr(runtime, "snapshot", lambda *args: {"services": live})
+    runtime.verify(state, ["ai_engine"])
+    live[-1]["image_id"] = case[4]
+    with pytest.raises(module.Refused, match="stopped"):
+        runtime.verify(state, ["ai_engine"])
+    live[-1]["image_id"] = case[3]
+    live[-1]["volume_mounts"] = {"/app/models": "newer"}
+    with pytest.raises(module.Refused, match="volume mappings"):
+        runtime.verify(state, ["ai_engine"])
+
+
+def test_stopped_container_identity_is_required_even_when_tag_matches():
+    module = load()
+    saved = dict(name="local_ai_server", image_id="old", running=False)
+    expected = {"local_ai_server": saved}
+    for rows in ([], [dict(saved, running=True)], [dict(saved, image_id="new")]):
+        with pytest.raises(module.Refused, match="stopped"):
+            module._verify_stopped(expected, rows)
+    module._verify_stopped(expected, [saved, dict(saved, name="untouched")])

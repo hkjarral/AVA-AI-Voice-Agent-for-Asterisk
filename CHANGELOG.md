@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ## [8.0.1] - 2026-12-13
+- Defer talk detection until connection playback stops, convert wideband pipeline audio for μ-law files and retire failed playback files after confirming the stop.
 
 ### Changed
 
