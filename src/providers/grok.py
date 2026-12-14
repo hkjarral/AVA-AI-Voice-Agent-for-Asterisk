@@ -1254,6 +1254,11 @@ class GrokProvider(AIProviderInterface):
                 provider_key=self.provider_key,
             )
             tools = []
+        if any(tool.get("name") == "hangup_call" for tool in tools):
+            from src.tools.runtime_guidance import VOICE_HANGUP_GUIDANCE
+            session["instructions"] += (
+                "\n\nException to the audio requirement for the tool request. " + VOICE_HANGUP_GUIDANCE
+            )
         extra_tools = list(getattr(self.config, "extra_tools", None) or [])
         if extra_tools:
             tools = tools + extra_tools
@@ -2595,6 +2600,18 @@ class GrokProvider(AIProviderInterface):
             if item.get("type") == "function_call":
                 call_id_field = item.get("call_id")
                 function_name = item.get("name")
+                # AudioDone can drain a bilateral farewell and commit hangup
+                # before the provider delivers its final tool event. Do not run
+                # a second terminal action or invent a successful tool result.
+                if function_name == "hangup_call" and self._hangup_fallback_armed:
+                    owner = getattr(self, "_tool_owner_session", None)
+                    engine = getattr(getattr(self, "_ari_client", None), "engine", None)
+                    if owner is not None and (
+                        owner.cleanup_in_progress or owner.cleanup_completed
+                        or self._call_id in getattr(engine, "_terminal_hangup_started", set())
+                    ):
+                        logger.info("Ignored late Grok hangup after terminal fallback", call_id=self._call_id)
+                        return
                 # Register a response.done sentinel for this response BEFORE we dispatch
                 # the tool handler. The handler will await this event before submitting
                 # function_call_output, so the parent response has time to commit to the

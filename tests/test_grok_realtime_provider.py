@@ -808,3 +808,33 @@ async def test_explicit_pickup_greeting_preserves_call_stage_audio_evidence(
         )
     finally:
         await provider.stop_session()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_grok_hangup_instructions_follow_declared_tools(provider, enabled):
+    provider.websocket = _RecordingWebSocket()
+    provider.tool_adapter.get_tools_config = lambda _: (
+        [{"type": "function", "name": "hangup_call"}] if enabled else []
+    )
+    await provider._send_session_update()
+    instructions = provider.websocket.parsed_events()[0]["session"]["instructions"]
+    assert ("before speaking any goodbye" in instructions) is enabled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("armed,started,expected", [(True, True, 0), (True, False, 1), (False, False, 1)])
+async def test_grok_only_suppresses_committed_farewell_duplicate(provider, armed, started, expected):
+    from src.core.models import CallSession
+    provider._tool_owner_session = CallSession(call_id=provider._call_id, caller_channel_id="caller")
+    provider._hangup_fallback_armed = armed
+    engine = SimpleNamespace(_terminal_hangup_started={provider._call_id} if started else set())
+    provider._ari_client = SimpleNamespace(engine=engine)
+    provider._handle_function_call = AsyncMock()
+    await provider._handle_event({
+        "type": "response.output_item.done", "response_id": "farewell",
+        "item": {"type": "function_call", "name": "hangup_call", "call_id": "tool-id"},
+    })
+    await asyncio.sleep(0)
+    assert provider._handle_function_call.await_count == expected
+    assert ("farewell" in provider._response_done_events) is bool(expected)
