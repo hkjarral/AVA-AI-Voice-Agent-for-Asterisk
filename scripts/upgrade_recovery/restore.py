@@ -1196,10 +1196,11 @@ class Runtime:
         )
         id_to_name = {service["container_id"]: service["name"] for service in services}
         row_by_id = {row["Id"]: row for row in rows}
+        saved_names = {s["name"] for s in manifest["services"]}
         for service in services:
             configured = (model.get("services") or {}).get(service["name"])
             if not isinstance(configured, dict):
-                if service["running"] or name in {s["name"] for s in manifest["services"]}:
+                if service["running"] or service["name"] in saved_names:
                     raise Refused(
                         "A service required for recovery is absent from the current Compose configuration."
                     )

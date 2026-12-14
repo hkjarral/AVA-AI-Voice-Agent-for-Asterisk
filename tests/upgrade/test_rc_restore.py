@@ -840,6 +840,7 @@ def test_orchestrated_failure_uses_real_partial_cleanup_before_source_backout(ca
     [
         None,
         "missing_tag",
+        "stopped_missing_definition",
         "foreign_workdir",
         "foreign_config",
         "literal_namespace",
@@ -879,6 +880,12 @@ def test_real_snapshot_includes_profiled_bot_but_refuses_foreign_ownership(
                 "HostConfig": {"NetworkMode": "bridge"},
             }
         )
+    if invalid == "stopped_missing_definition":
+        rows[1]["State"]["Running"] = False
+        case[2]["services"].append({
+            "name": "ava_bot", "running": False, "image_name": "fixture/ava_bot:latest",
+            "image_id": case[3], "container_id": "b" * 64,
+        })
     if invalid == "foreign_workdir":
         rows[1]["Config"]["Labels"][
             "com.docker.compose.project.working_dir"
@@ -942,6 +949,8 @@ def test_real_snapshot_includes_profiled_bot_but_refuses_foreign_ownership(
 
     def compose(state, *args):
         assert args == ("--profile", "*", "config", "--format", "json")
+        if invalid == "stopped_missing_definition":
+            return json.dumps({"services": {"ai_engine": {}}}).encode()
         return json.dumps(
             {
                 "services": {
@@ -963,6 +972,8 @@ def test_real_snapshot_includes_profiled_bot_but_refuses_foreign_ownership(
         with pytest.raises(module.Refused) as refusal:
             runtime.snapshot(install, case[2])
         reason = str(refusal.value)
+        if invalid == "stopped_missing_definition":
+            assert "absent from the current Compose configuration" in reason
         if invalid == "transient":
             assert (
                 "temporary recovery setup" in reason
