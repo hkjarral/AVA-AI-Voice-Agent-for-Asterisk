@@ -435,3 +435,25 @@ async def test_outbound_setup_saves_skip_session_already_in_cleanup(
     # For custom_vars_read, only the pre-seed save runs before cleanup starts (count is 2).
     expected_syncs = 1 if race_point == "preseed_write" else 2
     assert engine.conversation_coordinator.sync_from_session.await_count == expected_syncs
+
+
+@pytest.mark.parametrize("kind,pipeline,expected", [
+    ("local", None, 3), ("local", "hybrid", 1), ("deepgram", None, 1),
+])
+def test_local_full_turn_count_independent_of_latency_samples(kind, pipeline, expected):
+    from src.core.models import CallSession
+
+    engine = Engine.__new__(Engine)
+    engine.provider_kinds = {"custom": kind}
+    session = CallSession(call_id="local-history", caller_channel_id="channel")
+    session.provider_name = "custom"
+    session.pipeline_name = pipeline
+    session.turn_latencies_ms = [123]
+    assert engine._history_turn_count(session) == 1
+    session.conversation_history = [
+        {"role": "user", "content": "hello"}, {"role": "assistant", "content": "hello"},
+        {"role": "user", "content": "question"}, {"role": "user", "content": " "},
+        {"role": "user", "content": "bye"}, {"role": "tool", "content": "result"},
+    ]
+    assert engine._history_turn_count(session) == expected
+    assert session.turn_latencies_ms == [123]

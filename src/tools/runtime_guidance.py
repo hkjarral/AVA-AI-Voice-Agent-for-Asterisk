@@ -210,6 +210,13 @@ def bind_knowledge_instructions(provider, kind, prompt):
         provider.config.instructions = prompt
 
 
+VOICE_HANGUP_GUIDANCE = (
+    "When the caller explicitly asks to disconnect, call hangup_call once with "
+    "next_step=hangup and farewell_message before speaking any goodbye. "
+    "Wait for the tool result before giving the farewell. Do not call twice."
+)
+
+
 def build_in_call_tool_runtime_guidance(config: Dict[str, Any], allowed_tools: Iterable[str], *, knowledge_unavailable=False, completion_eligible: bool = True) -> str:
     """
     Build provider-agnostic runtime prompt guidance for config-backed in-call tools.

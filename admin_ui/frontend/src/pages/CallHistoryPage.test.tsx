@@ -1623,7 +1623,7 @@ describe('CallHistoryPage deep links', () => {
         render(<MemoryRouter initialEntries={['/history?id=record-1&tab=details']}><CallHistoryPage/></MemoryRouter>);
         const dialog=await screen.findByRole('dialog',{name:/12025550123/});
         const figures=await within(dialog).findByLabelText('Call figures');
-        for (const caption of ['Outcome','Duration','Median latency · 2 turns','Max latency','Interruptions (barge-ins)']) expect(within(figures).getByText(caption)).toBeVisible();
+        for (const caption of ['Outcome','Duration · 2 turns','Median latency','Max latency','Interruptions (barge-ins)']) expect(within(figures).getByText(caption)).toBeVisible();
         expect(within(figures).getByText('01:19')).toBeVisible();
         expect(within(figures).getByText('0.75 s')).toBeVisible();
         expect(within(dialog).queryAllByRole('button',{name:/ help$/})).toHaveLength(0);

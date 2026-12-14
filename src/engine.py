@@ -14420,6 +14420,19 @@ class Engine:
         except Exception:
             logger.debug("Failed to persist abandoned call record", channel_id=channel_id, exc_info=True)
 
+    def _history_turn_count(self, session: CallSession) -> int:
+        samples = len(getattr(session, "turn_latencies_ms", None) or [])
+        if self._get_provider_kind(session.provider_name) != "local" or session.pipeline_name:
+            return samples
+        # Local Full can omit latency samples, particularly on a tool turn.
+        # Count actual caller messages without manufacturing timing records.
+        caller_turns = sum(
+            1 for message in session.conversation_history or []
+            if isinstance(message, dict) and message.get("role") == "user"
+            and isinstance(message.get("content"), str) and message["content"].strip()
+        )
+        return caller_turns or samples
+
     async def _persist_call_history(self, session: CallSession, call_id: str) -> None:
         """Persist call record to history database (Milestone 21)."""
         if getattr(session, "routing_method", None) == "system_phone":
@@ -14516,7 +14529,7 @@ class Engine:
                 post_call_tool_calls=[],
                 avg_turn_latency_ms=avg_latency,
                 max_turn_latency_ms=max_latency,
-                total_turns=len(turn_latencies),
+                total_turns=self._history_turn_count(session),
                 caller_audio_format=session.caller_audio_format,
                 codec_alignment_ok=session.codec_alignment_ok,
                 barge_in_count=barge_in_count,
