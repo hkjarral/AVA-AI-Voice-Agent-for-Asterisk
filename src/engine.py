@@ -6615,6 +6615,8 @@ class Engine:
         if not isinstance(fmt, dict) or not audio:
             return audio
         encoding = str(fmt.get("encoding") or fmt.get("format") or "mulaw").strip().lower()
+        if encoding in ("alaw", "a-law", "g711_alaw"):
+            return pcm16le_to_mulaw(audioop.alaw2lin(audio, 2))
         if encoding not in ("slin", "slin16", "linear16", "pcm16", "pcm"):
             return audio
         try:
@@ -25265,6 +25267,11 @@ class Engine:
                     adapter=type(adapter).__name__,
                     wire_sample_rate=wire_rate,
                 )
+        # Adapters with flat output settings can override a stale nested
+        # format. Use the same per-call format for streaming and file output.
+        resolve_format = getattr(type(adapter), "effective_output_format", None)
+        if resolve_format is not None:
+            resolution.tts_options["format"] = resolve_format(adapter, resolution.tts_options)
         resolution.tts_options["_wideband_output_applied"] = wideband_applied
         resolution.tts_options["_output_resampler_resolved"] = True
         logger.info(

@@ -254,6 +254,10 @@ class PlaybackManager:
                 stopped = False
         if stopped and playback_id:
             retired_ref = await self.session_store.pop_playback(playback_id)
+            # PlaybackFinished or a confirmed retry may have already won.
+            # Before registration there is no reference to arbitrate cleanup.
+            if ari_attempted and retired_ref is None:
+                return
             policy_ref = retired_ref if retired_ref is not None else retained_ref
             if policy_ref is not None:
                 notify_no_input = notify_no_input and policy_ref.cancel_notify_no_input

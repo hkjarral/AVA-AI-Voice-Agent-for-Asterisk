@@ -309,3 +309,25 @@ async def test_failed_channel_playback_removes_only_owned_file(tmp_path):
     ari.stop_playback.assert_awaited_once_with("pipeline-owned")
     assert await store.get_playback("pipeline-owned") is None
     assert list(tmp_path.iterdir()) == [other]
+
+
+@pytest.mark.asyncio
+async def test_finish_wins_race_against_late_stop_confirmation(tmp_path):
+    store = SessionStore()
+    await store.upsert_call(CallSession(call_id="race", caller_channel_id="race"))
+    ari = MagicMock()
+    ari.engine = None
+    manager = PlaybackManager(store, ari, str(tmp_path))
+    coordinator = AsyncMock()
+    manager.conversation_coordinator = coordinator
+    ari.play_media_on_channel_with_id = AsyncMock(return_value=False)
+
+    async def finish_first(pid):
+        assert await manager.on_playback_finished(pid)
+        return True
+
+    ari.stop_playback = finish_first
+    assert await manager.play_audio("race", b"audio", "pipeline-tts") is None
+    coordinator.on_tts_end.assert_awaited_once()
+    coordinator.cancel_tts.assert_not_called()
+    assert not list(tmp_path.iterdir())
