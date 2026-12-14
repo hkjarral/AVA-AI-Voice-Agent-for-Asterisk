@@ -1072,6 +1072,10 @@ class DeepgramProvider(AIProviderInterface):
         try:
             tools_schemas = self.tool_adapter.get_tools_config(list(self._allowed_tools or []))
             if tools_schemas:
+                if any(tool.get("name") == "hangup_call" for tool in tools_schemas):
+                    from src.tools.runtime_guidance import VOICE_HANGUP_GUIDANCE
+                    think_prompt = f"{think_prompt}\n\n{VOICE_HANGUP_GUIDANCE}"
+                    settings["agent"]["think"]["prompt"] = think_prompt
                 settings["agent"]["think"]["functions"] = tools_schemas
                 logger.info(
                     "✅ Deepgram functions configured",
