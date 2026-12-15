@@ -138,6 +138,7 @@ async def _run(
         manager = engine.streaming_playback_manager
 
         manager.test_reuse = []
+        manager.test_queue = None
 
         async def start_stream(call_id, queue, **kwargs):
             reuse = kwargs.get("reuse_existing", True)
@@ -149,6 +150,8 @@ async def _run(
             return "owned-stream"
 
         async def stop_stream(call_id, **kwargs):
+            if manager.test_queue is None:
+                return
             while not manager.test_queue.empty():
                 chunk = manager.test_queue.get_nowait()
                 if chunk:
@@ -157,13 +160,14 @@ async def _run(
 
         monkeypatch.setattr(manager, "start_streaming_playback", start_stream)
         monkeypatch.setattr(manager, "stop_streaming_playback", stop_stream)
-        monkeypatch.setattr(manager, "is_stream_active", lambda *_: True)
+        monkeypatch.setattr(manager, "is_stream_active", lambda *_: manager.test_queue is not None)
     else:
         monkeypatch.setattr(engine, "_stream_pipeline_tts_text", stream_text)
     monkeypatch.setattr(engine.playback_manager, "play_audio", play_audio)
     wait_end = AsyncMock(return_value=True)
     monkeypatch.setattr(engine.playback_manager, "wait_for_playback_end", wait_end)
     engine.ari_client.set_channel_var = AsyncMock(return_value=True)
+    engine.ari_client.hangup_channel = AsyncMock(return_value=True)
 
     session = CallSession(call_id=CALL, caller_channel_id=CALL)
     session.pipeline_name = "p"
