@@ -1135,6 +1135,13 @@ class LocalAIServer:
                 "model_fingerprint": self._llm_model_fingerprint(),
             }
 
+            def _reprobe() -> None:
+                self._llm_tool_capability_meta = self._probe_llm_tool_capability()
+                logging.info("✅ Remote LLM reachable again: model=%s", client.model)
+
+            # Probe tool capability once the server comes up (e.g. still loading at startup).
+            client.on_recover = _reprobe
+
     async def _load_llm_model(self, *, allow_auto_ctx: bool = False):
         """Load LLM model with optimized parameters for faster inference"""
         if self._llm_is_remote():
@@ -2523,6 +2530,9 @@ class LocalAIServer:
                 return len(tokens)
             except Exception as exc:  # pragma: no cover - defensive guard
                 logging.debug("Tokenization failed, falling back to whitespace split: %s", exc)
+        if self._llm_is_remote():
+            # No local tokenizer: words undercount tokens (JSON schemas especially), so estimate high.
+            return max(len(text.split()), len(text) // 3)
         return len(text.split())
 
     def _build_phi_prompt(self, user_text: str) -> str:

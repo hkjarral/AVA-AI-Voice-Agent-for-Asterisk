@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 from constants import kokoro_voice_language
 from dataclasses import dataclass, field
@@ -248,6 +249,9 @@ class LocalAIConfig:
         # - Otherwise, if GPU is available (per preflight), default larger so typical
         #   system prompts don't exceed n_ctx and crash llama.cpp.
         llm_backend = (os.getenv("LOCAL_LLM_BACKEND", "llama_cpp") or "llama_cpp").strip().lower()
+        if llm_backend not in ("llama_cpp", "openai_compatible"):
+            logging.warning("Unknown LOCAL_LLM_BACKEND=%r; using llama_cpp", llm_backend)
+            llm_backend = "llama_cpp"
         raw_llm_context = (os.getenv("LOCAL_LLM_CONTEXT") or "").strip()
         if raw_llm_context:
             llm_context = int(raw_llm_context)

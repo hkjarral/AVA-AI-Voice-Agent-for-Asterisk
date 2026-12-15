@@ -136,19 +136,19 @@ def test_config_defaults_unchanged_and_remote_uses_chat_path(monkeypatch):
     assert config.LocalAIConfig.from_env().llm_chat_format == "chatml"
 
 
-def _remote_server(url: str, *, runtime_mode: str = "minimal"):
+def _remote_server(url: str, *, runtime_mode: str = "minimal", api_key: str = ""):
     config = _load("config")
     server_mod = _load("server")
     cfg = config.LocalAIConfig(
         runtime_mode=runtime_mode, llm_backend="openai_compatible", llm_base_url=url,
-        llm_remote_model="shared-llm", llm_chat_format="auto",
+        llm_remote_model="shared-llm", llm_chat_format="auto", llm_api_key=api_key,
     )
     return server_mod.LocalAIServer(cfg)
 
 
 def test_remote_llm_serves_minimal_mode_and_shows_loaded(fake_server, monkeypatch):
     status_builder = _load("status_builder")
-    server = _remote_server(fake_server.url)
+    server = _remote_server(fake_server.url, api_key="k-secret")
     monkeypatch.setattr(server, "_load_stt_model", lambda: asyncio.sleep(0))
     monkeypatch.setattr(server, "_load_tts_model", lambda: asyncio.sleep(0))
 
@@ -162,7 +162,7 @@ def test_remote_llm_serves_minimal_mode_and_shows_loaded(fake_server, monkeypatc
     assert (llm["backend"], llm["path"], llm["display"]) == ("openai_compatible", "shared-llm", "shared-llm (remote)")
     assert llm["base_url"] == fake_server.url and llm["error"] is None
     assert server._llm_tool_capability_meta["source"] == "startup_probe"
-    assert "api_key" not in json.dumps(llm)
+    assert "k-secret" not in json.dumps(status_builder.build_status_response(server))
 
 
 def test_remote_llm_down_shows_not_loaded_with_error():
@@ -173,3 +173,22 @@ def test_remote_llm_down_shows_not_loaded_with_error():
     llm = status_builder.build_status_response(server)["models"]["llm"]
     assert llm["loaded"] is False and llm["error"]
     assert server._llm_tool_capability_meta["source"] == "remote_unreachable"
+
+
+def test_remote_llm_reprobes_tools_once_the_server_comes_up(fake_server):
+    server = _remote_server(fake_server.url, runtime_mode="full")
+    good_url = server.llm_base_url
+    server.llm_base_url = "http://127.0.0.1:9"
+    asyncio.run(server._load_llm_model())
+    assert server._llm_tool_capability_meta["source"] == "remote_unreachable"
+    server.llm_model.base_url = good_url  # the server is up now
+    assert server.llm_model.check_health()["ok"] is True
+    assert server._llm_tool_capability_meta["source"] == "startup_probe"
+    assert server.llm_model.on_recover is None
+
+
+def test_remote_prompt_tokens_are_not_undercounted():
+    server = _remote_server("http://127.0.0.1:9")
+    schema = '{"type":"function","function":{"name":"transfer_call","parameters":{}}}'
+    assert server._count_prompt_tokens(schema) >= len(schema) // 3
+    assert server._count_prompt_tokens("one two three") == 4  # max(words=3, 13 chars // 3)

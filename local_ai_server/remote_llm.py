@@ -13,7 +13,7 @@ import json
 import threading
 import urllib.request
 from time import monotonic
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 # Llama keyword arguments that map onto the OpenAI request body.
 # repeat_penalty is a llama.cpp extension; other servers ignore it.
@@ -37,6 +37,8 @@ class OpenAICompatibleLLM:
         self._health_at = 0.0
         self._health_refreshing = False
         self._health_lock = threading.Lock()
+        # One-shot hook run (in the health thread) when the server first answers after a failure.
+        self.on_recover: Optional[Callable[[], None]] = None
 
     def _request(self, path: str, body: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None):
         headers = {"Content-Type": "application/json"}
@@ -95,6 +97,14 @@ class OpenAICompatibleLLM:
             self._health = health
             self._health_at = monotonic()
             self._health_refreshing = False
+            on_recover = self.on_recover if health["ok"] else None
+            if on_recover:
+                self.on_recover = None
+        if on_recover:
+            try:
+                on_recover()
+            except Exception:  # pragma: no cover - the hook only refreshes metadata
+                pass
         return dict(health)
 
     def health(self) -> Dict[str, Any]:
