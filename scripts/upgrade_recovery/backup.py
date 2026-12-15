@@ -486,7 +486,17 @@ class Runtime:
                     namespace_dependencies=sorted(namespace_dependencies),
                 )
             )
-            inspect_mounts(self, install, row, volumes, host)
+            inspect_mounts(
+                self,
+                install,
+                row,
+                volumes,
+                host,
+                identity=identity,
+                daemon_id=daemon_id,
+                project=project,
+                config=config,
+            )
         if len({row["name"] for row in services}) != len(services):
             raise common.Refused(
                 "Duplicate service containers require a reviewed recovery plan."
@@ -1078,17 +1088,156 @@ def preserved_stopped(
     # Only inspect separate volume metadata once the exact historical binding matched.
     for row, recorded_files in orphan_rows:
         inspected_volumes = {}
-        inspect_mounts(runtime, install, row, inspected_volumes, host)
+        inspect_mounts(
+            runtime,
+            install,
+            row,
+            inspected_volumes,
+            host,
+            identity=identity,
+            daemon_id=daemon_id,
+            project=project,
+        )
     return sorted(wanted.values(), key=lambda row: row["name"])
 
 
-def inspect_mounts(runtime, install, container, volumes, host):
+def verified_restored_volume(
+    install,
+    identity,
+    host,
+    daemon_id,
+    project,
+    actual,
+    labels,
+    config=None,
+    service_name=None,
+    destination=None,
+):
+    """Prove a remapped recovery volume against the installed project and completed restore."""
+    if not (identity and host and daemon_id and project):
+        return None
+    attempt = labels.get("ava.recovery")
+    if not isinstance(attempt, str) or not re.fullmatch(
+        r"[A-Za-z0-9_-]{1,128}", attempt
+    ):
+        return None
+    prefix = "ava-recovery-" + attempt + "-"
+    if not actual.startswith(prefix):
+        return None
+    logical_from_name = actual[len(prefix) :]
+    if not _NAME.fullmatch(logical_from_name):
+        return None
+    if labels.get("com.docker.compose.project") not in (None, project):
+        return None
+    if labels.get("com.docker.compose.volume") not in (None, logical_from_name):
+        return None
+    directory = install.parent / (".ava-restore-" + attempt)
+    try:
+        owners = {0, os.geteuid(), install.stat().st_uid}
+        info = directory.lstat()
+        if (
+            directory.parent != install.parent
+            or directory.is_symlink()
+            or not stat.S_ISDIR(info.st_mode)
+            or stat.S_IMODE(info.st_mode) & 0o077
+            or info.st_uid not in owners
+        ):
+            return None
+        paths = {key: directory / (key + ".json") for key in ("transaction", "result")}
+        if any(
+            path.is_symlink()
+            or not path.is_file()
+            or path.stat().st_uid != info.st_uid
+            or stat.S_IMODE(path.stat().st_mode) & 0o077
+            for path in paths.values()
+        ):
+            return None
+        transaction = common.read_json(paths["transaction"], 8 * 1024 * 1024)
+        result = common.read_json(paths["result"], 8 * 1024 * 1024)
+    except (OSError, common.Refused, ValueError, TypeError):
+        return None
+    post = directory / "post-upgrade"
+    if (
+        not isinstance(transaction, dict)
+        or not isinstance(result, dict)
+        or transaction.get("phase") != "restored"
+        or transaction.get("installation") != str(install)
+        or transaction.get("source_sha") != identity["sha"]
+        or transaction.get("preserved_post_upgrade") != str(post)
+        or result.get("state") != "restored"
+        or result.get("writes_performed") is not True
+        or result.get("source_sha") != identity["sha"]
+        or result.get("preserved_post_upgrade") != str(post)
+        or result.get("recovery_directory") != str(directory)
+    ):
+        return None
+    binding = transaction.get("post_upgrade_binding") or {}
+    setup = binding.get("installation") or {}
+    if (
+        setup.get("path") != str(install)
+        or setup.get("project") != project
+        or setup.get("docker_host") != host
+        or setup.get("daemon_id") != daemon_id
+    ):
+        return None
+    new_volumes = transaction.get("new_volumes")
+    volume_mapping = result.get("volume_mapping")
+    if (
+        not isinstance(new_volumes, list)
+        or actual not in new_volumes
+        or not isinstance(volume_mapping, dict)
+    ):
+        return None
+    matched = [key for key, value in volume_mapping.items() if value == actual]
+    if len(matched) != 1:
+        return None
+    logical = matched[0]
+    if logical != logical_from_name or not _NAME.fullmatch(logical):
+        return None
+    if config is not None:
+        config_volumes = config.get("volumes") or {}
+        vol_def = config_volumes.get(logical)
+        if (
+            not isinstance(vol_def, dict)
+            or set(vol_def) - {"name", "external"}
+            or vol_def.get("name") != actual
+            or vol_def.get("external") is not True
+        ):
+            return None
+        if service_name and destination:
+            svc_cfg = (config.get("services") or {}).get(service_name) or {}
+            svc_mounts = [
+                m
+                for m in (svc_cfg.get("volumes") or [])
+                if isinstance(m, dict)
+                and m.get("type") == "volume"
+                and m.get("target") == destination
+            ]
+            if len(svc_mounts) != 1 or svc_mounts[0].get("source") != logical:
+                return None
+    return logical
+
+
+def inspect_mounts(
+    runtime,
+    install,
+    container,
+    volumes,
+    host,
+    identity=None,
+    daemon_id=None,
+    project=None,
+    config=None,
+):
     mounts = container.get("Mounts") or []
     destinations = [Path(m["Destination"]) for m in mounts]
     if any(a != b and common.inside(a, b) for a in destinations for b in destinations):
         raise common.Refused(
             "Nested container mounts need a separate reviewed storage plan."
         )
+    container_labels = container.get("Config", {}).get("Labels") or {}
+    container_project = container_labels.get("com.docker.compose.project")
+    service_name = container_labels.get("com.docker.compose.service")
     for mount in mounts:
         kind = mount.get("Type")
         if kind == "volume":
@@ -1101,19 +1250,32 @@ def inspect_mounts(runtime, install, container, volumes, host):
             if not isinstance(found, list) or len(found) != 1:
                 raise common.Refused("The actual volume could not be inspected.")
             found = found[0]
-            logical = (found.get("Labels") or {}).get("com.docker.compose.volume")
-            if (
-                found.get("Driver") != "local"
-                or found.get("Options")
-                or not _NAME.fullmatch(logical or "")
-                or (found.get("Labels") or {}).get("com.docker.compose.project")
-                != (container.get("Config", {}).get("Labels") or {}).get(
-                    "com.docker.compose.project"
-                )
-            ):
+            vol_labels = found.get("Labels") or {}
+            if found.get("Driver") != "local" or found.get("Options"):
                 raise common.Refused(
                     "Non-local or custom volume storage needs a separate recovery procedure."
                 )
+            logical = vol_labels.get("com.docker.compose.volume")
+            if (
+                not _NAME.fullmatch(logical or "")
+                or vol_labels.get("com.docker.compose.project") != container_project
+            ):
+                logical = verified_restored_volume(
+                    install,
+                    identity,
+                    host,
+                    daemon_id,
+                    project or container_project,
+                    actual,
+                    vol_labels,
+                    config=config,
+                    service_name=service_name,
+                    destination=mount.get("Destination"),
+                )
+                if not logical:
+                    raise common.Refused(
+                        "Non-local or custom volume storage needs a separate recovery procedure."
+                    )
             if logical in volumes and volumes[logical]["original_name"] != actual:
                 raise common.Refused("Ambiguous logical volume mapping.")
             volumes[logical] = {

@@ -400,6 +400,8 @@ Keep the actual backup verification and successful restore dry-run output; do no
 
    A refused layout is not a usable recovery point. Keep the running installation unchanged and [get upgrade help](../README.md#community-and-support) if the tool cannot map its actual files, project or storage. Do not bypass a refusal or hand-edit its metadata.
 
+   **After restoring remapped Compose volumes:** when a prior restore remapped local named volumes (including volumes created by v8.0.1 labeled `ava.recovery`), a subsequent backup verifies volume ownership and logical mapping against both the installed Compose configuration and the completed private `.ava-restore-*` transaction and result records in the installation's parent directory. Keep those private `.ava-restore-*` records intact while the remapped volumes remain in use. If a backup refuses because recovery evidence is missing, incomplete, stale, or belongs to another installation, retain the original backup and matching images, establish an independent site backup for later changes before the next upgrade, and do not bypass ownership checks.
+
 3. **Pause new calls and finish current calls.** Follow [Pause new calls](UPGRADE_8.md#pause-new-calls), including any IVR or Misc Destination that reaches AVA. Confirm current calls have ended, stop other services writing to the same data, and wait for any updater to finish. Leave routing paused throughout the remaining checks.
 
 4. **Make the copy from the persistent terminal.** The operator must run this in their own terminal and type both confirmations themselves. Do not pipe confirmation or use an assistant's noninteractive execution channel.
