@@ -122,14 +122,14 @@ class OpenAICompatibleLLM:
         try:
             data = b""
             while True:
-                if monotonic() > deadline:
-                    raise RemoteLLMError(f"remote LLM {path} failed: timed out")
                 piece = resp.read1(65536)
                 if not piece:
                     break
                 data += piece
                 if len(data) > MAX_JSON_BODY_BYTES:
                     raise RemoteLLMError(f"remote LLM {path} failed: response too large")
+                if monotonic() > deadline:
+                    raise RemoteLLMError(f"remote LLM {path} failed: timed out")
             return json.loads(data)
         except RemoteLLMError:
             raise
@@ -157,7 +157,7 @@ class OpenAICompatibleLLM:
         # makes llama-server stop generating. cancel_event is checked on every
         # received line, keep-alive comments included, so a cancel is seen even
         # while the server sends no data; a silent server hits the socket timeout.
-        # Without a cancel, keep-alive comments alone end the stream after timeout_sec.
+        # Keep-alive comments alone end the stream after timeout_sec.
         with self._request("/chat/completions", body) as resp:
             try:
                 last_data = monotonic()
@@ -181,7 +181,7 @@ class OpenAICompatibleLLM:
                     chunk = json.loads(payload)
                     if not isinstance(chunk, dict):
                         raise RemoteLLMError("remote LLM stream failed: invalid response")
-                    if "error" in chunk:
+                    if chunk.get("error") is not None:
                         raise RemoteLLMError("remote LLM stream failed: server error")
                     yield chunk
             except RemoteLLMError:

@@ -556,6 +556,24 @@ def test_stream_error_or_non_object_chunks_raise(payload):
         srv.close()
 
 
+def test_stream_chunk_with_null_error_is_a_normal_chunk():
+    remote = _load("remote_llm")
+
+    def respond(h):
+        h.send_response(200)
+        h.send_header("Content-Type", "text/event-stream")
+        h.end_headers()
+        h.wfile.write(b'data: {"error": null, "choices": [{"delta": {"content": "Hi"}}]}\n\ndata: [DONE]\n\n')
+
+    srv = _OneShotServer(respond)
+    try:
+        client = remote.OpenAICompatibleLLM(srv.url, "shared-llm")
+        chunks = list(client.create_chat_completion(messages=[], stream=True))
+        assert [c["choices"][0]["delta"]["content"] for c in chunks] == ["Hi"]
+    finally:
+        srv.close()
+
+
 @pytest.mark.parametrize(
     "url",
     ["", "127.0.0.1:8081", "file:///etc/passwd", "http://user:pw-x@127.0.0.1:8081", "http://127.0.0.1:8081/?a=1", "http://:8081"],

@@ -558,10 +558,7 @@ Response:
         "safe_max_tokens": 1972
       },
       "auto_context": { "requested_ctx": 2048, "effective_ctx": 2048 },
-      "tool_capability": { "level": "partial", "chat_format": "chatml" },
-      "backend": "openai_compatible",
-      "base_url": "http://127.0.0.1:8081",
-      "error": null
+      "tool_capability": { "level": "partial", "chat_format": "chatml" }
     },
     "tts": { "loaded": true, "path": "/app/models/tts/...", "display": "en_US-lessac-medium.onnx" }
   },
