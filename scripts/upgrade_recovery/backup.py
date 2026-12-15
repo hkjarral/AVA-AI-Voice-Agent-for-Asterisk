@@ -348,6 +348,7 @@ class Runtime:
         files = None
         services = []
         volumes = {}
+        verified_restored = {}
         orphan_rows = []
         for row in containers:
             labels = row.get("Config", {}).get("Labels") or {}
@@ -496,6 +497,7 @@ class Runtime:
                 daemon_id=daemon_id,
                 project=project,
                 config=config,
+                verified_restored=verified_restored,
             )
         if len({row["name"] for row in services}) != len(services):
             raise common.Refused(
@@ -559,7 +561,16 @@ class Runtime:
         check_other_writers(self, plan)
         for volume in plan["volumes"]:
             declaration = (config.get("volumes") or {}).get(volume["logical"]) or {}
-            if not isinstance(declaration, dict) or declaration.get("external"):
+            if not isinstance(declaration, dict):
+                raise common.Refused(
+                    "External volume ownership requires a separate reviewed recovery mapping."
+                )
+            if declaration.get("external") and (
+                verified_restored.get(volume["logical"]) != volume["original_name"]
+                or declaration.get("name") != volume["original_name"]
+                or declaration.get("external") is not True
+                or set(declaration) - {"name", "external"}
+            ):
                 raise common.Refused(
                     "External volume ownership requires a separate reviewed recovery mapping."
                 )
@@ -1228,6 +1239,7 @@ def inspect_mounts(
     daemon_id=None,
     project=None,
     config=None,
+    verified_restored=None,
 ):
     mounts = container.get("Mounts") or []
     destinations = [Path(m["Destination"]) for m in mounts]
@@ -1276,6 +1288,29 @@ def inspect_mounts(
                     raise common.Refused(
                         "Non-local or custom volume storage needs a separate recovery procedure."
                     )
+                if verified_restored is not None:
+                    verified_restored[logical] = actual
+            elif (
+                verified_restored is not None
+                and vol_labels.get("ava.recovery")
+                and isinstance((config or {}).get("volumes"), dict)
+                and isinstance(((config or {}).get("volumes") or {}).get(logical), dict)
+                and ((config or {}).get("volumes") or {}).get(logical, {}).get("external")
+            ):
+                verified = verified_restored_volume(
+                    install,
+                    identity,
+                    host,
+                    daemon_id,
+                    project or container_project,
+                    actual,
+                    vol_labels,
+                    config=config,
+                    service_name=service_name,
+                    destination=mount.get("Destination"),
+                )
+                if verified == logical:
+                    verified_restored[logical] = actual
             if logical in volumes and volumes[logical]["original_name"] != actual:
                 raise common.Refused("Ambiguous logical volume mapping.")
             volumes[logical] = {

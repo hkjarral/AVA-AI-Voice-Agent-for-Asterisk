@@ -448,3 +448,96 @@ def test_second_restore_updates_override_mapping_and_preserves_newer_data(tmp_pa
     )
     parsed = json.loads(override_text2)
     assert parsed["volumes"]["state"] == {"external": True, "name": vol2}
+
+
+def _make_observe_fixture(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    logical: str,
+    actual: str,
+    vol_labels: dict,
+    external: bool = True,
+):
+    from test_rc_backup import NativeFixture, installation
+
+    install = installation(tmp_path)
+    monkeypatch.setattr(backup, "check_host_storage", lambda _: None)
+    runtime = NativeFixture(install)
+    runtime.config.setdefault("volumes", {})[logical] = {
+        "name": actual,
+        "external": external,
+    }
+    runtime.config["services"]["admin_ui"]["volumes"] = [
+        {"type": "volume", "source": logical, "target": "/state"}
+    ]
+    admin = next(
+        c
+        for c in runtime.containers
+        if c["Config"]["Labels"]["com.docker.compose.service"] == "admin_ui"
+    )
+    admin["Mounts"].append(
+        {"Type": "volume", "Name": actual, "Destination": "/state", "RW": True}
+    )
+
+    orig_docker_json = runtime.docker_json
+
+    def docker_json(*args):
+        if args[:2] == ("volume", "inspect"):
+            return [{"Driver": "local", "Options": {}, "Labels": vol_labels}]
+        return orig_docker_json(*args)
+
+    runtime.docker_json = docker_json
+    runtime.volume_usage = lambda names: {name: 4096 for name in names}
+    return install, runtime
+
+
+def test_runtime_observe_accepts_verified_restored_external_volume(
+    tmp_path, monkeypatch
+):
+    """Runtime.observe must allow external: true only for a verified restored volume."""
+    attempt = "obs1"
+    vol = f"ava-recovery-{attempt}-state"
+    install, runtime = _make_observe_fixture(
+        tmp_path,
+        monkeypatch,
+        logical="state",
+        actual=vol,
+        vol_labels={"ava.recovery": attempt},
+        external=True,
+    )
+    identity = common.git_identity(install)
+    _create_restore_record(
+        install,
+        attempt,
+        identity,
+        project="asterisk-ai-voice-agent",
+        host="unix:///synthetic-local.sock",
+        daemon_id="synthetic-native-daemon",
+        logical="state",
+        actual=vol,
+    )
+
+    plan = runtime.observe(install)
+    assert plan["volumes"] == [
+        {"logical": "state", "original_name": vol, "archive": "volumes/state.tar"}
+    ]
+
+
+def test_runtime_observe_still_refuses_unverified_external_volume(
+    tmp_path, monkeypatch
+):
+    """Runtime.observe must continue refusing external volumes that are not verified restores."""
+    install, runtime = _make_observe_fixture(
+        tmp_path,
+        monkeypatch,
+        logical="state",
+        actual="custom_external_state",
+        vol_labels={
+            "com.docker.compose.volume": "state",
+            "com.docker.compose.project": "asterisk-ai-voice-agent",
+        },
+        external=True,
+    )
+    with pytest.raises(common.Refused, match="External volume ownership"):
+        runtime.observe(install)
