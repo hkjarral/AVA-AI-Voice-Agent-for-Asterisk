@@ -1136,7 +1136,11 @@ class LocalAIServer:
             }
 
             def _reprobe() -> None:
-                self._llm_tool_capability_meta = self._probe_llm_tool_capability()
+                meta = self._probe_llm_tool_capability()
+                # A reload may have replaced this client while the probe ran; drop a stale result.
+                if self.llm_model is not client:
+                    return
+                self._llm_tool_capability_meta = meta
                 logging.info("✅ Remote LLM reachable again: model=%s", client.model)
 
             # Probe tool capability once the server comes up (e.g. still loading at startup).
@@ -1451,6 +1455,8 @@ class LocalAIServer:
         if not self.llm_model:
             return
 
+        done = asyncio.Event()
+        hb_task: Optional[asyncio.Task] = None
         try:
             session = SessionContext(call_id="startup-latency")
             sample_text = "Hello, can you hear me?"
@@ -1471,8 +1477,6 @@ class LocalAIServer:
             )
 
             # Heartbeat: log progress while the warm-up runs so users see activity
-            done = asyncio.Event()
-
             async def _heartbeat():
                 elapsed = 0
                 interval = 5
@@ -1515,11 +1519,6 @@ class LocalAIServer:
                 )
 
             latency_ms = round((loop.time() - started) * 1000.0, 2)
-            done.set()
-            try:
-                hb_task.cancel()
-            except Exception:
-                pass
             logging.info(
                 "🤖 LLM STARTUP LATENCY - %.2f ms (prompt_tokens=%s raw_tokens=%s truncated=%s)",
                 latency_ms,
@@ -1533,6 +1532,11 @@ class LocalAIServer:
                 exc,
                 exc_info=True,
             )
+        finally:
+            # Also on failure (e.g. remote LLM down), so no heartbeat task outlives the check.
+            done.set()
+            if hb_task is not None:
+                hb_task.cancel()
 
     async def _load_tts_model(self):
         """Load TTS model based on configured backend (piper, kokoro, melotts, silero, or matcha)."""
@@ -2384,6 +2388,9 @@ class LocalAIServer:
 
             def _stream_worker():
                 gen = None
+                # The remote client checks stop_event between received lines, so
+                # timeout and barge-in reach it even when the server sends no tokens.
+                remote_kwargs = {"cancel_event": stop_event} if self._llm_is_remote() else {}
                 try:
                     gen = self.llm_model.create_chat_completion(
                         messages=messages,
@@ -2393,6 +2400,7 @@ class LocalAIServer:
                         top_p=self.llm_top_p,
                         repeat_penalty=self.llm_repeat_penalty,
                         stream=True,
+                        **remote_kwargs,
                     )
                     for chunk in gen:
                         if stop_event.is_set():
@@ -6322,13 +6330,21 @@ class LocalAIServer:
 
         infer_timeout = self.config.llm_infer_timeout_sec
         use_chat_path = bool(self.llm_chat_format)
+        # A remote LLM gets the chat path (the server applies its own template)
+        # but keeps the session history, as the prompt path does.
+        keep_history = not use_chat_path or self._llm_is_remote()
         try:
             logging.info(
                 "🧠 LLM START - Generating response call_id=%s mode=%s",
                 session.call_id,
                 mode or "llm",
             )
-            if use_chat_path:
+            if use_chat_path and keep_history:
+                _, _, _, _, chat_msgs = self._prepare_llm_prompt(session, text)
+                llm_response = await asyncio.wait_for(
+                    asyncio.shield(self.process_llm_chat(chat_msgs)), timeout=infer_timeout
+                )
+            elif use_chat_path:
                 effective_system = self._get_effective_system_prompt(session)
                 chat_msgs: List[Dict[str, str]] = []
                 if effective_system:
@@ -6364,7 +6380,7 @@ class LocalAIServer:
             self._log_stale_output_drop(session, output_type="llm_request", generation=generation)
             return
 
-        if not use_chat_path:
+        if keep_history:
             assistant_text = self._strip_tool_calls_for_tts(llm_response or "").strip()
             if assistant_text:
                 session.llm_messages.append(

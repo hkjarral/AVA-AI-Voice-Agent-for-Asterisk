@@ -132,7 +132,9 @@ export function loadState(engine: LoadEngine, { serverStatus, runtimeMode, model
     if (serverStatus === 'error') return { tone: 'failed', label: 'Unreachable' };
     const model = models?.[engine];
     if (model?.loaded) return { tone: 'completed', label: 'Loaded' };
-    const expected = serverStatus === 'degraded' || (engine === 'llm' && runtimeMode === 'minimal' && model?.backend !== 'openai_compatible') || !model?.path;
+    // A remote LLM is never an expected gap: it should be reachable whatever the mode or server status.
+    if (engine === 'llm' && model?.backend === 'openai_compatible') return { tone: 'failed', label: 'Not loaded' };
+    const expected = serverStatus === 'degraded' || (engine === 'llm' && runtimeMode === 'minimal') || !model?.path;
     return { tone: expected ? 'abandoned' : 'failed', label: 'Not loaded' };
 }
 
@@ -1445,7 +1447,10 @@ const ModelsPage = () => {
                                         }}
                                         disabled={restarting || llmRemote}
                                     >
-                                        {availableModels?.llm?.map((m: any) => (
+                                        {llmRemote ? (
+                                            // The remote model is not a local GGUF, so show it as its own (read-only) option.
+                                            <option value={activeModels.llm.path}>{activeModels.llm.path || 'Remote model'} (remote)</option>
+                                        ) : availableModels?.llm?.map((m: any) => (
                                             <option key={m.path} value={m.path}>{m.name}</option>
                                         ))}
                                     </Select>

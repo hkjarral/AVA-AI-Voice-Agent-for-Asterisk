@@ -192,3 +192,126 @@ def test_remote_prompt_tokens_are_not_undercounted():
     schema = '{"type":"function","function":{"name":"transfer_call","parameters":{}}}'
     assert server._count_prompt_tokens(schema) >= len(schema) // 3
     assert server._count_prompt_tokens("one two three") == 4  # max(words=3, 13 chars // 3)
+
+
+class _OneShotServer:
+    """Serves one fixed handler for every request (redirects, keep-alive streams)."""
+
+    def __init__(self, handle):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                handle(self)
+
+            do_POST = do_GET
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def test_redirects_are_refused_so_the_key_is_not_forwarded(fake_server):
+    def redirect(h):
+        h.send_response(302)
+        h.send_header("Location", fake_server.url + "/v1/models")
+        h.send_header("Content-Length", "0")
+        h.end_headers()
+
+    srv = _OneShotServer(redirect)
+    try:
+        health = _load("remote_llm").OpenAICompatibleLLM(srv.url, "shared-llm", "k-secret").check_health()
+    finally:
+        srv.close()
+    assert health["ok"] is False and "302" in health["error"]
+    assert not fake_server.requests  # the redirect target never saw the request or its Bearer token
+
+
+def test_errors_never_carry_raw_exception_text():
+    remote = _load("remote_llm")
+    # A newline in the key makes http.client raise with the full header value in its message.
+    client = remote.OpenAICompatibleLLM("http://127.0.0.1:9", "shared-llm", "k-sec\nret")
+    client.api_key = "k-sec\nret"  # __init__ strips only the ends
+    health = client.check_health()
+    assert health["ok"] is False and "k-sec" not in health["error"]
+    with pytest.raises(remote.RemoteLLMError) as info:
+        client.create_chat_completion(messages=[{"role": "user", "content": "hi"}])
+    assert "k-sec" not in str(info.value) and info.value.__cause__ is None and info.value.__suppress_context__
+
+
+def test_stream_cancel_is_seen_while_the_server_sends_only_comments():
+    stop = threading.Event()
+
+    def comments_forever(h):
+        h.send_response(200)
+        h.send_header("Content-Type", "text/event-stream")
+        h.end_headers()
+        try:
+            while not stop.is_set():
+                h.wfile.write(b": keep-alive\n\n")
+                h.wfile.flush()
+                stop.wait(0.05)
+        except OSError:
+            pass
+
+    srv = _OneShotServer(comments_forever)
+    cancel = threading.Event()
+    try:
+        client = _load("remote_llm").OpenAICompatibleLLM(srv.url, "shared-llm", timeout_sec=30.0)
+        gen = client.create_chat_completion(messages=[], stream=True, cancel_event=cancel)
+        threading.Timer(0.3, cancel.set).start()
+        done = threading.Event()
+        threading.Thread(target=lambda: (list(gen), done.set()), daemon=True).start()
+        assert done.wait(5), "the stream ignored cancel_event while only comments arrived"
+    finally:
+        stop.set()
+        srv.close()
+
+
+def test_a_late_recovery_probe_does_not_overwrite_a_replaced_client(fake_server):
+    server = _remote_server("http://127.0.0.1:9", runtime_mode="full")
+    asyncio.run(server._load_llm_model())
+    old_client = server.llm_model
+    asyncio.run(server._load_llm_model())  # reload replaces the client
+    current_meta = server._llm_tool_capability_meta
+    old_client.base_url = fake_server.url
+    assert old_client.check_health()["ok"] is True  # fires the old client's recovery hook
+    assert server._llm_tool_capability_meta is current_meta
+
+
+def test_llm_request_keeps_conversation_history_with_a_remote_llm(fake_server):
+    server = _remote_server(fake_server.url, runtime_mode="full")
+    server_mod = _load("server")
+
+    class _WS:
+        async def send(self, *_):
+            pass
+
+    async def run():
+        await server._load_llm_model()
+        session = server_mod.SessionContext(call_id="c1")
+        for text in ("My name is Ada.", "What is my name?"):
+            await server._handle_llm_request(_WS(), session, {"text": text})
+
+    asyncio.run(run())
+    chats = [body for method, path, body, _ in fake_server.requests if path == "/v1/chat/completions" and not body.get("stream")]
+    sent = [m["content"] for m in chats[-1]["messages"] if m["role"] != "system"]
+    assert sent == ["My name is Ada.", "Hi.", "What is my name?"]
+
+
+def test_startup_check_stops_its_heartbeat_when_the_remote_is_down():
+    server = _remote_server("http://127.0.0.1:9", runtime_mode="full")
+
+    async def run():
+        await server._load_llm_model()
+        before = {t for t in asyncio.all_tasks()}
+        await server.run_startup_latency_check()
+        await asyncio.sleep(0)
+        return [t for t in asyncio.all_tasks() if t not in before and not t.done()]
+
+    assert asyncio.run(run()) == []

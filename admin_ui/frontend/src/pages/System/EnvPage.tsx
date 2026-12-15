@@ -242,7 +242,7 @@ const EnvironmentEditor = () => {
     }, [activeTab, authLoading, token, beginRead, cancelRead]);
 
     const kokoroMode = (env['KOKORO_MODE'] || 'local').toLowerCase();
-    const llmRemote = (env['LOCAL_LLM_BACKEND'] || '').toLowerCase() === 'openai_compatible';
+    const llmRemote = (env['LOCAL_LLM_BACKEND'] || '').trim().toLowerCase() === 'openai_compatible';
     const showHfKokoroMode = showAdvancedKokoro || kokoroMode === 'hf';
     const sttBackend = env['LOCAL_STT_BACKEND'] || 'vosk';
     const whisperFamilyStt = sttBackend === 'faster_whisper' || sttBackend === 'whisper_cpp';

@@ -10,7 +10,9 @@ OpenAI-shaped dicts, so every existing LLM path works unchanged.
 from __future__ import annotations
 
 import json
+import socket
 import threading
+import urllib.error
 import urllib.request
 from time import monotonic
 from typing import Any, Callable, Dict, Iterator, List, Optional
@@ -18,6 +20,42 @@ from typing import Any, Callable, Dict, Iterator, List, Optional
 # Llama keyword arguments that map onto the OpenAI request body.
 # repeat_penalty is a llama.cpp extension; other servers ignore it.
 _REQUEST_KEYS = ("max_tokens", "stop", "temperature", "top_p", "repeat_penalty")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects so the Bearer token is never sent to another URL."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401 - urllib hook
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+class RemoteLLMError(RuntimeError):
+    """A remote LLM request failed; the message never carries raw exception text."""
+
+
+def describe_error(exc: BaseException) -> str:
+    """Bounded, secret-free description of a request failure."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"HTTP {exc.code}"
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return "timed out"
+    if isinstance(exc, urllib.error.URLError):
+        reason = exc.reason
+        if isinstance(reason, (TimeoutError, socket.timeout)):
+            return "timed out"
+        if isinstance(reason, ConnectionRefusedError):
+            return "connection refused"
+        if isinstance(reason, socket.gaierror):
+            return "host not found"
+        return f"unreachable ({type(reason).__name__})"
+    if isinstance(exc, ConnectionError):
+        return f"connection error ({type(exc).__name__})"
+    if isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):
+        return "invalid response"
+    return type(exc).__name__
 
 
 def normalize_base_url(raw: str) -> str:
@@ -46,7 +84,11 @@ class OpenAICompatibleLLM:
             headers["Authorization"] = f"Bearer {self.api_key}"
         data = json.dumps(body).encode("utf-8") if body is not None else None
         req = urllib.request.Request(f"{self.base_url}/v1{path}", data=data, headers=headers)
-        return urllib.request.urlopen(req, timeout=timeout or self.timeout_sec)  # noqa: S310 - operator-configured URL
+        try:
+            return _OPENER.open(req, timeout=timeout or self.timeout_sec)  # noqa: S310 - operator-configured URL
+        except Exception as exc:
+            # from None: the original message can contain header values (the API key).
+            raise RemoteLLMError(f"remote LLM {path} failed: {describe_error(exc)}") from None
 
     def _body(self, kwargs: Dict[str, Any], **extra: Any) -> Dict[str, Any]:
         body: Dict[str, Any] = {"model": self.model}
@@ -57,33 +99,57 @@ class OpenAICompatibleLLM:
     def __call__(self, prompt: str, **kwargs: Any) -> Dict[str, Any]:
         """Raw-prompt completion (``Llama.__call__``) via ``/v1/completions``."""
         with self._request("/completions", self._body(kwargs, prompt=prompt)) as resp:
-            return json.load(resp)
+            return self._read_json(resp, "/completions")
 
-    def create_chat_completion(self, messages: List[Dict[str, Any]], stream: bool = False, **kwargs: Any):
+    @staticmethod
+    def _read_json(resp: Any, path: str) -> Any:
+        try:
+            return json.load(resp)
+        except Exception as exc:
+            raise RemoteLLMError(f"remote LLM {path} failed: {describe_error(exc)}") from None
+
+    def create_chat_completion(
+        self,
+        messages: List[Dict[str, Any]],
+        stream: bool = False,
+        cancel_event: Optional[threading.Event] = None,
+        **kwargs: Any,
+    ):
         body = self._body(kwargs, messages=messages, stream=bool(stream))
         if stream:
-            return self._stream_chat(body)
+            return self._stream_chat(body, cancel_event)
         with self._request("/chat/completions", body) as resp:
-            return json.load(resp)
+            return self._read_json(resp, "/chat/completions")
 
-    def _stream_chat(self, body: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+    def _stream_chat(
+        self, body: Dict[str, Any], cancel_event: Optional[threading.Event] = None
+    ) -> Iterator[Dict[str, Any]]:
         # Closing this generator early (barge-in) closes the connection, which
-        # makes llama-server stop generating.
+        # makes llama-server stop generating. cancel_event is checked on every
+        # received line, keep-alive comments included, so a cancel is seen even
+        # while the server sends no data; a silent server hits the socket timeout.
         with self._request("/chat/completions", body) as resp:
-            for raw in resp:
-                line = raw.decode("utf-8", errors="replace").strip()
-                if not line.startswith("data:"):
-                    continue
-                payload = line[5:].strip()
-                if payload == "[DONE]":
-                    return
-                yield json.loads(payload)
+            try:
+                for raw in resp:
+                    if cancel_event is not None and cancel_event.is_set():
+                        return
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    if payload == "[DONE]":
+                        return
+                    yield json.loads(payload)
+            except RemoteLLMError:
+                raise
+            except Exception as exc:
+                raise RemoteLLMError(f"remote LLM stream failed: {describe_error(exc)}") from None
 
     def check_health(self) -> Dict[str, Any]:
         """Blocking: ask ``/v1/models`` whether the server is up and serves the model."""
         try:
             with self._request("/models", timeout=min(self.timeout_sec, 3.0)) as resp:
-                listed = json.load(resp)
+                listed = self._read_json(resp, "/models")
             ids = [str(m.get("id")) for m in (listed.get("data") or []) if isinstance(m, dict) and m.get("id")]
             if not self.model and ids:
                 self.model = ids[0]
@@ -91,8 +157,10 @@ class OpenAICompatibleLLM:
                 health = {"ok": True, "error": None}
             else:
                 health = {"ok": False, "error": f"model '{self.model}' not served (available: {', '.join(ids) or 'none'})"}
+        except RemoteLLMError as exc:
+            health = {"ok": False, "error": str(exc)}
         except Exception as exc:
-            health = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:300]}
+            health = {"ok": False, "error": describe_error(exc)}
         with self._health_lock:
             self._health = health
             self._health_at = monotonic()

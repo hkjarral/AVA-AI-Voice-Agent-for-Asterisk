@@ -35,5 +35,9 @@ describe('loadState (three-tier load status)', () => {
         const remote = (loaded: boolean) => ({ ...models(loaded), llm: { path: 'shared-llm', loaded, backend: 'openai_compatible' } });
         expect(loadState('llm', { serverStatus: 'connected', runtimeMode: 'minimal', models: remote(true) })).toEqual({ tone: 'completed', label: 'Loaded' });
         expect(loadState('llm', { serverStatus: 'connected', runtimeMode: 'minimal', models: remote(false) })).toEqual({ tone: 'failed', label: 'Not loaded' });
+        // An unreachable remote makes the server degraded; that is still a failure, not an expected gap.
+        expect(loadState('llm', { serverStatus: 'degraded', runtimeMode: 'full', models: remote(false) })).toEqual({ tone: 'failed', label: 'Not loaded' });
+        const emptyPath = { ...models(false), llm: { path: '', loaded: false, backend: 'openai_compatible' } };
+        expect(loadState('llm', { serverStatus: 'connected', runtimeMode: 'minimal', models: emptyPath })).toEqual({ tone: 'failed', label: 'Not loaded' });
     });
 });
