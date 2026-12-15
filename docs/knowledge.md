@@ -12,6 +12,8 @@ Knowledge is supported on the Linux Docker Compose installation. Admin and the e
 
 On a fresh native installation without that mount, Admin waits to start the scanner and refuses vault writes. Calls still work. An Agent with no accessible assigned folder has no Knowledge tool. If you see a mount warning, check that both Compose services mount the same data directory before adding notes.
 
+A remount can change the vault's device number. Admin accepts that change only when the directory inode and the vault's identity marker still match the private record. Before the first marker is written, interrupted setup can resume only on the original device and inode. Keep these files private. Never copy or edit the marker to authorize another folder. If the identity check fails, reconnect the original mount or follow the [reviewed recovery procedure](knowledge-restore.md).
+
 ## Write and organize notes
 
 The default Compose installation stores Markdown in `./data/knowledge/vault/` on the host. Open that folder directly in a Markdown editor such as Obsidian. Root-level notes belong to **General**. One named subfolder is supported. Use visible file and folder names with letters, decimal digits, spaces, dots, dashes and underscores. Each filename component can contain up to 80 characters. Write UTF-8 Markdown notes up to 512 KiB, including front matter.

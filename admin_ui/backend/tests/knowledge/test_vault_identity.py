@@ -82,6 +82,56 @@ def test_unmarked_index_cannot_bootstrap_unrelated_vault(site):
     assert FTSBackend(layout.index).indexed_notes() == prior and records(store)==[]
 
 
+def _repin(layout, *, device=0, inode=0):
+    from services import knowledge_identity as identity
+    path = identity.anchor_path(layout)
+    phase, token, dev, ino = path.read_bytes().split()
+    path.write_bytes(b"%s %s %d %d\n" % (phase, token, int(dev) + device, int(ino) + inode))
+
+
+def test_device_number_change_on_remount_keeps_the_same_vault(site):
+    from services import knowledge_backup
+    layout, store, worker = site
+    _repin(layout, device=40)  # what a recreated container on ZFS or overlay reports
+    assert knowledge_startup.prepare()["state"] == "ready"
+    assert scan.reconcile(store=store).external_revisions == 0
+    writes.ensure_layout()
+    assert knowledge_backup.summary()["note_count"] == 5
+    from io import BytesIO
+    from zipfile import ZipFile
+
+    snapshot = BytesIO()
+    with ZipFile(snapshot, "w") as archive:
+        assert knowledge_backup.add_snapshot(archive) == 5
+    with ZipFile(snapshot) as archive:
+        assert archive.read("knowledge/vault/N0.md") == b"original text 0"
+        assert not any(".ava-vault-id" in name for name in archive.namelist())
+    (layout.vault/"N0.md").write_text("edited after the remount")
+    assert worker.run().external_revisions == 1 and records(store)
+
+
+@pytest.mark.parametrize("change", ["inode", "token", "missing-marker"])
+def test_vault_identity_still_requires_inode_and_marker(site, change):
+    layout, store, worker = site
+    marker = layout.vault/".ava-vault-id"
+    _repin(layout, device=40, inode=1 if change == "inode" else 0)
+    if change == "token":
+        marker.write_bytes(b"5"*32)
+    elif change == "missing-marker":
+        marker.unlink()
+    prior = FTSBackend(layout.index).indexed_notes()
+    assert knowledge_startup.prepare()["state"] == "vault_changed"
+    from services import knowledge_backup
+
+    with pytest.raises(OSError):
+        knowledge_backup.summary()
+    with pytest.raises(OSError):
+        scan.reconcile(store=store)
+    with pytest.raises(OSError):
+        writes.ensure_layout()
+    assert FTSBackend(layout.index).indexed_notes() == prior and records(store) == []
+
+
 def test_full_hash_and_manual_rebuild_observe_same_size_same_mtime_rewrite(site, monkeypatch):
     layout, store, worker = site
     p = layout.vault/"N0.md"
@@ -149,6 +199,56 @@ def test_health_admits_resuming_interrupted_initial_binding_only_on_original_dir
     (layout.root/"detached").rename(layout.vault)
     identity.initialize(layout)
     identity.verify(layout)
+
+
+@pytest.mark.parametrize("marker_state", ["missing", "wrong", "matching"])
+def test_pending_recovery_after_device_change_needs_matching_marker(tmp_path, monkeypatch, marker_state):
+    from services import knowledge_identity as identity
+
+    private = tmp_path / "admin"
+    private.mkdir(mode=0o700)
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(private))
+    layout = vault.layout(data_dir=tmp_path / "data")
+    layout.root.mkdir(parents=True)
+    publish = identity._publish
+
+    def interrupt(directory, name, raw, **options):
+        if name == identity._MARKER and marker_state == "missing":
+            raise OSError("before marker")
+        if name == identity._ANCHOR and raw.startswith(b"ready "):
+            raise OSError("after marker")
+        publish(directory, name, raw, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(identity, "_publish", interrupt)
+        with pytest.raises(OSError, match="marker"):
+            identity.initialize(layout)
+    marker = layout.vault / identity._MARKER
+    if marker_state == "wrong":
+        marker.write_bytes(b"wrong")
+    _repin(layout, device=40)
+    anchor = identity.anchor_path(layout)
+    pending = anchor.read_bytes()
+    observation = {"state": "ready"}
+    if marker_state == "matching":
+        assert identity.health(layout, observation) == observation
+        identity.initialize(layout)
+        identity.initialize(layout)
+        assert identity.verify(layout) == pending.split()[1] == marker.read_bytes()
+        assert int(anchor.read_bytes().split()[2]) == layout.vault.stat().st_dev
+    else:
+        assert identity.health(layout, observation) == {"state": "vault_changed"}
+        with pytest.raises(identity.VaultIdentityError):
+            identity.initialize(layout)
+        assert anchor.read_bytes() == pending
+        assert not layout.index.exists()
+        if marker_state == "missing":
+            assert not marker.exists()
+            _repin(layout, device=-40)
+            identity.initialize(layout)
+            assert identity.verify(layout) == pending.split()[1]
+        else:
+            assert marker.read_bytes() == b"wrong"
 
 
 def test_temporary_detach_at_enumeration_reads_only_the_pinned_directory(site, monkeypatch):
