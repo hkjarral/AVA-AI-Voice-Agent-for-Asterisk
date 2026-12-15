@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 import os
 from constants import kokoro_voice_language
 from dataclasses import dataclass, field
@@ -250,8 +249,10 @@ class LocalAIConfig:
         #   system prompts don't exceed n_ctx and crash llama.cpp.
         llm_backend = (os.getenv("LOCAL_LLM_BACKEND", "llama_cpp") or "llama_cpp").strip().lower()
         if llm_backend not in ("llama_cpp", "openai_compatible"):
-            logging.warning("Unknown LOCAL_LLM_BACKEND=%r; using llama_cpp", llm_backend)
-            llm_backend = "llama_cpp"
+            # Fail like a bad LOCAL_LLM_CONTEXT does: a typo must not silently run without the remote LLM.
+            raise ValueError(
+                f"Unknown LOCAL_LLM_BACKEND={llm_backend!r}; use 'llama_cpp' or 'openai_compatible'"
+            )
         raw_llm_context = (os.getenv("LOCAL_LLM_CONTEXT") or "").strip()
         if raw_llm_context:
             llm_context = int(raw_llm_context)

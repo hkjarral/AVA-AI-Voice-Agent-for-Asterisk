@@ -416,3 +416,48 @@ def test_stale_streaming_turn_adds_no_fallback_to_history(monkeypatch):
 
     session = asyncio.run(_run())
     assert session.llm_messages[-1] == {"role": "user", "content": "new"}
+
+
+def test_unknown_llm_backend_fails_config_instead_of_falling_back(monkeypatch):
+    config = _load("config")
+    monkeypatch.setenv("LOCAL_LLM_BACKEND", "openai-compatible")  # typo: hyphen
+    with pytest.raises(ValueError, match="LOCAL_LLM_BACKEND"):
+        config.LocalAIConfig.from_env()
+    monkeypatch.setenv("LOCAL_LLM_BACKEND", "")
+    assert config.LocalAIConfig.from_env().llm_backend == "llama_cpp"
+    monkeypatch.setenv("LOCAL_LLM_BACKEND", " OpenAI_Compatible ")
+    assert config.LocalAIConfig.from_env().llm_backend == "openai_compatible"
+
+
+def test_oversized_remote_responses_are_refused(fake_server, monkeypatch):
+    remote = _load("remote_llm")
+    client = remote.OpenAICompatibleLLM(fake_server.url, "shared-llm")
+    monkeypatch.setattr(remote, "MAX_JSON_BODY_BYTES", 16)
+    with pytest.raises(remote.RemoteLLMError, match="too large"):
+        client.create_chat_completion(messages=[{"role": "user", "content": "hi"}])
+    assert client.check_health() == {"ok": False, "error": "remote LLM /models failed: response too large"}
+    monkeypatch.setattr(remote, "MAX_STREAM_LINE_BYTES", 16)
+    with pytest.raises(remote.RemoteLLMError, match="line too long"):
+        list(client.create_chat_completion(messages=[{"role": "user", "content": "hi"}], stream=True))
+
+
+def test_an_overlong_newest_turn_keeps_its_tail_and_room_for_the_reply():
+    server = _remote_server("http://127.0.0.1:9", runtime_mode="full")
+    server_mod = _load("server")
+    server.llm_context, server.llm_max_tokens = 512, 64
+    server.llm_system_prompt, server.llm_voice_preamble = "Be brief.", ""
+    turn = " ".join(f"w{i}" for i in range(600)) + " so what is my balance"
+    session = server_mod.SessionContext(call_id="c1")
+    prompt, tokens, truncated, _, chat = server._prepare_llm_prompt(session, turn)
+    assert truncated is True
+    assert tokens + server.llm_max_tokens <= server.llm_context
+    assert chat[0] == {"role": "system", "content": "Be brief."}
+    assert chat[-1]["role"] == "user" and chat[-1]["content"].endswith("so what is my balance")
+    assert turn.endswith(chat[-1]["content"]) and len(chat[-1]["content"]) < len(turn)
+
+    # Even when the system prompt alone fills the budget, the reply keeps its room.
+    server.llm_system_prompt = "rule " * 400
+    session = server_mod.SessionContext(call_id="c2")
+    _, tokens, _, _, chat = server._prepare_llm_prompt(session, turn)
+    assert tokens + server.llm_max_tokens <= server.llm_context
+    assert chat[-1]["content"].endswith("so what is my balance")

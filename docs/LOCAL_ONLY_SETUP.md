@@ -910,15 +910,19 @@ chat and completion requests with the `LOCAL_LLM_*` sampling settings
 (`MAX_TOKENS`, `TEMPERATURE`, `TOP_P`, `REPEAT_PENALTY`, `STOP_TOKENS`,
 `INFER_TIMEOUT_SEC`); GPU layers and the model are set on the llama.cpp
 server. `local_ai_server` still trims the conversation to `LOCAL_LLM_CONTEXT`
-tokens (estimated by word count), which defaults to 8192 in this mode; set it
-to the server's context per slot (`LLAMA_MOE_CTX` / `LLAMA_MOE_PARALLEL`).
+tokens, which defaults to 8192 in this mode. Without the server's tokenizer it
+can only estimate: a text counts as the larger of its word count and a third of
+its character count, so compact JSON (tool schemas) is trimmed earlier than its
+word count suggests. Set it to the server's context per slot
+(`LLAMA_MOE_CTX` / `LLAMA_MOE_PARALLEL`).
 Calls are still serialized one at a time inside `local_ai_server`.
 The Admin UI Models page shows the LLM as `local-moe (remote)`, and the Local
 provider's **Currently Loaded** panel shows `local-moe` with a Remote badge.
 It counts as loaded while
 `/v1/models` answers and lists the model; otherwise the error is shown there.
 Leave `LOCAL_LLM_CHAT_FORMAT` empty so the server's own `--jinja` template is
-used. Without `LOCAL_LLM_BACKEND`, nothing changes.
+used. Without `LOCAL_LLM_BACKEND`, nothing changes; a value other than
+`llama_cpp` or `openai_compatible` stops `local_ai_server` at startup.
 
 ---
 

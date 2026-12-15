@@ -125,6 +125,13 @@ interface LoadContext {
     models: Partial<Record<LoadEngine, { path: string; loaded: boolean; backend?: string }>> | null;
 }
 
+/** Context choices plus the active value (a remote LLM defaults to 8192), so the selector can show it. */
+// eslint-disable-next-line react-refresh/only-export-components
+export function contextOptions(active?: number): number[] {
+    const options = [768, 1024, 1536, 2048, 3072, 4096];
+    return active && !options.includes(active) ? [...options, active].sort((a, b) => a - b) : options;
+}
+
 /** Three-tier load status (green loaded · amber expected gap · red blocker · grey while checking). */
 // eslint-disable-next-line react-refresh/only-export-components
 export function loadState(engine: LoadEngine, { serverStatus, runtimeMode, models }: LoadContext): { tone: BadgeTone; label: string } {
@@ -1483,7 +1490,7 @@ const ModelsPage = () => {
                                                     title="Change requires LLM reload. Leave blank to keep current value."
                                                 >
                                                     <option value="">(unchanged)</option>
-                                                    {[768, 1024, 1536, 2048, 3072, 4096].map(v => (
+                                                    {contextOptions(activeModels.llm.config?.context).map(v => (
                                                         <option key={v} value={v}>{v}</option>
                                                     ))}
                                                 </Select>

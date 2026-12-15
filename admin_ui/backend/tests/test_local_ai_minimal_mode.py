@@ -27,8 +27,9 @@ class _FakeWS:
     message it received: status -> status_response (with runtime_mode),
     switch_model -> a successful switch_response."""
 
-    def __init__(self, runtime_mode: str):
+    def __init__(self, runtime_mode: str, llm_backend: str = ""):
         self._runtime_mode = runtime_mode
+        self._llm_backend = llm_backend
         self._last_type = None
 
     async def __aenter__(self):
@@ -54,7 +55,8 @@ class _FakeWS:
                 "status": "ok",
                 "models": {
                     "llm": {
-                        "loaded": self._runtime_mode != "minimal",
+                        "loaded": self._runtime_mode != "minimal" or bool(self._llm_backend),
+                        "backend": self._llm_backend or None,
                         # Report the context the full-mode test requests so the
                         # verify path (_status_matches) accepts the hot-switch.
                         "config": {"context": 2048},
@@ -65,9 +67,9 @@ class _FakeWS:
         )
 
 
-def _connect_factory(runtime_mode: str):
+def _connect_factory(runtime_mode: str, llm_backend: str = ""):
     def _connect(*_args, **_kwargs):
-        return _FakeWS(runtime_mode)
+        return _FakeWS(runtime_mode, llm_backend)
 
     return _connect
 
@@ -92,10 +94,13 @@ async def test_llm_tuning_only_in_minimal_mode_returns_error(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_llm_tuning_only_in_full_mode_does_not_short_circuit(monkeypatch, tmp_path):
-    """In full mode the minimal guard must NOT fire; the switch proceeds via the
-    normal hot-switch + verify path and succeeds."""
-    monkeypatch.setattr(local_ai.websockets, "connect", _connect_factory("full"))
+@pytest.mark.parametrize(
+    ("runtime_mode", "llm_backend"), [("full", ""), ("minimal", "openai_compatible")]
+)
+async def test_llm_tuning_only_in_full_mode_does_not_short_circuit(monkeypatch, tmp_path, runtime_mode, llm_backend):
+    """In full mode, or minimal mode with a remote LLM, the minimal guard must NOT
+    fire; the switch proceeds via the normal hot-switch + verify path and succeeds."""
+    monkeypatch.setattr(local_ai.websockets, "connect", _connect_factory(runtime_mode, llm_backend))
     import threading
     import settings
     from services.config_actor import actor_scope, current_actor

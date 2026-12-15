@@ -21,6 +21,10 @@ from typing import Any, Callable, Dict, Iterator, List, Optional
 # repeat_penalty is a llama.cpp extension; other servers ignore it.
 _REQUEST_KEYS = ("max_tokens", "stop", "temperature", "top_p", "repeat_penalty")
 
+# A faulty server must not grow memory without bound; both sit far above real payloads.
+MAX_STREAM_LINE_BYTES = 1 << 20
+MAX_JSON_BODY_BYTES = 16 << 20
+
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """Refuse redirects so the Bearer token is never sent to another URL."""
@@ -108,7 +112,12 @@ class OpenAICompatibleLLM:
     @staticmethod
     def _read_json(resp: Any, path: str) -> Any:
         try:
-            return json.load(resp)
+            data = resp.read(MAX_JSON_BODY_BYTES + 1)
+            if len(data) > MAX_JSON_BODY_BYTES:
+                raise RemoteLLMError(f"remote LLM {path} failed: response too large")
+            return json.loads(data)
+        except RemoteLLMError:
+            raise
         except Exception as exc:
             raise RemoteLLMError(f"remote LLM {path} failed: {describe_error(exc)}") from None
 
@@ -134,7 +143,12 @@ class OpenAICompatibleLLM:
         # while the server sends no data; a silent server hits the socket timeout.
         with self._request("/chat/completions", body) as resp:
             try:
-                for raw in resp:
+                while True:
+                    raw = resp.readline(MAX_STREAM_LINE_BYTES + 1)
+                    if not raw:
+                        return
+                    if len(raw) > MAX_STREAM_LINE_BYTES:
+                        raise RemoteLLMError("remote LLM stream failed: line too long")
                     if cancel_event is not None and cancel_event.is_set():
                         return
                     line = raw.decode("utf-8", errors="replace").strip()

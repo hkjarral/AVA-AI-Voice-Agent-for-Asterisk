@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loadState } from './ModelsPage';
+import { contextOptions, loadState } from './ModelsPage';
 
 const models = (loaded: boolean, path = '/app/models/x') => ({
     stt: { path, loaded }, llm: { path, loaded }, tts: { path, loaded },
@@ -39,5 +39,14 @@ describe('loadState (three-tier load status)', () => {
         expect(loadState('llm', { serverStatus: 'degraded', runtimeMode: 'full', models: remote(false) })).toEqual({ tone: 'failed', label: 'Not loaded' });
         const emptyPath = { ...models(false), llm: { path: '', loaded: false, backend: 'openai_compatible' } };
         expect(loadState('llm', { serverStatus: 'connected', runtimeMode: 'minimal', models: emptyPath })).toEqual({ tone: 'failed', label: 'Not loaded' });
+    });
+});
+
+describe('contextOptions', () => {
+    it('adds an active context that is not a preset, such as the remote default', () => {
+        expect(contextOptions(8192)).toEqual([768, 1024, 1536, 2048, 3072, 4096, 8192]);
+        expect(contextOptions(1280)).toEqual([768, 1024, 1280, 1536, 2048, 3072, 4096]);
+        expect(contextOptions(2048)).toEqual([768, 1024, 1536, 2048, 3072, 4096]);
+        expect(contextOptions(undefined)).toEqual([768, 1024, 1536, 2048, 3072, 4096]);
     });
 });

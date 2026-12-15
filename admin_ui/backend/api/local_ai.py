@@ -1380,7 +1380,11 @@ async def _switch_model(request: SwitchModelRequest):
                 pre_runtime_mode = (
                     ((pre_status or {}).get("config") or {}).get("runtime_mode") or ""
                 ).strip().lower()
-                if pre_runtime_mode == "minimal":
+                pre_llm_backend = (
+                    (((pre_status or {}).get("models") or {}).get("llm") or {}).get("backend") or ""
+                )
+                # A remote LLM serves minimal mode too, so its tuning does apply.
+                if pre_runtime_mode == "minimal" and pre_llm_backend != "openai_compatible":
                     return SwitchModelResponse(
                         success=False,
                         requires_restart=False,
