@@ -420,6 +420,7 @@ def test_stale_streaming_turn_adds_no_fallback_to_history(monkeypatch):
 
 def test_unknown_llm_backend_fails_config_instead_of_falling_back(monkeypatch):
     config = _load("config")
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://127.0.0.1:8081")
     monkeypatch.setenv("LOCAL_LLM_BACKEND", "openai-compatible")  # typo: hyphen
     with pytest.raises(ValueError, match="LOCAL_LLM_BACKEND"):
         config.LocalAIConfig.from_env()
@@ -478,3 +479,154 @@ def test_local_prompt_that_fits_the_context_keeps_the_whole_turn():
 def test_whitespace_backend_means_llama_cpp(monkeypatch):
     monkeypatch.setenv("LOCAL_LLM_BACKEND", "   ")
     assert _load("config").LocalAIConfig.from_env().llm_backend == "llama_cpp"
+
+
+_TRICKLE_CLOSED = threading.Event()
+
+
+def _trickle(h, *, stream: bool):
+    h.send_response(200)
+    h.send_header("Content-Type", "text/event-stream" if stream else "application/json")
+    if not stream:
+        h.send_header("Content-Length", "100000")
+    h.end_headers()
+    try:
+        for _ in range(200):
+            h.wfile.write(b": keep-alive\n" if stream else b" ")
+            h.wfile.flush()
+            time.sleep(0.05)
+    except OSError:
+        _TRICKLE_CLOSED.set()  # the client closed the response
+
+
+def test_a_trickling_json_response_hits_the_total_deadline():
+    remote = _load("remote_llm")
+    srv = _OneShotServer(lambda h: _trickle(h, stream=False))
+    try:
+        client = remote.OpenAICompatibleLLM(srv.url, "shared-llm", timeout_sec=0.3)
+        started = time.monotonic()
+        with pytest.raises(remote.RemoteLLMError, match="timed out"):
+            client.create_chat_completion(messages=[{"role": "user", "content": "hi"}])
+        assert time.monotonic() - started < 1.0
+        started = time.monotonic()
+        assert client.check_health() == {"ok": False, "error": "remote LLM /models failed: timed out"}
+        assert time.monotonic() - started < 1.0
+        # The read itself stopped and closed the connection, so no worker keeps reading.
+        assert _TRICKLE_CLOSED.wait(2)
+
+        # Startup path: _connect_remote_llm returns within the deadline too.
+        server = _remote_server(srv.url, runtime_mode="full", llm_infer_timeout_sec=0.3)
+        started = time.monotonic()
+        asyncio.run(server._load_llm_model())
+        assert time.monotonic() - started < 1.0
+        assert server.llm_model.health()["error"].endswith("timed out")
+    finally:
+        srv.close()
+
+
+def test_a_stream_of_only_comments_ends_without_a_cancel():
+    remote = _load("remote_llm")
+    srv = _OneShotServer(lambda h: _trickle(h, stream=True))
+    try:
+        client = remote.OpenAICompatibleLLM(srv.url, "shared-llm", timeout_sec=0.3)
+        started = time.monotonic()
+        with pytest.raises(remote.RemoteLLMError, match="timed out"):
+            list(client.create_chat_completion(messages=[], stream=True))
+        assert time.monotonic() - started < 1.0
+    finally:
+        srv.close()
+
+
+@pytest.mark.parametrize("payload", [b'{"error": {"message": "slot unavailable"}}', b'["not", "a", "chunk"]'])
+def test_stream_error_or_non_object_chunks_raise(payload):
+    remote = _load("remote_llm")
+
+    def respond(h):
+        h.send_response(200)
+        h.send_header("Content-Type", "text/event-stream")
+        h.end_headers()
+        h.wfile.write(b"data: " + payload + b"\n\n")
+
+    srv = _OneShotServer(respond)
+    try:
+        client = remote.OpenAICompatibleLLM(srv.url, "shared-llm")
+        with pytest.raises(remote.RemoteLLMError, match="server error|invalid response"):
+            list(client.create_chat_completion(messages=[], stream=True))
+    finally:
+        srv.close()
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["", "127.0.0.1:8081", "file:///etc/passwd", "http://user:pw-x@127.0.0.1:8081", "http://127.0.0.1:8081/?a=1", "http://:8081"],
+)
+def test_a_bad_remote_base_url_stops_startup_without_echoing_it(monkeypatch, url):
+    config = _load("config")
+    monkeypatch.setenv("LOCAL_LLM_BACKEND", "openai_compatible")
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", url)
+    with pytest.raises(ValueError, match="LOCAL_LLM_BASE_URL") as info:
+        config.LocalAIConfig.from_env()
+    assert not url or url not in str(info.value)
+    assert "pw-x" not in str(info.value)
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:8081", "https://llm.example.test/v1", "http://[::1]:8081/"])
+def test_good_remote_base_urls_pass(monkeypatch, url):
+    monkeypatch.setenv("LOCAL_LLM_BACKEND", "openai_compatible")
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", url)
+    assert _load("config").LocalAIConfig.from_env().llm_base_url == url
+
+
+def test_a_malformed_url_keeps_the_remote_error_contract():
+    remote = _load("remote_llm")
+    client = remote.OpenAICompatibleLLM("no-scheme-host", "shared-llm")
+    with pytest.raises(remote.RemoteLLMError) as info:
+        client.create_chat_completion(messages=[{"role": "user", "content": "hi"}])
+    assert "no-scheme-host" not in str(info.value)
+
+
+def test_an_http_error_response_is_closed(monkeypatch):
+    import io
+    import urllib.error
+
+    remote = _load("remote_llm")
+    fp = io.BytesIO(b"busy")
+
+    def fail(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 503, "busy", {}, fp)
+
+    monkeypatch.setattr(remote._OPENER, "open", fail)
+    client = remote.OpenAICompatibleLLM("http://127.0.0.1:9", "shared-llm")
+    # Keep the error alive: its __context__ holds the HTTPError, so GC would not close it yet.
+    with pytest.raises(remote.RemoteLLMError, match="HTTP 503") as info:
+        client.create_chat_completion(messages=[{"role": "user", "content": "hi"}])
+    assert info.value.__context__ is not None and fp.closed
+
+
+def test_startup_skips_the_warmup_when_the_remote_is_down(monkeypatch, caplog):
+    server = _remote_server("http://127.0.0.1:9", runtime_mode="full", llm_context=1024)
+    monkeypatch.setattr(server, "_load_stt_model", lambda: asyncio.sleep(0))
+    monkeypatch.setattr(server, "_load_tts_model", lambda: asyncio.sleep(0))
+    monkeypatch.setattr(server, "_presynthesize_fillers", lambda: asyncio.sleep(0))
+    warmups = []
+
+    async def warmup():
+        warmups.append(1)
+
+    monkeypatch.setattr(server, "run_startup_latency_check", warmup)
+    with caplog.at_level("WARNING"):
+        asyncio.run(server.initialize_models())
+    assert warmups == []
+    assert any("LOCAL_LLM_CONTEXT=1024" in r.getMessage() for r in caplog.records)
+
+
+def test_a_large_output_limit_is_clamped_so_prompt_and_reply_fit():
+    server = _remote_server("http://127.0.0.1:9", runtime_mode="full", llm_context=512, llm_max_tokens=448)
+    server_mod = _load("server")
+    asyncio.run(server._load_llm_model())
+    server.llm_system_prompt, server.llm_voice_preamble = "Be brief.", ""
+    turn = " ".join(f"w{i}" for i in range(100))
+    _, tokens, _, _, chat = server._prepare_llm_prompt(server_mod.SessionContext(call_id="c1"), turn)
+    assert server.llm_max_tokens < 448
+    assert tokens + server.llm_max_tokens <= server.llm_context
+    assert chat[-1]["role"] == "user" and turn.endswith(chat[-1]["content"]) and chat[-1]["content"].endswith("w99")

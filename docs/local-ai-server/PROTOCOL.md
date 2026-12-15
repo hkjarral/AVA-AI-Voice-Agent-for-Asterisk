@@ -558,7 +558,10 @@ Response:
         "safe_max_tokens": 1972
       },
       "auto_context": { "requested_ctx": 2048, "effective_ctx": 2048 },
-      "tool_capability": { "level": "partial", "chat_format": "chatml" }
+      "tool_capability": { "level": "partial", "chat_format": "chatml" },
+      "backend": "openai_compatible",
+      "base_url": "http://127.0.0.1:8081",
+      "error": null
     },
     "tts": { "loaded": true, "path": "/app/models/tts/...", "display": "en_US-lessac-medium.onnx" }
   },
@@ -590,6 +593,7 @@ Response:
 Notes:
 
 - `models.stt.device` and `models.stt.compute_type` are only emitted for the `faster_whisper` backend (otherwise `null`).
+- `models.llm.backend`, `models.llm.base_url` and `models.llm.error` appear only with `LOCAL_LLM_BACKEND=openai_compatible`. There, `models.llm.path` holds the remote model id, `loaded` is true while the server's `/v1/models` answers and lists that model, and `error` says why not otherwise.
 - `config.enable_filler_audio` and `config.llm_streaming_tts_overlap` reflect runtime-only flags that can be flipped via `switch_model` `runtime_config` without reloading STT/LLM/TTS.
 - `capabilities.session_hangup_markers=true` means this server accepts effective call-scoped end-of-call markers in `tool_context` and isolates them by `call_id`.
 
@@ -926,6 +930,9 @@ Server-side (see `local_ai_server/config.py`, `local_ai_server/server.py`):
   - `LOCAL_LLM_CHAT_FORMAT`
   - `LOCAL_LLM_SYSTEM_PROMPT`, `LOCAL_LLM_VOICE_PREAMBLE`, `LOCAL_LLM_STOP_TOKENS`
   - `LOCAL_LLM_INFER_TIMEOUT_SEC` (default `20.0`)
+- Remote LLM (instead of a local GGUF):
+  - `LOCAL_LLM_BACKEND` = `llama_cpp|openai_compatible` (unknown values stop startup)
+  - `LOCAL_LLM_BASE_URL` (`http(s)://host[:port]`, `/v1` optional), `LOCAL_LLM_MODEL` (empty = first from `/v1/models`), `LOCAL_LLM_API_KEY` (Bearer token)
 - Tool gateway:
   - `LOCAL_TOOL_GATEWAY_ENABLED` (default `1`)
 - STT:

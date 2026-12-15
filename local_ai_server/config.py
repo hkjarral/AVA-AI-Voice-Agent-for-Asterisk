@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from urllib.parse import urlsplit
 from constants import kokoro_voice_language
 from dataclasses import dataclass, field
 from typing import List, Optional
@@ -33,6 +34,27 @@ def _parse_int(raw: Optional[str], default: int = 0) -> int:
         return int(raw)
     except (ValueError, TypeError):
         return default
+
+
+def _check_remote_llm_url(raw: str) -> None:
+    """Reject a LOCAL_LLM_BASE_URL that is not a plain http(s)://host[:port][/path].
+
+    The message never echoes the URL: it may carry credentials.
+    """
+    problem = None
+    try:
+        parts = urlsplit(raw)
+        parts.port  # raises ValueError on a malformed port
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            problem = "must be an http:// or https:// URL with a host"
+        elif "@" in parts.netloc:
+            problem = "must not contain a user name or password; use LOCAL_LLM_API_KEY"
+        elif parts.query or parts.fragment or "?" in raw or "#" in raw:
+            problem = "must not contain a query or fragment"
+    except ValueError:
+        problem = "is not a valid URL"
+    if problem:
+        raise ValueError(f"LOCAL_LLM_BASE_URL {problem} (LOCAL_LLM_BACKEND=openai_compatible)")
 
 
 def llama_chat_format_override(raw: Optional[str]) -> Optional[str]:
@@ -253,6 +275,9 @@ class LocalAIConfig:
             raise ValueError(
                 f"Unknown LOCAL_LLM_BACKEND={llm_backend!r}; use 'llama_cpp' or 'openai_compatible'"
             )
+        llm_base_url = (os.getenv("LOCAL_LLM_BASE_URL", "") or "").strip()
+        if llm_backend == "openai_compatible":
+            _check_remote_llm_url(llm_base_url)
         raw_llm_context = (os.getenv("LOCAL_LLM_CONTEXT") or "").strip()
         if raw_llm_context:
             llm_context = int(raw_llm_context)
@@ -340,7 +365,7 @@ class LocalAIConfig:
             llm_infer_timeout_sec=float(os.getenv("LOCAL_LLM_INFER_TIMEOUT_SEC", "20.0")),
             llm_chat_format=llm_chat_format,
             llm_backend=llm_backend,
-            llm_base_url=(os.getenv("LOCAL_LLM_BASE_URL", "") or "").strip(),
+            llm_base_url=llm_base_url,
             llm_remote_model=(os.getenv("LOCAL_LLM_MODEL", "") or "").strip(),
             llm_api_key=(os.getenv("LOCAL_LLM_API_KEY", "") or "").strip(),
             llm_voice_preamble=os.getenv(

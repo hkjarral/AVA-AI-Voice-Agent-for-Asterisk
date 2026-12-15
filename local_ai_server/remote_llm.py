@@ -87,10 +87,13 @@ class OpenAICompatibleLLM:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         data = json.dumps(body).encode("utf-8") if body is not None else None
-        req = urllib.request.Request(f"{self.base_url}/v1{path}", data=data, headers=headers)
         try:
+            # Inside the try: a malformed URL raises ValueError with the URL in its text.
+            req = urllib.request.Request(f"{self.base_url}/v1{path}", data=data, headers=headers)
             return _OPENER.open(req, timeout=timeout or self.timeout_sec)  # noqa: S310 - operator-configured URL
         except Exception as exc:
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()  # release the error response's connection
             # from None: the original message can contain header values (the API key).
             raise RemoteLLMError(f"remote LLM {path} failed: {describe_error(exc)}") from None
 
@@ -106,15 +109,27 @@ class OpenAICompatibleLLM:
 
     def __call__(self, prompt: str, **kwargs: Any) -> Dict[str, Any]:
         """Raw-prompt completion (``Llama.__call__``) via ``/v1/completions``."""
-        with self._request("/completions", self._body(kwargs, prompt=prompt)) as resp:
-            return self._read_json(resp, "/completions")
+        body = self._body(kwargs, prompt=prompt)
+        deadline = monotonic() + self.timeout_sec
+        with self._request("/completions", body) as resp:
+            return self._read_json(resp, "/completions", deadline)
 
     @staticmethod
-    def _read_json(resp: Any, path: str) -> Any:
+    def _read_json(resp: Any, path: str, deadline: float) -> Any:
+        # The socket timeout only bounds each read, so a server trickling bytes
+        # would hold the caller (and _llm_lock) forever without a total deadline.
+        # shortcut: one read may still block up to the socket timeout past the deadline.
         try:
-            data = resp.read(MAX_JSON_BODY_BYTES + 1)
-            if len(data) > MAX_JSON_BODY_BYTES:
-                raise RemoteLLMError(f"remote LLM {path} failed: response too large")
+            data = b""
+            while True:
+                if monotonic() > deadline:
+                    raise RemoteLLMError(f"remote LLM {path} failed: timed out")
+                piece = resp.read1(65536)
+                if not piece:
+                    break
+                data += piece
+                if len(data) > MAX_JSON_BODY_BYTES:
+                    raise RemoteLLMError(f"remote LLM {path} failed: response too large")
             return json.loads(data)
         except RemoteLLMError:
             raise
@@ -131,8 +146,9 @@ class OpenAICompatibleLLM:
         body = self._body(kwargs, messages=messages, stream=bool(stream))
         if stream:
             return self._stream_chat(body, cancel_event)
+        deadline = monotonic() + self.timeout_sec
         with self._request("/chat/completions", body) as resp:
-            return self._read_json(resp, "/chat/completions")
+            return self._read_json(resp, "/chat/completions", deadline)
 
     def _stream_chat(
         self, body: Dict[str, Any], cancel_event: Optional[threading.Event] = None
@@ -141,8 +157,10 @@ class OpenAICompatibleLLM:
         # makes llama-server stop generating. cancel_event is checked on every
         # received line, keep-alive comments included, so a cancel is seen even
         # while the server sends no data; a silent server hits the socket timeout.
+        # Without a cancel, keep-alive comments alone end the stream after timeout_sec.
         with self._request("/chat/completions", body) as resp:
             try:
+                last_data = monotonic()
                 while True:
                     raw = resp.readline(MAX_STREAM_LINE_BYTES + 1)
                     if not raw:
@@ -153,11 +171,19 @@ class OpenAICompatibleLLM:
                         return
                     line = raw.decode("utf-8", errors="replace").strip()
                     if not line.startswith("data:"):
+                        if monotonic() - last_data > self.timeout_sec:
+                            raise RemoteLLMError("remote LLM stream failed: timed out")
                         continue
+                    last_data = monotonic()
                     payload = line[5:].strip()
                     if payload == "[DONE]":
                         return
-                    yield json.loads(payload)
+                    chunk = json.loads(payload)
+                    if not isinstance(chunk, dict):
+                        raise RemoteLLMError("remote LLM stream failed: invalid response")
+                    if "error" in chunk:
+                        raise RemoteLLMError("remote LLM stream failed: server error")
+                    yield chunk
             except RemoteLLMError:
                 raise
             except Exception as exc:
@@ -166,8 +192,10 @@ class OpenAICompatibleLLM:
     def check_health(self) -> Dict[str, Any]:
         """Blocking: ask ``/v1/models`` whether the server is up and serves the model."""
         try:
-            with self._request("/models", timeout=min(self.timeout_sec, 3.0)) as resp:
-                listed = self._read_json(resp, "/models")
+            timeout = min(self.timeout_sec, 3.0)
+            deadline = monotonic() + timeout
+            with self._request("/models", timeout=timeout) as resp:
+                listed = self._read_json(resp, "/models", deadline)
             ids = [str(m.get("id")) for m in (listed.get("data") or []) if isinstance(m, dict) and m.get("id")]
             if not self.model and ids:
                 self.model = ids[0]

@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Local AI can use an external OpenAI-compatible LLM server, such as the llama.cpp server from `docker-compose.llama-moe.yml`, instead of loading its own GGUF. Set `LOCAL_LLM_BACKEND=openai_compatible`, `LOCAL_LLM_BASE_URL` and `LOCAL_LLM_MODEL`, then recreate Local AI. Models and the Local provider show the remote model and whether it is reachable. Rebuild the Local AI and Admin images to apply.
 
+### Fixed
+
+- Local AI streaming replies, also with a local GGUF, now speak and record "I'm here to help you. Could you please repeat that?" when the LLM fails or returns nothing before its first token, instead of leaving the caller in silence. A turn the caller has already interrupted adds no fallback.
+- When a long conversation overflows `LOCAL_LLM_CONTEXT`, Local AI, also with a local GGUF, keeps the caller's newest turn and shortens the system prompt instead of dropping that turn. If the prompt still exceeds the context, only the end of the newest turn is kept.
+
 ## [8.0.1] - 2026-12-13
 
 ### Changed

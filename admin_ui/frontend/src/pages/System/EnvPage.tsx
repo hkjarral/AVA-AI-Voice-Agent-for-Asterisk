@@ -1992,7 +1992,7 @@ const EnvironmentEditor = () => {
                             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                                 <FormSelect
                                     label="LLM Backend"
-                                    value={env['LOCAL_LLM_BACKEND'] || 'llama_cpp'}
+                                    value={(env['LOCAL_LLM_BACKEND'] || 'llama_cpp').trim().toLowerCase()}
                                     onChange={(e) => updateEnv('LOCAL_LLM_BACKEND', e.target.value)}
                                     options={[
                                         { value: 'llama_cpp', label: 'Local GGUF (llama.cpp in Local AI)' },

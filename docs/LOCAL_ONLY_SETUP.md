@@ -720,7 +720,7 @@ The `local_ai_server` runtime mode controls which components are preloaded at st
 | Mode | Components | When to Use |
 |------|-----------|-------------|
 | `full` | STT + LLM + TTS | GPU hosts, or CPU hosts with ≥16GB RAM |
-| `minimal` | STT + TTS only | CPU-only hosts with limited RAM (skips LLM preload) |
+| `minimal` | STT + TTS only | CPU-only hosts with limited RAM (skips LLM preload, except a remote LLM) |
 
 **Default behavior** (if `LOCAL_AI_MODE` is unset):
 - `GPU_AVAILABLE=true` → defaults to `full`
@@ -902,7 +902,12 @@ LOCAL_LLM_BACKEND=openai_compatible
 LOCAL_LLM_BASE_URL=http://127.0.0.1:8081   # as seen from local_ai_server; /v1 is optional
 LOCAL_LLM_MODEL=local-moe                  # the alias from /v1/models; empty uses the first one
 #LOCAL_LLM_API_KEY=                        # only if the server requires a key
+LOCAL_LLM_CONTEXT=8192                     # the server's context per slot
 ```
+
+Over `http://` the API key travels in clear text, so use `https://` or a
+loopback/private-LAN address; the standard `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`
+environment variables apply to these requests.
 
 Then recreate the container: `docker compose up -d --force-recreate local_ai_server`.
 `local_ai_server` then loads no GGUF, also with `LOCAL_AI_MODE=minimal`. It sends
@@ -914,15 +919,20 @@ tokens, which defaults to 8192 in this mode. Without the server's tokenizer it
 can only estimate: a text counts as the larger of its word count and a third of
 its character count, so compact JSON (tool schemas) is trimmed earlier than its
 word count suggests. Set it to the server's context per slot
-(`LLAMA_MOE_CTX` / `LLAMA_MOE_PARALLEL`).
+(`LLAMA_MOE_CTX` / `LLAMA_MOE_PARALLEL`, for example 8192). The installer
+writes `LOCAL_LLM_CONTEXT=512` or `1024` for a local GGUF, which would trim
+every remote prompt hard, so raise it; `local_ai_server` logs a warning when it
+is below 2048 in this mode.
 Calls are still serialized one at a time inside `local_ai_server`.
 The Admin UI Models page shows the LLM as `local-moe (remote)`, and the Local
 provider's **Currently Loaded** panel shows `local-moe` with a Remote badge.
 It counts as loaded while
 `/v1/models` answers and lists the model; otherwise the error is shown there.
 Leave `LOCAL_LLM_CHAT_FORMAT` empty so the server's own `--jinja` template is
-used. Without `LOCAL_LLM_BACKEND`, nothing changes; a value other than
-`llama_cpp` or `openai_compatible` stops `local_ai_server` at startup.
+used. Without `LOCAL_LLM_BACKEND`, `local_ai_server` loads its own GGUF as
+before; a value other than `llama_cpp` or `openai_compatible` stops
+`local_ai_server` at startup, and so does a `LOCAL_LLM_BASE_URL` that is not a
+plain `http(s)://host[:port]` URL.
 
 ---
 

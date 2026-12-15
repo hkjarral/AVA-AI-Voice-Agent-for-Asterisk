@@ -517,7 +517,9 @@ class LocalAIServer:
             }
         else:
             await self._load_llm_model(allow_auto_ctx=bool(startup))
-            await self.run_startup_latency_check()
+            # An unreachable remote would only add a failed request and a stack trace.
+            if not self._llm_is_remote() or (self.llm_model and self.llm_model.health().get("ok")):
+                await self.run_startup_latency_check()
         await self._load_tts_model()
         await self._presynthesize_fillers()
 
@@ -1120,6 +1122,22 @@ class LocalAIServer:
         # when it comes back; status reports the live health.
         self.llm_model = client
         self._llm_auto_ctx_meta = {"enabled": False, "source": "remote"}
+        if self.llm_context < 2048:
+            logging.warning(
+                "⚠️ LOCAL_LLM_CONTEXT=%s trims prompts hard for a remote LLM; set it to the server's per-slot context (e.g. 8192)",
+                self.llm_context,
+            )
+        # A remote server may reject prompt + max_tokens > context, where llama.cpp would clamp.
+        # Leave the prompt its 128-token minimum budget plus the 64-token margin.
+        reply_cap = max(self.llm_context - 192, 16)
+        if self.llm_max_tokens > reply_cap:
+            logging.warning(
+                "⚠️ LOCAL_LLM_MAX_TOKENS=%s leaves no prompt room in LOCAL_LLM_CONTEXT=%s; using %s for the remote LLM",
+                self.llm_max_tokens,
+                self.llm_context,
+                reply_cap,
+            )
+            self.llm_max_tokens = reply_cap
         health = await asyncio.to_thread(client.check_health)
         if health.get("ok"):
             logging.info("✅ Remote LLM ready: model=%s url=%s", client.model, client.base_url)
@@ -1466,13 +1484,18 @@ class LocalAIServer:
             prompt, prompt_tokens, truncated, raw_tokens, chat_messages = self._prepare_llm_prompt(
                 session, sample_text
             )
+            model_label = (
+                getattr(self.llm_model, "model", "") or "unknown"
+                if self._llm_is_remote()
+                else os.path.basename(self.llm_model_path)
+            )
             loop = asyncio.get_running_loop()
             started = loop.time()
             logging.info(
                 "🧪 LLM WARMUP START - Running startup latency check (prompt_tokens=%s raw_tokens=%s model=%s ctx=%s batch=%s max_tokens<=%s chat_format=%s)",
                 prompt_tokens,
                 raw_tokens,
-                os.path.basename(self.llm_model_path),
+                model_label,
                 self.llm_context,
                 self.llm_batch,
                 min(self.llm_max_tokens, 32),
@@ -1490,7 +1513,7 @@ class LocalAIServer:
                         logging.info(
                             "⏳ LLM WARMUP - In progress (~%ss elapsed, model=%s ctx=%s batch=%s)",
                             elapsed,
-                            os.path.basename(self.llm_model_path),
+                            model_label,
                             self.llm_context,
                             self.llm_batch,
                         )
