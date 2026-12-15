@@ -383,6 +383,10 @@ With the 8.0 CLI, `agent prepare-8` shows **Recovery backup: Ready** only when t
 
 Keep the actual backup verification and successful restore dry-run output; do not fabricate or replay a receipt.
 
+   **Starting a new backup after a restore that remapped volumes?** The original v8.0.1 tools cannot verify the remapped volumes. Keep that bundle with the original backup for restoring that copy. For a new recovery point, first confirm that the [published target release](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases) includes the repeat-backup fix (#1027). Until a fixed bundle is published, protect newer data with an independent site backup and defer the upgrade.
+
+   For the new operation, repeat step 1 with that exact published tag throughout. Verify the release commit, download the matching recovery archive and checksum, verify the checksum and extract into a **new** private directory. Set `TOOLS` to that directory only after verification succeeds. Use the matching CLI and preparation command for this target. Keep the new tools with the new backup for its restore preview and any later recovery.
+
 2. **Choose a new backup path and check space.** The parent directory must exist; the final backup directory must not exist. This example uses a private parent on the server's main disk. Replace it with the actual recovery disk's existing mount path when using a separate disk. Do not create the final `$BACKUP` directory yourself.
 
    ```bash
@@ -399,6 +403,8 @@ Keep the actual backup verification and successful restore dry-run output; do no
    The `absent_configured_images` list names each configured image alias with no image at backup. If 8.0 creates one later, restore refuses before changing the installation; AVA never automatically deletes or substitutes that newer image. Arrange a separately verified image recovery plan **before upgrading** if those aliases may be created.
 
    A refused layout is not a usable recovery point. Keep the running installation unchanged and [get upgrade help](../README.md#community-and-support) if the tool cannot map its actual files, project or storage. Do not bypass a refusal or hand-edit its metadata.
+
+   **Remapped Compose volumes.** The updated backup tool verifies volume ownership and logical mapping against both the installed Compose configuration and the completed private `.ava-restore-*` transaction and result records in the installation's parent directory. Keep those private `.ava-restore-*` records intact while the remapped volumes remain in use. If a backup refuses because recovery evidence is missing, incomplete, stale, or belongs to another installation, retain the original backup and matching images, establish an independent site backup for later changes before the next upgrade, and do not bypass ownership checks.
 
 3. **Pause new calls and finish current calls.** Follow [Pause new calls](UPGRADE_8.md#pause-new-calls), including any IVR or Misc Destination that reaches AVA. Confirm current calls have ended, stop other services writing to the same data, and wait for any updater to finish. Leave routing paused throughout the remaining checks.
 

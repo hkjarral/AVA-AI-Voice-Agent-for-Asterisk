@@ -672,3 +672,28 @@ async def test_openai_llm_first_turn_answers_when_the_prefill_fails(monkeypatch,
     response = await asyncio.wait_for(adapter.generate("call-1", "hello", {}, options), timeout=2)
     assert response.text == "hi"
     await adapter.close_call("call-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host,day,models", [
+    ("api.openai.com", 5, ["gpt-4o-mini-tts", "tts-1"]),
+    ("api.openai.com", 6, ["gpt-4o-mini-tts"]),
+    ("speech.example.invalid", 6, ["gpt-4o-mini-tts", "tts-1"]),
+])
+async def test_speech_retry_respects_native_retirement(monkeypatch, host, day, models):
+    from datetime import datetime, timezone
+    from src.pipelines import openai as pipeline
+
+    clock = MagicMock()
+    clock.now.return_value = datetime(2027, 1, day, tzinfo=timezone.utc)
+    monkeypatch.setattr(pipeline, "datetime", clock)
+    url = f"https://{host}/v1/audio/speech"
+    session = _FakeSession(b"invalid model", 400)
+    config = _build_app_config()
+    provider = OpenAIProviderConfig(**{**config.providers["openai"], "tts_base_url": url})
+    adapter = OpenAITTSAdapter("openai_tts", config, provider, {}, session_factory=lambda: session)
+    await adapter.start()
+    await adapter.open_call("test", {})
+    with pytest.raises(RuntimeError, match="OpenAI TTS request failed"):
+        _ = [chunk async for chunk in adapter.synthesize("test", "Hello", {})]
+    assert [(r["url"], r["json"]["model"]) for r in session.requests] == [(url, m) for m in models]

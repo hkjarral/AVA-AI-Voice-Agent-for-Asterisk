@@ -26,7 +26,9 @@
           },
           {
             "id": "gpt-realtime-2",
-            "label": "gpt-realtime-2"
+            "label": "gpt-realtime-2 (deprecated)",
+            "status": "deprecated",
+            "shutdown_date": "2027-06-01"
           },
           {
             "id": "gpt-realtime-1.5",
