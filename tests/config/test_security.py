@@ -179,7 +179,7 @@ class TestInjectLlmConfig:
         
         assert config_data['llm']['initial_greeting'] == "Hello, how can I help you?"
         assert config_data['llm']['prompt'] == "You are a helpful assistant."
-        assert config_data['llm']['model'] == "gpt-4o"
+        assert config_data['llm']['model'] == "gpt-6-luna"
     
     def test_api_key_from_env_only(self, monkeypatch):
         """SECURITY: API key should ONLY come from environment."""

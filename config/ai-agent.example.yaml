@@ -1,4 +1,7 @@
-# Example configuration. See config/ai-agent.golden-*.yaml for validated starting points.
+# Compatibility example for installations with existing local overrides.
+# Its legacy OpenAI values are preserved for upgrade comparisons. For new
+# OpenAI routes, use docs/Provider-OpenAI-Setup.md (OpenAI model migration in 2027)
+# and the current config/ai-agent.yaml defaults before placing calls.
 # Credentials come from .env. Use ${NAME} for an environment reference.
 
 # Default to the privacy-focused pipeline on clean installs (local STT/TTS + cloud LLM).
@@ -197,7 +200,7 @@ providers:
     enabled: true
     api_key: "${OPENAI_API_KEY}"
     api_version: "ga"  # Only supported value as of 2026-05-12 (Beta API was sunset on that date)
-    model: "gpt-realtime"  # GA models: gpt-realtime (default), gpt-realtime-1.5 (best audio quality), gpt-realtime-2 (reasoning), gpt-realtime-mini (cost-optimized)
+    model: "gpt-realtime"  # Legacy selection. Check project access to gpt-realtime-2.1.
     voice: "alloy"
     base_url: "wss://api.openai.com/v1/realtime"
   # xAI Grok Voice Agent — full-agent realtime provider with native μ-law support.

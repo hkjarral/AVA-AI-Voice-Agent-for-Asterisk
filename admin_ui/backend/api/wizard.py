@@ -29,6 +29,7 @@ import zipfile
 logger = logging.getLogger(__name__)
 from settings import ENV_PATH, CONFIG_PATH, LOCAL_CONFIG_PATH, ensure_env_file, PROJECT_ROOT
 from services.env_writes import upsert_env_vars
+from src.utils.provider_catalog import provider_default
 from services.fs import atomic_write_text
 from services.saved_ari import ARI_PASSWORD_ENV, saved_ari_password
 from dotenv import dotenv_values
@@ -3263,7 +3264,7 @@ def _save_setup_config_locked(config: SetupConfig, selected_google_live_model: s
                         # 2026-05-12 and removed gpt-4o-realtime-preview-* on
                         # 2026-05-07. See docs/MIGRATION.md.
                         "api_version": "ga",
-                        "model": "gpt-realtime",
+                        "model": provider_default("openai_realtime", "model"),
                         "voice": "alloy",
                         "input_encoding": "ulaw",
                         "input_sample_rate_hz": 8000,
@@ -3402,7 +3403,7 @@ def _save_setup_config_locked(config: SetupConfig, selected_google_live_model: s
                         providers["openai_llm"].update({
                             "api_key": "${OPENAI_API_KEY}",
                             "chat_base_url": "https://api.openai.com/v1",
-                            "chat_model": "gpt-4o-mini",
+                            "chat_model": provider_default("openai", "chat_model"),
                             "type": "openai",
                             "capabilities": ["llm"],
                         })
