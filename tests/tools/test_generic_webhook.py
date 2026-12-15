@@ -563,6 +563,16 @@ class TestSummaryGeneration:
                 {"model": "gpt-6-luna", "max_completion_tokens": 200, "reasoning_effort": "none"},
             ),
             (
+                "https://api.openai.com/v1#tag",
+                "https://api.openai.com/v1/chat/completions",
+                {"model": "gpt-6-luna", "max_completion_tokens": 200, "reasoning_effort": "none"},
+            ),
+            (
+                "https://api.openai.com/proxy/v1#tag",
+                "https://api.openai.com/proxy/v1/chat/completions",
+                {"model": "gpt-4o-mini", "max_tokens": 200, "temperature": 0.3},
+            ),
+            (
                 "https://gateway.example.invalid/openai/v1",
                 "https://gateway.example.invalid/openai/v1/chat/completions",
                 {"model": "gpt-4o-mini", "max_tokens": 200, "temperature": 0.3},
@@ -590,7 +600,7 @@ class TestSummaryGeneration:
         requests = []
 
         def fake_completion(request):
-            requests.append((request.method, str(request.url), json.loads(request.content)))
+            requests.append((request.method, str(request.url.copy_with(fragment=None)), json.loads(request.content)))
             return httpx.Response(200, json={
                 "choices": [{"message": {"content": "Customer called about high bill."}}],
             })

@@ -28,6 +28,10 @@ def provider_voice_ids(provider: str, model: str) -> list[str]:
 
 def webhook_summary_model(base_url: str | None) -> str:
     """Legacy webhooks without a selected provider follow the SDK endpoint."""
-    if base_url is None or base_url.rstrip("/") == "https://api.openai.com/v1":
+    # HTTP fragments never reach the server. Preserve every path separator
+    # and query component since the SDK appends to the raw request target.
+    if base_url is None or base_url.partition("#")[0] in (
+        "https://api.openai.com/v1", "https://api.openai.com/v1/",
+    ):
         return "gpt-6-luna"
     return "gpt-4o-mini"

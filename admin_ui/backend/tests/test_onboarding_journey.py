@@ -398,6 +398,13 @@ def test_ari_port_cannot_expose_an_aliased_numeric_credential(install):
      "openai_llm", "chat_model", "gpt-6-luna"),
 ])
 def test_wizard_openai_defaults_only_on_creation(install, options, key, field, expected):
+    from src.utils.provider_catalog import provider_models
+
+    role = ("openai_realtime", "realtime") if key == "openai_realtime" else ("openai", "llm")
+    assert expected in {
+        row["id"] for row in provider_models(*role)
+        if row.get("status") not in {"retired", "deprecated", "legacy"}
+    }
     client, root = install
     path = root / "config/ai-agent.local.yaml"
     for model in (expected, "operator-choice"):

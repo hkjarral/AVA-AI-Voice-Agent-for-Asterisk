@@ -694,6 +694,9 @@ async def test_modular_verification_rejects_metadata_target(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("url, model", [
     ("https://API.OPENAI.COM/v1/", "gpt-6-luna"),
+    ("https://api.openai.com/v1#tag", "gpt-6-luna"),
+    ("https://api.openai.com/v1/proxy#tag", "gpt-4o-mini"),
+    ("https://api.openai.com/v1//", "gpt-4o-mini"),
     ("https://custom.invalid/v1", "gpt-4o-mini"),
     ("https://api.openai.com.invalid/v1", "gpt-4o-mini"),
 ])

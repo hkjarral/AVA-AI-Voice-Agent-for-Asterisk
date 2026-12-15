@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Use GPT-6 Luna for native OpenAI webhook summaries and CLI diagnosis. Keep custom webhook endpoints on their existing request format. Thanks to @Anandb71 for the webhook migration and SDK tests (#1005).
-- Use current OpenAI models for new wizard entries and examples. Warn about retiring Realtime selections in the CLI. Stop retrying native Speech failures with `tts-1` from January 6, 2027. Saved provider choices stay in place.
+- Use GPT-Realtime-2.1 and GPT-6 Luna for new wizard entries. See the OpenAI setup guide for a native pipeline example. Warn about retiring Realtime selections in the CLI. Stop retrying native Speech failures with `tts-1` from January 6, 2027. Saved provider choices stay in place.
 
 ## [8.0.1] - 2026-12-13
 

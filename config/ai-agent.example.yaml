@@ -1,4 +1,7 @@
-# Example configuration. See config/ai-agent.golden-*.yaml for validated starting points.
+# Compatibility example for installations with existing local overrides.
+# Its legacy OpenAI values are preserved for upgrade comparisons. For new
+# OpenAI routes, use docs/Provider-OpenAI-Setup.md (January 2027 migration)
+# and the current config/ai-agent.yaml defaults before placing calls.
 # Credentials come from .env. Use ${NAME} for an environment reference.
 
 # Default to the privacy-focused pipeline on clean installs (local STT/TTS + cloud LLM).
@@ -22,10 +25,9 @@ pipelines:
         base_url: "wss://api.openai.com/v1/realtime"
       llm:
         base_url: "https://api.openai.com/v1"
-        model: "gpt-6-luna"
+        model: "gpt-realtime"
       tts:
-        tts_transport: realtime
-        model: "gpt-realtime-2.1-mini"
+        base_url: "https://api.openai.com/v1/audio/speech"
         format:
           encoding: linear16
           sample_rate: 24000
@@ -58,7 +60,7 @@ pipelines:
         stream_format: "pcm16_16k"
       llm:
         base_url: "https://api.openai.com/v1"
-        model: "gpt-6-luna"
+        model: "gpt-4o-mini"
         temperature: 0.4
         max_tokens: 150
       tts:
@@ -77,7 +79,7 @@ pipelines:
         stream_format: "pcm16_16k"
       llm:
         base_url: "https://api.openai.com/v1"
-        model: "gpt-6-luna"
+        model: "gpt-4o-mini"
         temperature: 0.7
         max_tokens: 150
       tts:
@@ -92,7 +94,7 @@ pipelines:
     options:
       llm:
         base_url: "https://api.openai.com/v1"
-        model: "gpt-6-luna"
+        model: "gpt-4o-mini"
       tts:
         base_url: "https://api.deepgram.com"
         voice: "aura-asteria-en"
@@ -198,7 +200,7 @@ providers:
     enabled: true
     api_key: "${OPENAI_API_KEY}"
     api_version: "ga"  # Only supported value as of 2026-05-12 (Beta API was sunset on that date)
-    model: "gpt-realtime-2.1"  # Confirm project access before enabling this route.
+    model: "gpt-realtime"  # Legacy selection. Check project access to gpt-realtime-2.1.
     voice: "alloy"
     base_url: "wss://api.openai.com/v1/realtime"
   # xAI Grok Voice Agent — full-agent realtime provider with native μ-law support.
@@ -285,4 +287,4 @@ no_input:
 llm:
   initial_greeting: "Hello, how can I help you today?"
   prompt: "You are a concise and helpful voice assistant. Keep replies under 20 words unless asked for detail."
-  model: "gpt-6-luna"
+  model: "gpt-4o"
