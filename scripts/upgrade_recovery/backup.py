@@ -1321,8 +1321,11 @@ def inspect_mounts(
                     service_name=service_name,
                     destination=mount.get("Destination"),
                 )
-                if verified == logical:
-                    verified_restored[logical] = actual
+                if verified != logical:
+                    raise common.Refused(
+                        "External recovery mount does not match the verified restore."
+                    )
+                verified_restored[logical] = actual
             if logical in volumes and volumes[logical]["original_name"] != actual:
                 raise common.Refused("Ambiguous logical volume mapping.")
             volumes[logical] = {

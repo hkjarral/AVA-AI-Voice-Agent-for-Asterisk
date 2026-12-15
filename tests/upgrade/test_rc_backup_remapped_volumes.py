@@ -574,3 +574,135 @@ def test_observe_rejects_damaged_record_or_unbound_mount(tmp_path, monkeypatch, 
         runtime.config["services"]["admin_ui"]["volumes"][0]["source"] = "other"
     with pytest.raises(common.Refused):
         runtime.observe(install)
+
+
+@pytest.mark.parametrize("invalid_first", [False, True])
+def test_shared_recovery_volume_requires_every_mount(tmp_path, monkeypatch, invalid_first):
+    project = "asterisk-ai-voice-agent"
+    actual = "ava-recovery-shared-state"
+    install, runtime = _make_observe_fixture(
+        tmp_path, monkeypatch, logical="state", actual=actual,
+        vol_labels={
+            "ava.recovery": "shared",
+            "com.docker.compose.project": project,
+            "com.docker.compose.volume": "state",
+        },
+    )
+    _create_restore_record(
+        install, "shared", common.git_identity(install), project=project,
+        host="unix:///synthetic-local.sock", daemon_id="synthetic-native-daemon",
+    )
+    engine = next(c for c in runtime.containers
+                  if c["Config"]["Labels"]["com.docker.compose.service"] == "ai_engine")
+    engine["Mounts"].append(
+        {"Type": "volume", "Name": actual, "Destination": "/shared", "RW": True}
+    )
+    runtime.config["services"]["ai_engine"]["volumes"] = [
+        {"type": "volume", "source": "state", "target": "/shared"}
+    ]
+    assert runtime.observe(install)["volumes"][0]["original_name"] == actual
+    service = "admin_ui" if invalid_first else "ai_engine"
+    runtime.config["services"][service]["volumes"][0]["target"] = "/unrelated"
+    with pytest.raises(common.Refused, match="recovery mount"):
+        runtime.observe(install)
+
+
+def test_two_real_recovery_cycles_with_docker_stubs(tmp_path, monkeypatch):
+    """Exercise archive, swap, journal, mapping, restart and subsequent preflight."""
+    import tarfile
+
+    from scripts.upgrade_recovery import volumes
+    from test_rc_backup import Runtime
+    from test_rc_restore import FakeRuntime
+
+    labels = {
+        "com.docker.compose.project": "asterisk-ai-voice-agent",
+        "com.docker.compose.volume": "state",
+    }
+    install, native = _make_observe_fixture(
+        tmp_path, monkeypatch, logical="state", actual="original", vol_labels=labels,
+        external=False,
+    )
+    directory = tmp_path / "original"
+    directory.mkdir()
+    mount = next(c["Mounts"][0] for c in native.containers if c["Mounts"])
+
+    class BackupRuntime(Runtime):
+        def observe(self, source):
+            plan = super().observe(source)
+            observed = native.observe(source)
+            plan["volumes"] = observed["volumes"]
+            for key in ("daemon_id", "docker_host"):
+                plan["installation"][key] = observed["installation"][key]
+            return plan
+
+        def save_volumes(self, plan, target):
+            volumes.save(self, plan, target)
+
+        def volume_inventory(self, volume, helper):
+            return {"schema_version": 1, "entries": common.tree_inventory(directory)}
+
+        def volume_export(self, volume, helper, target):
+            with tarfile.open(target, "w") as archive:
+                archive.add(directory, arcname=".")
+
+    class RestoreRuntime(FakeRuntime):
+        def snapshot(self, source, manifest):
+            state = engine.observe(source)
+            state["tags"] = dict(self.tags)
+            return state
+
+        def render_backup(self, *args):
+            model = super().render_backup(*args)
+            model["services"]["admin_ui"]["volumes"] = native.config["services"]["admin_ui"]["volumes"]
+            model["volumes"] = native.config["volumes"]
+            return model
+
+        def create_volume(self, name, logical, attempt):
+            (tmp_path / name).mkdir()
+            self.attempt = attempt
+
+        def restore_volume(self, name, path, image, expected):
+            with tarfile.open(path) as archive:
+                with archive.extractfile("./record") as stream:
+                    (tmp_path / name / "record").write_bytes(stream.read())
+
+        def load_images(self, path):
+            assert path.is_file()
+
+        def start(self, state, services):
+            self.running = list(services)
+            self.images = {row["name"]: self.tags[row["image_name"]] for row in state["services"]}
+
+        def verify(self, state, services):
+            assert set(self.running) == {"ai_engine", "admin_ui"}
+            assert self.images == {row["name"]: row["image_id"] for row in self.manifest["services"]}
+
+    engine = BackupRuntime(install)
+    for value in ("A", "B"):
+        target = tmp_path / value
+        (directory / "record").write_text(value)
+        (install / ".env").write_text(f"STAGE={value}\n")
+        prompts = iter(["CALLS BLOCKED AND FINISHED", str(install)])
+        manifest = backup.run(install, target, runtime=engine, apply=True,
+                              prompt=lambda _: next(prompts), interactive=True)
+        assert manifest["volumes"][0]["original_name"] == directory.name
+        (directory / "record").write_text("after")
+        (install / ".env").write_text("STAGE=after\n")
+        adapter = RestoreRuntime(restore, (install, target, manifest, engine.image, engine.image))
+        adapter.tags = {row["image_name"]: "sha256:" + "f" * 64 for row in manifest["services"]}
+        result = restore.restore(install, target, runtime=adapter, apply=True, confirm=lambda _: True)
+        assert result["state"] == "restored"
+        assert "local_ai_server" in adapter.images
+        adapter.stop(manifest)
+        adapter.start(manifest, manifest["prior_running"])
+        adapter.verify(manifest, manifest["prior_running"])
+        override = json.loads((install / "docker-compose.override.yml").read_text())
+        native.config["volumes"] = override["volumes"]
+        mount["Name"] = override["volumes"]["state"]["name"]
+        labels.clear()
+        labels["ava.recovery"] = adapter.attempt
+        directory = tmp_path / mount["Name"]
+        assert (directory / "record").read_text() == value
+        assert (install / ".env").read_text() == f"STAGE={value}\n"
+        assert native.observe(install)["volumes"][0]["original_name"] == directory.name
