@@ -602,8 +602,9 @@ class StreamingMarkupFilter:
                     escape = True
                 elif ch == '"':
                     in_string = False
-            elif ch == '"' and value_end is None:  # a quote right after a complete value is speech
-                in_string = True
+            elif ch == '"' and (value_end is None or buf[value_end - 1] == ","):
+                # A quote after a complete value is speech; after a comma it is more JSON.
+                in_string, value_end = True, None
             elif ch == "<" and close.startswith(buf[i:i + len(close)].translate(_ASCII_LOWER)):
                 if len(buf) - i >= len(close):
                     result = i + len(close)

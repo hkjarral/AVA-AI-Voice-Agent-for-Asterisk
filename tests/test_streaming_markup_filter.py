@@ -98,6 +98,7 @@ XML_CALL = ('A<tool_call>\n<function=save_message>\n<parameter=details>\n{"room"
     'A<tool_call>{"name":"x"}\n{"name":"y"}</tool_call>B',
     'A<tool_call>{"a": "x </tool_call> y"}</tool_call>B',
     'A<tool_call>{"name":"x"}, {"name":"y"}</tool_call>B',  # comma between two calls
+    'A<tool_call>{"name":"x"}, "arguments": {"a": 1}}</tool_call>B',  # quote after a comma is JSON
 ])
 def test_result_does_not_depend_on_where_chunks_split(text):
     for chunks in all_two_chunk_splits(text):
