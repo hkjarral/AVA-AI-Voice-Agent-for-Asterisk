@@ -2713,23 +2713,24 @@ class LocalAIServer:
             trimmed_messages.pop(0)
             truncated = True
 
-        def _keep_newest_tail(system_prompt: str) -> None:
-            # Last resort when the newest turn alone overflows: keep its tail, so the
-            # prompt and the requested max_tokens fit the context together.
-            nonlocal trimmed_messages, truncated
-            if keep and _count_with_system(system_prompt, trimmed_messages) > max_prompt_tokens:
-                tail, cut = self._truncate_user_text_to_fit(system_prompt, new_turn, max_prompt_tokens)
-                if cut and tail:
-                    trimmed_messages = [{"role": "user", "content": tail}]
-                    truncated = True
-
-        _keep_newest_tail(effective_system)
-
         safety_margin = 8
         max_allowed_prompt_tokens = max(self.llm_context - safety_margin, 32)
         if self._llm_is_remote():
             # llama.cpp caps max_tokens to what is left of n_ctx; a remote server may reject instead.
             max_allowed_prompt_tokens = min(max_allowed_prompt_tokens, max_prompt_tokens)
+
+        def _keep_newest_tail(system_prompt: str) -> None:
+            # Last resort when the newest turn still overflows: keep its tail so the prompt fits.
+            nonlocal trimmed_messages, truncated
+            if keep and _count_with_system(system_prompt, trimmed_messages) > max_allowed_prompt_tokens:
+                tail, cut = self._truncate_user_text_to_fit(system_prompt, new_turn, max_allowed_prompt_tokens)
+                if cut and tail:
+                    trimmed_messages = [{"role": "user", "content": tail}]
+                    truncated = True
+
+        if self._llm_is_remote():
+            # Remote: the reply must fit too, so shorten an oversized turn before the system prompt.
+            _keep_newest_tail(effective_system)
         system_prompt = effective_system
 
         prompt_text = self._build_phi_chat_prompt(trimmed_messages, system_prompt)
@@ -2763,11 +2764,12 @@ class LocalAIServer:
                 self.llm_context,
                 max_allowed_prompt_tokens,
             )
-            if self._llm_is_remote():
-                # The system prompt alone filled the budget: now shorten the newest turn too.
-                _keep_newest_tail(system_prompt)
-                prompt_text = self._strip_leading_bos(self._build_phi_chat_prompt(trimmed_messages, system_prompt))
-                prompt_tokens = self._count_prompt_tokens(prompt_text)
+        if prompt_tokens > max_allowed_prompt_tokens:
+            # Still too long with the system prompt shortened: keep the newest turn's tail.
+            # Locally this only happens when llama.cpp would otherwise fail on the context.
+            _keep_newest_tail(system_prompt)
+            prompt_text = self._strip_leading_bos(self._build_phi_chat_prompt(trimmed_messages, system_prompt))
+            prompt_tokens = self._count_prompt_tokens(prompt_text)
 
         # Build chat_messages for create_chat_completion path.
         chat_messages: List[Dict[str, str]] = []

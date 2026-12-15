@@ -461,3 +461,20 @@ def test_an_overlong_newest_turn_keeps_its_tail_and_room_for_the_reply():
     _, tokens, _, _, chat = server._prepare_llm_prompt(session, turn)
     assert tokens + server.llm_max_tokens <= server.llm_context
     assert chat[-1]["content"].endswith("so what is my balance")
+
+
+def test_local_prompt_that_fits_the_context_keeps_the_whole_turn():
+    # llama.cpp shrinks max_tokens itself, so a prompt under n_ctx must not lose the caller's words.
+    config_mod, server_mod = _load("config"), _load("server")
+    server = server_mod.LocalAIServer(config_mod.LocalAIConfig(runtime_mode="full"))
+    server.llm_context, server.llm_max_tokens = 768, 256
+    server.llm_system_prompt = "word " * 440
+    server.llm_voice_preamble = ""
+    turn = "Hi, I would like to book a table for four people tomorrow at seven please"
+    _, _, _, _, chat = server._prepare_llm_prompt(server_mod.SessionContext(call_id="c1"), turn)
+    assert [m["content"] for m in chat if m["role"] == "user"] == [turn]
+
+
+def test_whitespace_backend_means_llama_cpp(monkeypatch):
+    monkeypatch.setenv("LOCAL_LLM_BACKEND", "   ")
+    assert _load("config").LocalAIConfig.from_env().llm_backend == "llama_cpp"

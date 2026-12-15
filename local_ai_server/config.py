@@ -247,7 +247,7 @@ class LocalAIConfig:
         # - If LOCAL_LLM_CONTEXT is set, respect it.
         # - Otherwise, if GPU is available (per preflight), default larger so typical
         #   system prompts don't exceed n_ctx and crash llama.cpp.
-        llm_backend = (os.getenv("LOCAL_LLM_BACKEND", "llama_cpp") or "llama_cpp").strip().lower()
+        llm_backend = (os.getenv("LOCAL_LLM_BACKEND") or "").strip().lower() or "llama_cpp"
         if llm_backend not in ("llama_cpp", "openai_compatible"):
             # Fail like a bad LOCAL_LLM_CONTEXT does: a typo must not silently run without the remote LLM.
             raise ValueError(
