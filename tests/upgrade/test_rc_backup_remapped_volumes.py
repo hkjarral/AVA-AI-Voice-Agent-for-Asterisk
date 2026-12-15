@@ -251,6 +251,11 @@ def test_refuses_arbitrary_ava_recovery_label_without_restore_record(tmp_path):
         ("no_writes_performed", {"writes_performed": False}),
         ("missing_result", {"include_result": False}),
         ("missing_from_new_volumes", {"new_volumes": []}),
+        ("duplicate_volume", {"new_volumes": ["ava-recovery-attempt1-state"] * 2}),
+        ("malformed_volume", {"new_volumes": ["ava-recovery-attempt1-state", {}]}),
+        ("extra_result_entry", {"volume_mapping": {
+            "state": "ava-recovery-attempt1-state", "other": "unrelated"
+        }}),
         (
             "ambiguous_mapping",
             {
@@ -411,8 +416,8 @@ def test_interrupted_restore_refused_then_retry_succeeds(tmp_path):
     assert volumes["state"]["original_name"] == retry_vol
 
 
-def test_second_restore_updates_override_mapping_and_preserves_newer_data(tmp_path):
-    """Verify backup -> restore -> change data -> new backup -> second restore override flow."""
+def test_second_restore_updates_override_mapping(tmp_path):
+    """Exercise the persistent Compose override independently of Docker data export."""
     install = tmp_path / "install"
     identity = _make_git_install(install)
     attempt1 = "first1"
@@ -540,4 +545,32 @@ def test_runtime_observe_still_refuses_unverified_external_volume(
         external=True,
     )
     with pytest.raises(common.Refused, match="External volume ownership"):
+        runtime.observe(install)
+
+
+@pytest.mark.parametrize("case", ["binding", "linked", "destination", "foreign_mount"])
+def test_observe_rejects_damaged_record_or_unbound_mount(tmp_path, monkeypatch, case):
+    attempt = "restore2"
+    actual = f"ava-recovery-{attempt}-state"
+    install, runtime = _make_observe_fixture(
+        tmp_path, monkeypatch, logical="state", actual=actual,
+        vol_labels={"ava.recovery": attempt},
+    )
+    work, _ = _create_restore_record(
+        install, attempt, common.git_identity(install),
+        project="asterisk-ai-voice-agent", host="unix:///synthetic-local.sock",
+        daemon_id="synthetic-native-daemon",
+    )
+    if case == "binding":
+        journal = work / "transaction.json"
+        record = json.loads(journal.read_text())
+        record["post_upgrade_binding"] = ["invalid"]
+        _write_private_json(journal, record)
+    elif case == "linked":
+        (work / "alias.json").hardlink_to(work / "result.json")
+    elif case == "destination":
+        next(c for c in runtime.containers if c["Mounts"])["Mounts"][0].pop("Destination")
+    else:
+        runtime.config["services"]["admin_ui"]["volumes"][0]["source"] = "other"
+    with pytest.raises(common.Refused):
         runtime.observe(install)

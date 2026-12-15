@@ -1159,6 +1159,7 @@ def verified_restored_volume(
             path.is_symlink()
             or not path.is_file()
             or path.stat().st_uid != info.st_uid
+            or path.stat().st_nlink != 1
             or stat.S_IMODE(path.stat().st_mode) & 0o077
             for path in paths.values()
         ):
@@ -1182,10 +1183,11 @@ def verified_restored_volume(
         or result.get("recovery_directory") != str(directory)
     ):
         return None
-    binding = transaction.get("post_upgrade_binding") or {}
-    setup = binding.get("installation") or {}
+    binding = transaction.get("post_upgrade_binding")
+    setup = binding.get("installation") if isinstance(binding, dict) else None
     if (
-        setup.get("path") != str(install)
+        not isinstance(setup, dict)
+        or setup.get("path") != str(install)
         or setup.get("project") != project
         or setup.get("docker_host") != host
         or setup.get("daemon_id") != daemon_id
@@ -1193,18 +1195,20 @@ def verified_restored_volume(
         return None
     new_volumes = transaction.get("new_volumes")
     volume_mapping = result.get("volume_mapping")
+    # Restore journals each physical name before creation. The complete result
+    # must agree with that journal, including volumes on stopped services.
     if (
         not isinstance(new_volumes, list)
-        or actual not in new_volumes
         or not isinstance(volume_mapping, dict)
+        or len(new_volumes) != len(volume_mapping)
+        or not all(isinstance(name, str) for name in new_volumes)
+        or any(not _NAME.fullmatch(key) or value != prefix + key
+               for key, value in volume_mapping.items())
+        or set(new_volumes) != set(volume_mapping.values())
+        or volume_mapping.get(logical_from_name) != actual
     ):
         return None
-    matched = [key for key, value in volume_mapping.items() if value == actual]
-    if len(matched) != 1:
-        return None
-    logical = matched[0]
-    if logical != logical_from_name or not _NAME.fullmatch(logical):
-        return None
+    logical = logical_from_name
     if config is not None:
         config_volumes = config.get("volumes") or {}
         vol_def = config_volumes.get(logical)
@@ -1215,17 +1219,18 @@ def verified_restored_volume(
             or vol_def.get("external") is not True
         ):
             return None
-        if service_name and destination:
-            svc_cfg = (config.get("services") or {}).get(service_name) or {}
-            svc_mounts = [
-                m
-                for m in (svc_cfg.get("volumes") or [])
-                if isinstance(m, dict)
-                and m.get("type") == "volume"
-                and m.get("target") == destination
-            ]
-            if len(svc_mounts) != 1 or svc_mounts[0].get("source") != logical:
-                return None
+        if not service_name or not destination:
+            return None
+        svc_cfg = (config.get("services") or {}).get(service_name) or {}
+        svc_mounts = [
+            m
+            for m in (svc_cfg.get("volumes") or [])
+            if isinstance(m, dict)
+            and m.get("type") == "volume"
+            and m.get("target") == destination
+        ]
+        if len(svc_mounts) != 1 or svc_mounts[0].get("source") != logical:
+            return None
     return logical
 
 
@@ -1242,6 +1247,13 @@ def inspect_mounts(
     verified_restored=None,
 ):
     mounts = container.get("Mounts") or []
+    if any(
+        not isinstance(m, dict)
+        or not isinstance(m.get("Destination"), str)
+        or not m["Destination"].startswith("/")
+        for m in mounts
+    ):
+        raise common.Refused("Mounted storage has no verified destination.")
     destinations = [Path(m["Destination"]) for m in mounts]
     if any(a != b and common.inside(a, b) for a in destinations for b in destinations):
         raise common.Refused(

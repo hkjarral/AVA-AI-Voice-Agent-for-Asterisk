@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Allow a fresh backup after restoring remapped local volumes when the completed recovery records and installed Compose mounts agree. Keep the private restore records alongside the installation (#1027, #1039). Thanks to @pcbeingused33.
+
 ## [8.0.1] - 2026-12-13
 
 ### Changed

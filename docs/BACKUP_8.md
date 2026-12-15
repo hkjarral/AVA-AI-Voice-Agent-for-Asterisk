@@ -4,6 +4,12 @@
 
 A full server recovery copy must include the installation, images, named volumes and saved data, including accounts, call history, configuration and licence state. The account-backup download is a smaller logical copy with a 16 MiB limit; it is not a replacement for a qualified full server recovery copy. Do not remove account history, tombstones or other safety records to make that download fit.
 
+## After restoring named volumes
+
+Keep the private `.ava-restore-*` directories in the installation’s parent directory while their remapped volumes are in use. A fresh backup checks the completed transaction, result, source revision, Docker daemon, project and effective Compose mounts. An `ava.recovery` label alone cannot establish ownership. A different checkout or a change of source revision can invalidate the evidence.
+
+Retain the original backup and matching images until you verify a new copy with the later data. If verification fails, keep the installation intact and arrange a separate site backup. Never rewrite the journal or relabel volumes to get past a refusal. This check does not extend automatic recovery to installations split across Compose roots.
+
 ## Make a full server backup
 
 1. Check the supported scope before relying on a recovery copy. The existing tool is being qualified against a running 8.0 installation, including its named volumes. Until that result and its exact procedure are accepted, obtain an installation-specific recovery plan before changing the server.
