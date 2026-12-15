@@ -1,0 +1,100 @@
+import pytest
+from src.tools.parser import StreamingMarkupFilter
+
+
+def run(chunks):
+    f = StreamingMarkupFilter()
+    return "".join(f.feed(c) for c in chunks) + f.flush()
+
+
+CALL = '<tool_call>\n{"name": "hangup_call", "arguments": {"farewell_message": "Bye. Take care."}}\n</tool_call>'
+
+
+def test_plain_text_passes_through_unchanged_and_immediately():
+    f = StreamingMarkupFilter()
+    assert f.feed("Sure, one moment. ") == "Sure, one moment. "
+    assert f.feed("I'll put you through.") == "I'll put you through."
+
+
+def test_whole_tool_call_block_is_dropped():
+    assert run([CALL]) == ""
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 5, 7, 11])
+def test_tool_call_split_across_chunks_is_dropped(size):
+    chunks = [CALL[i:i + size] for i in range(0, len(CALL), size)]
+    assert run(chunks) == ""
+
+
+@pytest.mark.parametrize("size", [1, 4, 9])
+def test_spoken_text_before_split_tool_call_is_kept(size):
+    text = "Sure, one moment. " + CALL
+    assert run([text[i:i + size] for i in range(0, len(text), size)]) == "Sure, one moment. "
+
+
+def test_tag_split_exactly_at_the_underscore():
+    assert run(["Okay. <tool", "_call>{\"name\":\"x\"}</tool", "_call> Done."]) == "Okay.  Done."
+
+
+def test_think_block_is_dropped_even_when_split():
+    assert run(["<thi", "nk>the caller wants ", "sales</th", "ink>Putting you through."]) == "Putting you through."
+
+
+def test_unclosed_block_at_end_is_never_spoken():
+    assert run(["Goodbye. <tool_call>{\"name\": \"hangup_call\""]) == "Goodbye. "
+
+
+def test_stray_closing_tag_is_removed():
+    assert run(["</tool_call>Hello."]) == "Hello."
+
+
+def test_other_angle_brackets_are_spoken():
+    assert run(["Press 1 if 3 < 4 and <b>bold</b> stays."]) == "Press 1 if 3 < 4 and <b>bold</b> stays."
+    f = StreamingMarkupFilter()
+    assert f.feed("a <") == "a "          # could be a tag: held
+    assert f.feed("3 b") == "<3 b"        # not a tag: released with the next chunk
+
+
+def test_case_insensitive_tags():
+    assert run(["<TOOL_CALL>{}</Tool_Call>ok"]) == "ok"
+
+
+def test_non_ascii_text_keeps_indexes_aligned():
+    assert run(["İstanbul <b>x</b> ok"]) == "İstanbul <b>x</b> ok"
+    assert run(["<think>abİ</think>Hello."]) == "Hello."
+    assert run(["İ<think>x</think>Hello."]) == "İHello."
+
+
+@pytest.mark.parametrize("size", [1, 3, 8])
+def test_tool_call_without_closing_tag_keeps_the_speech_after_its_json(size):
+    text = '<tool_call>{"name": "x", "arguments": {"note": "a } and < inside"}} Let me check that for you.'
+    assert run([text[i:i + size] for i in range(0, len(text), size)]) == " Let me check that for you."
+
+
+def test_incomplete_tool_json_at_end_is_dropped():
+    assert run(['Sure. <tool_call>{"name": "x", "arguments": {"a": "b"']) == "Sure. "
+
+
+def test_lone_angle_bracket_at_end_is_spoken():
+    assert run(["Price is 3 <"]) == "Price is 3 <"
+    assert run(["Wait <too"]) == "Wait "
+
+
+def all_two_chunk_splits(text):
+    return [[text[:i], text[i:]] for i in range(len(text) + 1)]
+
+
+XML_CALL = ('A<tool_call>\n<function=save_message>\n<parameter=details>\n{"room": "x", "n": 2}\n'
+            '</parameter>\n</function>\n</tool_call>B')
+
+
+@pytest.mark.parametrize("text", [
+    XML_CALL,
+    'A<tool_call>[{"name":"x"}, {"name":"y"}]</tool_call>B',
+    'A<tool_call>{"name":"x","arguments":{}}}\n</tool_call>B',
+    'A<tool_call>{"name":"x"}\n{"name":"y"}</tool_call>B',
+    'A<tool_call>{"a": "x </tool_call> y"}</tool_call>B',
+])
+def test_result_does_not_depend_on_where_chunks_split(text):
+    for chunks in all_two_chunk_splits(text):
+        assert run(chunks) == "AB", chunks

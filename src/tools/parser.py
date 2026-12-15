@@ -528,3 +528,99 @@ def validate_tool_call(tool_call: Dict[str, Any], available_tools: List[str]) ->
         )
         return False
     return True
+
+
+# Markup a model can leak into streamed text; each block is dropped from speech with everything inside it.
+_STREAM_BLOCKS = (("<tool_call>", "</tool_call>"), ("<think>", "</think>"))
+_STREAM_TAGS = tuple(tag for pair in _STREAM_BLOCKS for tag in pair)
+# ASCII-only lowercasing keeps indexes aligned with the original text ("İ".lower() is two characters).
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+class StreamingMarkupFilter:
+    """Drop <tool_call>/<think> blocks from streamed LLM text before TTS, even when a tag is split across chunks.
+
+    Text without "<" passes straight through; a "<" that could still start one of these tags is held only until
+    the next chunk shows whether it does. A <tool_call> whose JSON object is complete ends there even if the
+    model never writes </tool_call>, so speech after it is kept. Any other block still open when the stream
+    ends is dropped, never spoken.
+    """
+
+    def __init__(self) -> None:
+        self._buf = ""
+        self._close: Optional[str] = None  # inside a block: the tag that ends it
+        self._json: Optional[bool] = None  # inside <tool_call>: does its body start with "{"? (decided once)
+
+    def _tool_json_step(self) -> Optional[int]:
+        """JSON-bodied <tool_call>: index where the block ends, -1 to keep waiting, None to fall back to
+        waiting for </tool_call>. The buffer is never trimmed here, so the result doesn't depend on chunking."""
+        start = len(self._buf) - len(self._buf.lstrip())
+        got = _extract_json_object(self._buf, start)
+        if not got:
+            return -1  # JSON still incomplete (a "</tool_call>" inside a string doesn't count)
+        rest = self._buf[got[1]:]
+        after = rest.lstrip()
+        low = after.translate(_ASCII_LOWER)
+        if not after or (len(low) < len(self._close) and self._close.startswith(low)):
+            return -1  # the closing tag may still follow
+        if low.startswith(self._close):
+            return len(self._buf) - len(after) + len(self._close)
+        if after[0] in "{}[],":
+            self._buf = rest  # more JSON-like text: not speech, wait for </tool_call>
+            return None
+        return got[1]  # the model omitted </tool_call>; what follows is speech
+
+    def feed(self, chunk: str) -> str:
+        self._buf += chunk or ""
+        out: List[str] = []
+        while self._buf:
+            if self._close:
+                if self._close == "</tool_call>" and self._json is not False:
+                    if self._json is None:
+                        if not self._buf.strip():
+                            break  # only whitespace so far: decide on the first real character
+                        self._json = self._buf.lstrip().startswith("{")
+                    if self._json:
+                        step = self._tool_json_step()
+                        if step == -1:
+                            break
+                        if step is not None:
+                            self._buf, self._close, self._json = self._buf[step:], None, None
+                            continue
+                        self._json = False
+                low = self._buf.translate(_ASCII_LOWER)
+                end = low.find(self._close)
+                if end == -1:
+                    # Keep only a tail that could be the start of the closing tag.
+                    keep = next((k for k in range(len(self._close) - 1, 0, -1) if low.endswith(self._close[:k])), 0)
+                    self._buf = self._buf[len(self._buf) - keep:] if keep else ""
+                    break
+                self._buf, self._close, self._json = self._buf[end + len(self._close):], None, None
+                continue
+            low = self._buf.translate(_ASCII_LOWER)
+            lt = low.find("<")
+            if lt == -1:
+                out.append(self._buf)
+                self._buf = ""
+                break
+            out.append(self._buf[:lt])
+            self._buf, low = self._buf[lt:], low[lt:]
+            for open_tag, close_tag in _STREAM_BLOCKS:
+                if low.startswith(open_tag):
+                    self._buf, self._close, self._json = self._buf[len(open_tag):], close_tag, None
+                    break
+                if low.startswith(close_tag):  # stray closing tag
+                    self._buf = self._buf[len(close_tag):]
+                    break
+            else:
+                if any(tag.startswith(low) for tag in _STREAM_TAGS):
+                    break  # could still become a tag: wait for the next chunk
+                out.append("<")
+                self._buf = self._buf[1:]
+        return "".join(out)
+
+    def flush(self) -> str:
+        """End of stream: an open block or a partial tag name is dropped; a lone "<" or "</" is just text."""
+        held = "" if self._close else self._buf
+        self._buf, self._close, self._json = "", None, None
+        return held if held in ("<", "</") else ""

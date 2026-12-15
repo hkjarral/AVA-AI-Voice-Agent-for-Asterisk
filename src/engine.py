@@ -21493,6 +21493,9 @@ class Engine:
                         _SENTENCE_RE = re.compile(r"[.!?]\s+")
                         sentence_buffer = ""
                         full_response_text = ""
+                        # Leaked <tool_call>/<think> markup never reaches TTS, even split across chunks.
+                        from src.tools.parser import StreamingMarkupFilter, extract_text_without_tools
+                        markup_filter = StreamingMarkupFilter()
                         first_tts_ts: Optional[float] = None
 
                         stream_q: asyncio.Queue = asyncio.Queue(maxsize=256)
@@ -21601,20 +21604,20 @@ class Engine:
                             ):
                                 if token and not session.stage_events.seen_model_output:
                                     session.stage_events.mark("model_output_first", source="provider")
-                                sentence_buffer += token
+                                sentence_buffer += markup_filter.feed(token)
                                 full_response_text += token
 
                                 match = _SENTENCE_RE.search(sentence_buffer)
                                 if match:
                                     split_pos = match.end()
-                                    to_speak = sentence_buffer[:split_pos].strip()
+                                    to_speak = extract_text_without_tools(sentence_buffer[:split_pos]).strip()
                                     sentence_buffer = sentence_buffer[split_pos:]
 
                                     if to_speak:
                                         await _speak(to_speak)
 
                             # Flush remaining sentence buffer
-                            remainder = sentence_buffer.strip()
+                            remainder = extract_text_without_tools(sentence_buffer + markup_filter.flush()).strip()
                             if remainder:
                                 await _speak(remainder)
 
