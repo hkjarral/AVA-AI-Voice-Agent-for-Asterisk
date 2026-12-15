@@ -107,3 +107,19 @@ def test_result_does_not_depend_on_where_chunks_split(text):
 def test_closing_tag_is_found_outside_json_strings_only(text):
     for chunks in all_two_chunk_splits(text):
         assert run(chunks) == "AB", chunks
+
+
+def test_unescaped_quote_in_tool_json_does_not_silence_the_reply():
+    text = 'A<tool_call>{"q":"5\'11" tall"}</tool_call> Done.'
+    for chunks in all_two_chunk_splits(text):
+        assert run(chunks) == "A Done.", chunks
+
+
+def test_long_tool_call_fed_one_char_at_a_time_is_linear():
+    import time
+    text = '<tool_call>{"note": "' + "x" * 8000 + '"}</tool_call>Ok.'
+    f = StreamingMarkupFilter()
+    start = time.perf_counter()
+    out = "".join(f.feed(ch) for ch in text) + f.flush()
+    assert out == "Ok."
+    assert time.perf_counter() - start < 0.5

@@ -534,6 +534,7 @@ def validate_tool_call(tool_call: Dict[str, Any], available_tools: List[str]) ->
 _STREAM_BLOCKS = (("<tool_call>", "</tool_call>"), ("<think>", "</think>"))
 _STREAM_TAGS = tuple(tag for pair in _STREAM_BLOCKS for tag in pair)
 # ASCII-only lowercasing keeps indexes aligned with the original text ("İ".lower() is two characters).
+_SCAN_START = (0, 0, False, False, None)  # position, depth, in string, after backslash, end of last value
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 
@@ -550,16 +551,18 @@ class StreamingMarkupFilter:
         self._buf = ""
         self._close: Optional[str] = None  # inside a block: the tag that ends it
         self._json: Optional[bool] = None  # inside <tool_call>: does its body start with "{"? (decided once)
+        self._scan: Tuple[int, int, bool, bool, Optional[int]] = _SCAN_START  # resumable JSON scan state
 
     def _tool_json_end(self) -> int:
         """JSON-bodied <tool_call>: index where the block ends, or -1 to wait for more text.
 
         Scans with string and escape tracking, so a "</tool_call>" inside a JSON string never ends the block.
         It ends at a closing tag outside strings (even after malformed JSON), or right after a complete value
-        when what follows is speech rather than more JSON ({ } [ ] ,) or the closing tag (models do omit it)."""
+        when what follows is speech rather than more JSON ({ } [ ] ,) or the closing tag (models do omit it).
+        The scan resumes where the previous chunk stopped, so a long call costs linear time."""
         buf, close = self._buf, self._close
-        depth, in_string, escape, value_end = 0, False, False, None
-        i = 0
+        i, depth, in_string, escape, value_end = self._scan
+        result = -1
         while i < len(buf):
             ch = buf[i]
             if in_string:
@@ -571,8 +574,10 @@ class StreamingMarkupFilter:
                     in_string = False
             elif ch == '"':
                 in_string = True
-            elif ch == "<" and buf[i:i + len(close)].translate(_ASCII_LOWER) == close:
-                return i + len(close)
+            elif ch == "<" and close.startswith(buf[i:i + len(close)].translate(_ASCII_LOWER)):
+                if len(buf) - i >= len(close):
+                    result = i + len(close)
+                break  # complete closing tag, or one that may still be arriving: resume here
             elif ch in "{[":
                 depth += 1
                 value_end = None
@@ -581,14 +586,13 @@ class StreamingMarkupFilter:
                 if depth <= 0:
                     value_end = i + 1
             elif value_end is not None and not ch.isspace():
-                if ch == ",":
-                    value_end = None
-                elif ch == "<" and close.startswith(buf[i:].translate(_ASCII_LOWER)):
-                    return -1  # the closing tag may still be arriving
-                else:
-                    return value_end  # speech after a complete value
+                if ch != ",":
+                    result = value_end  # speech after a complete value
+                    break
+                value_end = None
             i += 1
-        return -1
+        self._scan = (i, depth, in_string, escape, value_end)
+        return result
 
     def feed(self, chunk: str) -> str:
         self._buf += chunk or ""
@@ -604,7 +608,7 @@ class StreamingMarkupFilter:
                         end = self._tool_json_end()
                         if end == -1:
                             break
-                        self._buf, self._close, self._json = self._buf[end:], None, None
+                        self._buf, self._close, self._json, self._scan = self._buf[end:], None, None, _SCAN_START
                         continue
                 low = self._buf.translate(_ASCII_LOWER)
                 end = low.find(self._close)
@@ -625,7 +629,7 @@ class StreamingMarkupFilter:
             self._buf, low = self._buf[lt:], low[lt:]
             for open_tag, close_tag in _STREAM_BLOCKS:
                 if low.startswith(open_tag):
-                    self._buf, self._close, self._json = self._buf[len(open_tag):], close_tag, None
+                    self._buf, self._close, self._json, self._scan = self._buf[len(open_tag):], close_tag, None, _SCAN_START
                     break
                 if low.startswith(close_tag):  # stray closing tag
                     self._buf = self._buf[len(close_tag):]
@@ -638,7 +642,16 @@ class StreamingMarkupFilter:
         return "".join(out)
 
     def flush(self) -> str:
-        """End of stream: an open block or a partial tag name is dropped; a lone "<" or "</" is just text."""
+        """End of stream: an open block or a partial tag name is dropped; a lone "<" or "</" is just text.
+
+        Exception: a JSON <tool_call> still inside a string at the end has an unescaped quote, so its real
+        closing tag was hidden; the text after the last "</tool_call>" is speech and is returned (filtered)."""
         held = "" if self._close else self._buf
-        self._buf, self._close, self._json = "", None, None
-        return held if held in ("<", "</") else ""
+        rescue = ""
+        if self._close == "</tool_call>" and self._json and self._scan[2]:
+            cut = self._buf.translate(_ASCII_LOWER).rfind(self._close)
+            if cut != -1:
+                rest = StreamingMarkupFilter()
+                rescue = rest.feed(self._buf[cut + len(self._close):]) + rest.flush()
+        self._buf, self._close, self._json, self._scan = "", None, None, _SCAN_START
+        return rescue or (held if held in ("<", "</") else "")
