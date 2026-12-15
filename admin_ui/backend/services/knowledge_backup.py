@@ -37,8 +37,8 @@ def _pinned_files():
         info = os.fstat(directory)
         with vault._directory(identity.anchor_path(location).parent) as private:
             anchor = identity._anchor(private)
-            if (anchor is None or anchor[:2] != (b"ready", generation) or not identity._pins(anchor, info)
-                    or identity._read(directory, identity._MARKER) != generation):
+            if (anchor is None or anchor[:2] != (b"ready", generation)
+                    or not identity._pins(anchor, info, identity._read(directory, identity._MARKER))):
                 raise identity.VaultIdentityError()
         refs = vault.list_notes(root_fd=directory)
         yield root, directory, refs

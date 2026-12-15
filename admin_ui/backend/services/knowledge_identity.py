@@ -48,11 +48,16 @@ def _anchor(directory):
     return phase, token, int(device), int(inode)
 
 
-def _pins(record, info):
-    # Only the inode is durable. st_dev is assigned at mount time on ZFS, btrfs
-    # and network filesystems and can change when a container is recreated.
-    # The random marker token still has to match, so a copy or another folder is refused.
-    return record[3] == info.st_ino
+def _pins(record, info, marker):
+    # Remounts can renumber the device. Only a matching marker authenticates
+    # the vault across that change. Before first publication we have no token
+    # in the vault, so recovery must still match both original stat fields.
+    phase, token, device, inode = record
+    if inode != info.st_ino:
+        return False
+    if marker is None:
+        return phase == b"pending" and device == info.st_dev
+    return marker == token
 
 
 def _publish(directory, name, raw, *, create):
@@ -110,13 +115,13 @@ def _check(layout, *, allow_fresh=False):
                 if allow_fresh and record is not None and record[0] == b"pending" and not _indexed(layout, root):
                     with _directory("vault", parent_fd=root) as directory:
                         info = os.fstat(directory)
-                        if _pins(record, info) and _read(directory, _MARKER) in (None, record[1]):
+                        if _pins(record, info, _read(directory, _MARKER)):
                             return
                 if record is None or record[0] != b"ready":
                     raise VaultIdentityError()
                 with _directory("vault", parent_fd=root) as directory:
                     info = os.fstat(directory)
-                    if not _pins(record, info) or _read(directory, _MARKER) != record[1]:
+                    if not _pins(record, info, _read(directory, _MARKER)):
                         raise VaultIdentityError()
                     return record[1]
         except FileNotFoundError:
@@ -170,7 +175,7 @@ def initialize(layout):
                     _publish(private, _ANCHOR, b"pending " + payload, create=True)
                 else:
                     token = record[1]
-                    if not _pins(record, info) or marker not in (None, token):
+                    if not _pins(record, info, marker):
                         raise VaultIdentityError()
                     payload = b"%s %d %d\n" % (token, info.st_dev, info.st_ino)
                 if marker is None:
