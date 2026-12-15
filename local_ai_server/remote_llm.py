@@ -173,11 +173,16 @@ class OpenAICompatibleLLM:
             if on_recover:
                 self.on_recover = None
         if on_recover:
-            try:
-                on_recover()
-            except Exception:  # pragma: no cover - the hook only refreshes metadata
-                pass
+            # In the background: it may run a full probe request, which must not delay the caller's turn.
+            threading.Thread(target=self._run_recover_hook, args=(on_recover,), daemon=True).start()
         return dict(health)
+
+    @staticmethod
+    def _run_recover_hook(hook: Callable[[], None]) -> None:
+        try:
+            hook()
+        except Exception:  # pragma: no cover - the hook only refreshes metadata
+            pass
 
     def health(self) -> Dict[str, Any]:
         """Non-blocking: last result, refreshed in the background once it is stale."""

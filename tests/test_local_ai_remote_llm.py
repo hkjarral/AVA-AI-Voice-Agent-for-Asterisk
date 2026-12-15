@@ -9,6 +9,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import time
+
 import pytest
 
 LOCAL_AI_DIR = str(Path(__file__).resolve().parents[1] / "local_ai_server")
@@ -183,8 +185,12 @@ def test_remote_llm_reprobes_tools_once_the_server_comes_up(fake_server):
     assert server._llm_tool_capability_meta["source"] == "remote_unreachable"
     server.llm_model.base_url = good_url  # the server is up now
     assert server.llm_model.check_health()["ok"] is True
-    assert server._llm_tool_capability_meta["source"] == "startup_probe"
     assert server.llm_model.on_recover is None
+    # The re-probe runs in a background thread so it never delays a caller's turn.
+    deadline = time.monotonic() + 5
+    while server._llm_tool_capability_meta["source"] != "startup_probe" and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert server._llm_tool_capability_meta["source"] == "startup_probe"
 
 
 def test_remote_prompt_tokens_are_not_undercounted():
@@ -381,3 +387,32 @@ def test_prompt_trimming_keeps_the_newest_user_turn():
     assert truncated is True
     assert [m["content"] for m in chat if m["role"] != "system"] == ["My name is Ada."]
     assert session.llm_messages == [{"role": "user", "content": "My name is Ada."}]
+
+
+def test_stale_streaming_turn_adds_no_fallback_to_history(monkeypatch):
+    server = _remote_server("http://127.0.0.1:9", runtime_mode="full")
+    server_mod = _load("server")
+
+    class _Socket:
+        async def send(self, payload):
+            pass
+
+    async def _tts(text, session):
+        return b"x"
+
+    monkeypatch.setattr(server, "_process_session_tts", _tts)
+
+    async def _run():
+        await server._load_llm_model()
+        session = server_mod.SessionContext(call_id="c1")
+        generation = server._start_output_generation(session)
+        session.llm_messages = [{"role": "user", "content": "old"}]
+        server._start_output_generation(session)  # the caller barged in: a newer turn exists
+        session.llm_messages.append({"role": "user", "content": "new"})
+        await server._process_full_pipeline_streaming(
+            _Socket(), session, None, [{"role": "user", "content": "old"}], "old", generation
+        )
+        return session
+
+    session = asyncio.run(_run())
+    assert session.llm_messages[-1] == {"role": "user", "content": "new"}

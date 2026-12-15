@@ -1126,8 +1126,6 @@ class LocalAIServer:
             self._llm_tool_capability_meta = await asyncio.to_thread(self._probe_llm_tool_capability)
         else:
             logging.error("❌ Remote LLM not ready (url=%s): %s", client.base_url, health.get("error"))
-            if self.fail_fast:
-                raise RuntimeError(f"Remote LLM not ready: {health.get('error')}")
             self._llm_tool_capability_meta = {
                 "level": "unknown",
                 "source": "remote_unreachable",
@@ -1147,6 +1145,9 @@ class LocalAIServer:
 
             # Probe tool capability once the server comes up (e.g. still loading at startup).
             client.on_recover = _reprobe
+            if self.fail_fast:
+                # State above stays consistent (status, recovery hook) if a reload catches this.
+                raise RuntimeError(f"Remote LLM not ready: {health.get('error')}")
 
     async def _load_llm_model(self, *, allow_auto_ctx: bool = False):
         """Load LLM model with optimized parameters for faster inference"""
@@ -5913,6 +5914,8 @@ class LocalAIServer:
         # Record full response for history and emit llm_response event
         llm_response = full_response.strip()
         nothing_streamed = not llm_response
+        if nothing_streamed and not self._output_generation_active(session, generation):
+            return  # the caller has moved on (barge-in): no stale fallback in history
         if nothing_streamed:
             # The LLM failed before its first token (e.g. remote server down):
             # speak the serial path's fallback so the caller still hears a reply.
