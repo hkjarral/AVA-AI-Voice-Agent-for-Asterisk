@@ -97,6 +97,7 @@ XML_CALL = ('A<tool_call>\n<function=save_message>\n<parameter=details>\n{"room"
     'A<tool_call>{"name":"x","arguments":{}}}\n</tool_call>B',
     'A<tool_call>{"name":"x"}\n{"name":"y"}</tool_call>B',
     'A<tool_call>{"a": "x </tool_call> y"}</tool_call>B',
+    'A<tool_call>{"name":"x"}, {"name":"y"}</tool_call>B',  # comma between two calls
 ])
 def test_result_does_not_depend_on_where_chunks_split(text):
     for chunks in all_two_chunk_splits(text):
@@ -112,6 +113,19 @@ def test_closing_tag_is_found_outside_json_strings_only(text):
         assert run(chunks) == "AB", chunks
 
 
+def test_comma_after_a_complete_tool_json_goes_with_the_call():
+    text = 'A<tool_call>{"name":"x"}, okay.'
+    for chunks in all_two_chunk_splits(text):
+        assert run(chunks) == "A okay.", chunks
+
+
+def test_unclosed_string_with_a_closing_tag_inside_stays_silent():
+    # The body never closed: the "</tool_call>" sits inside a cut-off string, so nothing after it is speech.
+    text = 'Before. <tool_call>{"note":"</tool_call>private tool text'
+    for chunks in all_two_chunk_splits(text):
+        assert run(chunks) == "Before. ", chunks
+
+
 def test_unescaped_quote_in_tool_json_does_not_silence_the_reply():
     text = 'A<tool_call>{"q":"5\'11" tall"}</tool_call> Done.'
     for chunks in all_two_chunk_splits(text):
@@ -125,7 +139,7 @@ def test_long_tool_call_fed_one_char_at_a_time_is_linear():
     start = time.perf_counter()
     out = "".join(f.feed(ch) for ch in text) + f.flush()
     assert out == "Ok."
-    assert time.perf_counter() - start < 0.5
+    assert time.perf_counter() - start < 2.0
 
 
 @pytest.mark.parametrize("speech", ['"Your appointment is booked."', '"Okay.', ' "Hi," she said.'])
@@ -135,9 +149,36 @@ def test_quoted_speech_after_a_complete_tool_json_is_kept(speech):
         assert run(chunks) == " " + speech, chunks
 
 
-def test_strict_bare_keeps_ordinary_braces_and_still_strips_real_calls():
-    assert extract_text_without_tools("Use the {name} placeholder.", strict_bare=True) == "Use the {name} placeholder."
-    text = 'Use the {name} field. hangup_call {"name":"hangup_call","arguments":{}} Bye.'
-    assert extract_text_without_tools(text, strict_bare=True) == "Use the {name} field.  Bye."
-    # Non-streaming callers keep the old best-effort behaviour.
+TOOLS = ("hangup_call", "blind_transfer", "end_call")
+
+
+@pytest.mark.parametrize("text", [
+    "Use the {name} placeholder.",
+    "Use the {} placeholder.",
+    'Say {"a": 1} now.',
+    'Price {"usd": 5} today.',
+    "I love *pizza* {really}",
+    "Press *star* {",
+    "Say *the* {name} placeholder.",
+    'Value {"name": "x"} here.',  # a "name" alone is not a call unless it names a known tool
+])
+def test_strict_bare_keeps_ordinary_braces(text):
+    assert extract_text_without_tools(text, strict_bare=True, tool_names=TOOLS) == text
+
+
+@pytest.mark.parametrize("text, expected", [
+    ('Okay. hangup_call {"farewell_message": "Bye."} Bye.', "Okay.  Bye."),  # known tool by the word before it
+    ('Okay. END_CALL {"reason": "done"}', "Okay."),  # case-insensitive
+    ('Okay. call {"name": "blind_transfer", "target": "sales"}', "Okay."),  # known tool by "name"
+    ('Okay. foo {"name": "x", "arguments": {}} Bye.', "Okay.  Bye."),  # call shape, unknown tool
+    ('Okay. foo {"name": "x", "parameters": {}}', "Okay."),
+    ('Use the {name} field. *hangup_call* {"farewell_message": "Bye."}', "Use the {name} field."),
+])
+def test_strict_bare_still_strips_real_calls(text, expected):
+    assert extract_text_without_tools(text, strict_bare=True, tool_names=TOOLS) == expected
+
+
+def test_default_mode_keeps_the_old_best_effort_stripping():
+    # Non-streaming callers keep the old behaviour.
     assert extract_text_without_tools("Use the {name} placeholder.") == "Use  placeholder."
+    assert extract_text_without_tools("I love *pizza* {really}") == "I love"

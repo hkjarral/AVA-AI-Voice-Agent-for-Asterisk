@@ -21374,6 +21374,12 @@ class Engine:
                     response_text = ""
                     tool_calls = []
                     _streaming_handled = False  # Set True when streaming overlap played audio + recorded history
+                    _stream_hid_markup = False  # streamed reply was only hidden markup: clean the serial retry too
+                    # Leaked <tool_call>/<think> markup is kept out of TTS; bare "name {...}" is stripped only for these tools.
+                    from src.tools.parser import StreamingMarkupFilter, extract_text_without_tools
+                    from src.tools.registry import ToolRegistry
+                    _spoken_tool_names = {str(n) for n in ((llm_options or {}).get("tools") or [])}
+                    _spoken_tool_names |= {a for a, c in ToolRegistry.TOOL_ALIASES.items() if c in _spoken_tool_names}
                     turn_start_time = time.time()  # Track turn latency for call history
                     
                     pipeline_label = getattr(session, 'pipeline_name', None) or 'none'
@@ -21493,8 +21499,6 @@ class Engine:
                         _SENTENCE_RE = re.compile(r"[.!?]\s+")
                         sentence_buffer = ""
                         full_response_text = ""
-                        # Leaked <tool_call>/<think> markup never reaches TTS, even split across chunks.
-                        from src.tools.parser import StreamingMarkupFilter, extract_text_without_tools
                         markup_filter = StreamingMarkupFilter()
                         spoken_text = ""  # what actually went to TTS: hidden markup is not a reply
                         first_tts_ts: Optional[float] = None
@@ -21611,7 +21615,9 @@ class Engine:
                                 match = _SENTENCE_RE.search(sentence_buffer)
                                 if match:
                                     split_pos = match.end()
-                                    to_speak = extract_text_without_tools(sentence_buffer[:split_pos], strict_bare=True).strip()
+                                    to_speak = extract_text_without_tools(
+                                        sentence_buffer[:split_pos], strict_bare=True, tool_names=_spoken_tool_names,
+                                    ).strip()
                                     sentence_buffer = sentence_buffer[split_pos:]
 
                                     if to_speak:
@@ -21619,7 +21625,9 @@ class Engine:
                                         await _speak(to_speak)
 
                             # Flush remaining sentence buffer
-                            remainder = extract_text_without_tools(sentence_buffer + markup_filter.flush(), strict_bare=True).strip()
+                            remainder = extract_text_without_tools(
+                                sentence_buffer + markup_filter.flush(), strict_bare=True, tool_names=_spoken_tool_names,
+                            ).strip()
                             if remainder:
                                 spoken_text += remainder
                                 await _speak(remainder)
@@ -21796,7 +21804,8 @@ class Engine:
 
                             # Fall through to tool execution below if tool calls were found
                         else:
-                            # Streaming produced no text — likely a tool-call-only response.
+                            # Streaming produced no speakable text — likely a tool-call-only response.
+                            _stream_hid_markup = bool(full_response_text.strip())
                             _pending_tools = getattr(pipeline.llm_adapter, "_pending_tool_calls_by_call", {}).get(call_id) or []
                             if _pending_tools:
                                 tool_calls = list(_pending_tools)
@@ -21810,8 +21819,9 @@ class Engine:
                             else:
                                 # No text and no tools — fall through to serial path
                                 logger.info(
-                                    "Pipeline streaming produced no text; falling to serial path",
+                                    "Pipeline streaming produced no speakable text; falling to serial path",
                                     call_id=call_id,
+                                    hidden_chars=len(full_response_text),
                                 )
 
                     # ── Serial path (original) ──
@@ -21842,6 +21852,13 @@ class Engine:
                         else:
                             response_text = (str(llm_result) or "").strip()
                             tool_calls = []
+                        if _stream_hid_markup and response_text:
+                            # The model just leaked markup on this turn: keep it out of the retry's speech as well.
+                            _retry_filter = StreamingMarkupFilter()
+                            response_text = extract_text_without_tools(
+                                _retry_filter.feed(response_text) + _retry_filter.flush(),
+                                strict_bare=True, tool_names=_spoken_tool_names,
+                            ).strip()
 
                         if response_text and not tool_calls and isinstance(llm_result, LLMResponse):
                             finish_reason = (

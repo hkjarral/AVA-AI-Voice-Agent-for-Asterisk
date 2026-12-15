@@ -147,11 +147,19 @@ def _extract_json_object(text: str, start_index: int) -> Optional[Tuple[str, int
     return None
 
 
-def _is_json_object(text: str) -> bool:
+def _is_bare_tool_call(json_str: str, hint: str, tool_names: Iterable[str]) -> bool:
+    """Strict check for a bare `name {...}`: a JSON object with the tool-call shape or naming a known tool."""
     try:
-        return isinstance(json.loads(text), dict)
+        data = json.loads(json_str)
     except (ValueError, RecursionError):
         return False
+    if not isinstance(data, dict):
+        return False
+    name = data.get("name")
+    if isinstance(name, str) and ("arguments" in data or "parameters" in data):
+        return True
+    known = {str(n).lower() for n in tool_names}
+    return hint.lower() in known or (isinstance(name, str) and name.lower() in known)
 
 
 def _strip_control_tokens(text: str) -> str:
@@ -409,14 +417,17 @@ def parse_tool_calls(response: str) -> List[Dict[str, Any]]:
     return tool_calls
 
 
-def extract_text_without_tools(response: str, *, strict_bare: bool = False) -> str:
+def extract_text_without_tools(response: str, *, strict_bare: bool = False, tool_names: Iterable[str] = ()) -> str:
     """
     Remove tool call markers from response and return clean text.
     
     Args:
         response: Raw LLM response with potential tool calls
-        strict_bare: Strip a bare "name {...}" only when the braces hold a JSON object, so text such as
-            "the {name} placeholder" is kept (used for streamed speech)
+        strict_bare: Strip a bare "name {...}" only when the braces hold a JSON object that has the call shape
+            (a string "name" plus "arguments" or "parameters") or names a tool in tool_names (by the word before
+            it or its "name"), and a markdown "*name* {" only when name is in tool_names. Ordinary text such as
+            "the {name} placeholder" or "*really* {" is kept (used for streamed speech).
+        tool_names: Tool names the model may call; only used with strict_bare.
         
     Returns:
         Clean text suitable for TTS
@@ -458,7 +469,7 @@ def extract_text_without_tools(response: str, *, strict_bare: bool = False) -> s
             if not extracted:
                 break
             _json_str, json_end = extracted
-            if strict_bare and not _is_json_object(_json_str):
+            if strict_bare and not _is_bare_tool_call(_json_str, m.group("tool"), tool_names):
                 pos = json_start + 1  # ordinary text in braces: keep it, look for a real call further on
                 continue
             # Drop from the start of the tool token through the end of JSON.
@@ -468,10 +479,15 @@ def extract_text_without_tools(response: str, *, strict_bare: bool = False) -> s
 
     # Remove markdown-wrapped "toolname {json...}" fragments (including partial JSON).
     try:
+        known = {str(n).lower() for n in tool_names}
+        md_pos = 0
         while True:
-            m = MARKDOWN_TOOL_CALL_PREFIX_PATTERN.search(clean)
+            m = MARKDOWN_TOOL_CALL_PREFIX_PATTERN.search(clean, md_pos)
             if not m:
                 break
+            if strict_bare and m.group("tool").lower() not in known:
+                md_pos = m.end()  # "*word* {" that names no tool is emphasis, not a call
+                continue
             extracted = _extract_json_object(clean, m.end())
             if extracted:
                 _json_str, json_end = extracted
@@ -546,8 +562,8 @@ def validate_tool_call(tool_call: Dict[str, Any], available_tools: List[str]) ->
 # Markup a model can leak into streamed text; each block is dropped from speech with everything inside it.
 _STREAM_BLOCKS = (("<tool_call>", "</tool_call>"), ("<think>", "</think>"))
 _STREAM_TAGS = tuple(tag for pair in _STREAM_BLOCKS for tag in pair)
-# ASCII-only lowercasing keeps indexes aligned with the original text ("İ".lower() is two characters).
 _SCAN_START = (0, 0, False, False, None)  # position, depth, in string, after backslash, end of last value
+# ASCII-only lowercasing keeps indexes aligned with the original text ("İ".lower() is two characters).
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 
@@ -557,7 +573,8 @@ class StreamingMarkupFilter:
     Text without "<" passes straight through; a "<" that could still start one of these tags is held only until
     the next chunk shows whether it does. A <tool_call> whose JSON object is complete ends there even if the
     model never writes </tool_call>, so speech after it is kept. Any other block still open when the stream
-    ends is dropped, never spoken.
+    ends is dropped, never spoken, with one exception: if a JSON <tool_call> ends inside a string right after a
+    finished value and a "</tool_call>", an unescaped quote hid that closing tag, so flush() speaks what follows it.
     """
 
     def __init__(self) -> None:
@@ -602,12 +619,13 @@ class StreamingMarkupFilter:
                 if ch != ",":
                     result = value_end  # speech after a complete value
                     break
-                value_end = None
+                value_end = i + 1  # another value may follow; if speech does, the comma goes with the call
             i += 1
         self._scan = (i, depth, in_string, escape, value_end)
         return result
 
     def feed(self, chunk: str) -> str:
+        """Add the next streamed chunk; return the text that is safe to speak now (possibly empty)."""
         self._buf += chunk or ""
         out: List[str] = []
         while self._buf:
@@ -658,13 +676,15 @@ class StreamingMarkupFilter:
     def flush(self) -> str:
         """End of stream: an open block or a partial tag name is dropped; a lone "<" or "</" is just text.
 
-        Exception: a JSON <tool_call> still inside a string at the end has an unescaped quote, so its real
-        closing tag was hidden; the text after the last "</tool_call>" is speech and is returned (filtered)."""
+        Exception: a JSON <tool_call> still inside a string at the end, whose last "</tool_call>" follows a
+        finished value ("}" or "]"), had an unescaped quote that hid that closing tag; the text after it is
+        speech and is returned (filtered). A body cut off inside a string stays silent."""
         held = "" if self._close else self._buf
         rescue = ""
         if self._close == "</tool_call>" and self._json and self._scan[2]:
             cut = self._buf.translate(_ASCII_LOWER).rfind(self._close)
-            if cut != -1:
+            # Only a finished value before the tag means an unescaped quote hid it; a cut-off string does not.
+            if cut != -1 and self._buf[:cut].rstrip().endswith(("}", "]")):
                 rest = StreamingMarkupFilter()
                 rescue = rest.feed(self._buf[cut + len(self._close):]) + rest.flush()
         self._buf, self._close, self._json, self._scan = "", None, None, _SCAN_START
