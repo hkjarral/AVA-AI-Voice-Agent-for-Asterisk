@@ -148,6 +148,9 @@ def apply_switch_model_request(
 
     if "llm_config" in data and isinstance(data["llm_config"], dict):
         new_config = _apply_config_dict(new_config, data["llm_config"], _LLM_CONFIG_MAP, changed, "llama_cpp")
+        if new_config.llm_backend == "openai_compatible" and new_config.llm_context < 512:
+            # Same floor as LocalAIConfig.from_env: below it prompt plus reply cannot fit the remote context.
+            raise ValueError("LLM context must be at least 512 with LOCAL_LLM_BACKEND=openai_compatible")
 
     if "runtime_config" in data and isinstance(data["runtime_config"], dict):
         new_config = _apply_config_dict(new_config, data["runtime_config"], _RUNTIME_CONFIG_MAP, changed, "runtime")

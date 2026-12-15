@@ -138,7 +138,7 @@ If you’re not sure, start without these; use `agent check` and `docs/Transport
 - `LOCAL_LLM_BASE_URL`: base URL of that server, for example `http://127.0.0.1:8081`; a trailing `/v1` is optional. Required with `openai_compatible`: it must be `http://` or `https://` with a host, and without a user name, password, query or fragment, or startup stops.
 - `LOCAL_LLM_MODEL`: model id sent with each request. Empty means the first id from the server's `/v1/models`.
 - `LOCAL_LLM_API_KEY`: optional; sent as `Authorization: Bearer <key>`. Treated as a credential (masked in the Admin UI, never in status or logs). Over `http://` the key travels in clear text, so use `https://` or a loopback/private-LAN address. The standard `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` environment variables apply to these requests.
-- With `openai_compatible`, set `LOCAL_LLM_CONTEXT` to the server's per-slot context (default `8192` when unset); prompts are trimmed to it.
+- With `openai_compatible`, set `LOCAL_LLM_CONTEXT` to the server's per-slot context (default `8192` when unset, at least `512` or startup stops); prompts are trimmed to it, and `LOCAL_LLM_MAX_TOKENS` is capped so prompt plus reply fit.
 - `LLAMA_CUDA_ARCHITECTURES`: optional semicolon-separated CMake CUDA architecture list used only while building the GPU image's llama.cpp wheel (for example `70` for Tesla V100/V100S). Leave unset for a portable build; changing it requires rebuilding `local_ai_server`.
 - `LOCAL_TTS_PHRASE_CACHE_ENABLED`: `true`/`false` (default `false`) — caches repeated short synthesized phrases. The older undocumented `LOCAL_TTS_PHRASE_CACHE` key remains a temporary compatibility alias; the documented key wins if both are set.
 

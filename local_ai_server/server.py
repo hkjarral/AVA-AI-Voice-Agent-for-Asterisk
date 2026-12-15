@@ -1128,7 +1128,8 @@ class LocalAIServer:
                 self.llm_context,
             )
         # A remote server may reject prompt + max_tokens > context, where llama.cpp would clamp.
-        # Leave the prompt its 128-token minimum budget plus the 64-token margin.
+        # Leave the prompt its 128-token minimum budget plus the 64-token margin; config
+        # and model switches require a context of at least 512 here, so the cap is 320 or more.
         reply_cap = max(self.llm_context - 192, 16)
         if self.llm_max_tokens > reply_cap:
             logging.warning(

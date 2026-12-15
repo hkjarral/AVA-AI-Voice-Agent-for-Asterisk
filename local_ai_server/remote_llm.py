@@ -33,7 +33,82 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_OPENER = urllib.request.build_opener(_NoRedirect)
+class _Deadline:
+    """Shuts a request's socket down once its deadline passes or its cancel is set.
+
+    A socket timeout bounds each recv only, so a server trickling bytes (status
+    line, headers, a chunk header, body) can hold any blocking read for ever; a
+    shut-down socket makes that read return at once. The socket is attached once
+    connect() returns, so DNS, the TLS handshake and a proxy CONNECT stay bounded
+    per recv by the socket timeout only.
+    """
+
+    def __init__(self, seconds: float, cancel: Optional[threading.Event] = None):
+        self.seconds = seconds
+        self.cancel = cancel
+        self.deadline = monotonic() + seconds
+        self.fired = False
+        self._sock: Optional[socket.socket] = None
+        self._lock = threading.Lock()
+        self._done = threading.Event()
+        threading.Thread(target=self._watch, name="remote-llm-deadline", daemon=True).start()
+
+    def extend(self) -> None:
+        """Restart the limit (streams: an idle limit, reset on each data line)."""
+        self.deadline = monotonic() + self.seconds
+
+    def attach(self, sock: socket.socket) -> None:
+        with self._lock:
+            self._sock = sock
+        if self.fired:
+            self._shutdown()
+
+    def _shutdown(self) -> None:
+        with self._lock:
+            sock = self._sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def _watch(self) -> None:
+        while not self._done.wait(0.05):
+            if monotonic() > self.deadline or (self.cancel is not None and self.cancel.is_set()):
+                self.fired = True
+                self._shutdown()
+                return
+
+    def close(self) -> None:
+        self._done.set()
+
+
+class _DeadlineHandlerMixin:
+    """Hands each new connection's socket to the request's _Deadline."""
+
+    def do_open(self, http_class, req, **http_conn_args):
+        deadline = getattr(req, "remote_llm_deadline", None)
+        if deadline is not None:
+            base = http_class
+
+            class _Connection(base):  # type: ignore[valid-type, misc]
+                def connect(self):
+                    super().connect()
+                    deadline.attach(self.sock)
+
+            http_class = _Connection
+        return super().do_open(http_class, req, **http_conn_args)
+
+
+class _DeadlineHTTPHandler(_DeadlineHandlerMixin, urllib.request.HTTPHandler):
+    pass
+
+
+class _DeadlineHTTPSHandler(_DeadlineHandlerMixin, urllib.request.HTTPSHandler):
+    pass
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect, _DeadlineHTTPHandler, _DeadlineHTTPSHandler)
 
 
 class RemoteLLMError(RuntimeError):
@@ -82,7 +157,13 @@ class OpenAICompatibleLLM:
         # One-shot hook run (in the health thread) when the server first answers after a failure.
         self.on_recover: Optional[Callable[[], None]] = None
 
-    def _request(self, path: str, body: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None):
+    def _request(
+        self,
+        path: str,
+        body: Optional[Dict[str, Any]] = None,
+        timeout: Optional[float] = None,
+        deadline: Optional[_Deadline] = None,
+    ):
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
@@ -90,10 +171,13 @@ class OpenAICompatibleLLM:
         try:
             # Inside the try: a malformed URL raises ValueError with the URL in its text.
             req = urllib.request.Request(f"{self.base_url}/v1{path}", data=data, headers=headers)
+            req.remote_llm_deadline = deadline
             return _OPENER.open(req, timeout=timeout or self.timeout_sec)  # noqa: S310 - operator-configured URL
         except Exception as exc:
             if isinstance(exc, urllib.error.HTTPError):
                 exc.close()  # release the error response's connection
+            if deadline is not None and deadline.fired:
+                raise RemoteLLMError(f"remote LLM {path} failed: timed out") from None
             # from None: the original message can contain header values (the API key).
             raise RemoteLLMError(f"remote LLM {path} failed: {describe_error(exc)}") from None
 
@@ -109,32 +193,32 @@ class OpenAICompatibleLLM:
 
     def __call__(self, prompt: str, **kwargs: Any) -> Dict[str, Any]:
         """Raw-prompt completion (``Llama.__call__``) via ``/v1/completions``."""
-        body = self._body(kwargs, prompt=prompt)
-        deadline = monotonic() + self.timeout_sec
-        with self._request("/completions", body) as resp:
-            return self._read_json(resp, "/completions", deadline)
+        return self._fetch_json("/completions", self._body(kwargs, prompt=prompt))
 
-    @staticmethod
-    def _read_json(resp: Any, path: str, deadline: float) -> Any:
-        # The socket timeout only bounds each read, so a server trickling bytes
-        # would hold the caller (and _llm_lock) forever without a total deadline.
-        # shortcut: one read may still block up to the socket timeout past the deadline.
+    def _fetch_json(self, path: str, body: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None) -> Any:
+        """One request under a total deadline that also covers connect, headers and body."""
+        limit = timeout or self.timeout_sec
+        deadline = _Deadline(limit)
         try:
-            data = b""
-            while True:
-                piece = resp.read1(65536)
-                if not piece:
-                    break
-                data += piece
-                if len(data) > MAX_JSON_BODY_BYTES:
-                    raise RemoteLLMError(f"remote LLM {path} failed: response too large")
-                if monotonic() > deadline:
+            with self._request(path, body, timeout=limit, deadline=deadline) as resp:
+                data = b""
+                while True:
+                    piece = resp.read1(65536)
+                    if not piece:
+                        break
+                    data += piece
+                    if len(data) > MAX_JSON_BODY_BYTES:
+                        raise RemoteLLMError(f"remote LLM {path} failed: response too large")
+                if deadline.fired:
                     raise RemoteLLMError(f"remote LLM {path} failed: timed out")
-            return json.loads(data)
+                return json.loads(data)
         except RemoteLLMError:
             raise
         except Exception as exc:
-            raise RemoteLLMError(f"remote LLM {path} failed: {describe_error(exc)}") from None
+            reason = "timed out" if deadline.fired else describe_error(exc)
+            raise RemoteLLMError(f"remote LLM {path} failed: {reason}") from None
+        finally:
+            deadline.close()
 
     def create_chat_completion(
         self,
@@ -146,35 +230,38 @@ class OpenAICompatibleLLM:
         body = self._body(kwargs, messages=messages, stream=bool(stream))
         if stream:
             return self._stream_chat(body, cancel_event)
-        deadline = monotonic() + self.timeout_sec
-        with self._request("/chat/completions", body) as resp:
-            return self._read_json(resp, "/chat/completions", deadline)
+        return self._fetch_json("/chat/completions", body)
 
     def _stream_chat(
         self, body: Dict[str, Any], cancel_event: Optional[threading.Event] = None
     ) -> Iterator[Dict[str, Any]]:
         # Closing this generator early (barge-in) closes the connection, which
         # makes llama-server stop generating. cancel_event is checked on every
-        # received line, keep-alive comments included, so a cancel is seen even
-        # while the server sends no data; a silent server hits the socket timeout.
-        # Keep-alive comments alone end the stream after timeout_sec.
-        with self._request("/chat/completions", body) as resp:
-            try:
-                last_data = monotonic()
+        # received line, and a _Deadline shuts the socket down on a cancel or when
+        # no data line has arrived for timeout_sec (keep-alive comments do not
+        # count), so neither a silent nor a trickling server holds the read.
+        deadline = _Deadline(self.timeout_sec, cancel_event)
+        try:
+            with self._request("/chat/completions", body, deadline=deadline) as resp:
                 while True:
-                    raw = resp.readline(MAX_STREAM_LINE_BYTES + 1)
+                    try:
+                        raw = resp.readline(MAX_STREAM_LINE_BYTES + 1)
+                    except Exception:
+                        if not deadline.fired:
+                            raise
+                        raw = b""
+                    if cancel_event is not None and cancel_event.is_set():
+                        return
                     if not raw:
+                        if deadline.fired:
+                            raise RemoteLLMError("remote LLM stream failed: timed out")
                         return
                     if len(raw) > MAX_STREAM_LINE_BYTES:
                         raise RemoteLLMError("remote LLM stream failed: line too long")
-                    if cancel_event is not None and cancel_event.is_set():
-                        return
                     line = raw.decode("utf-8", errors="replace").strip()
                     if not line.startswith("data:"):
-                        if monotonic() - last_data > self.timeout_sec:
-                            raise RemoteLLMError("remote LLM stream failed: timed out")
                         continue
-                    last_data = monotonic()
+                    deadline.extend()
                     payload = line[5:].strip()
                     if payload == "[DONE]":
                         return
@@ -184,18 +271,20 @@ class OpenAICompatibleLLM:
                     if chunk.get("error") is not None:
                         raise RemoteLLMError("remote LLM stream failed: server error")
                     yield chunk
-            except RemoteLLMError:
+        except Exception as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                return  # a barge-in, even before the response headers arrived, ends quietly
+            if isinstance(exc, RemoteLLMError):
                 raise
-            except Exception as exc:
-                raise RemoteLLMError(f"remote LLM stream failed: {describe_error(exc)}") from None
+            reason = "timed out" if deadline.fired else describe_error(exc)
+            raise RemoteLLMError(f"remote LLM stream failed: {reason}") from None
+        finally:
+            deadline.close()
 
     def check_health(self) -> Dict[str, Any]:
         """Blocking: ask ``/v1/models`` whether the server is up and serves the model."""
         try:
-            timeout = min(self.timeout_sec, 3.0)
-            deadline = monotonic() + timeout
-            with self._request("/models", timeout=timeout) as resp:
-                listed = self._read_json(resp, "/models", deadline)
+            listed = self._fetch_json("/models", timeout=min(self.timeout_sec, 3.0))
             ids = [str(m.get("id")) for m in (listed.get("data") or []) if isinstance(m, dict) and m.get("id")]
             if not self.model and ids:
                 self.model = ids[0]

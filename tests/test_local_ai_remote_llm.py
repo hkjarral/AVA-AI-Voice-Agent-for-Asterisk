@@ -476,6 +476,25 @@ def test_local_prompt_that_fits_the_context_keeps_the_whole_turn():
     assert [m["content"] for m in chat if m["role"] == "user"] == [turn]
 
 
+@pytest.mark.parametrize("ctx, ok", [("128", False), ("511", False), ("512", True)])
+def test_remote_backend_needs_a_context_of_at_least_512(monkeypatch, ctx, ok):
+    monkeypatch.setenv("LOCAL_LLM_BACKEND", "openai_compatible")
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://127.0.0.1:8081")
+    monkeypatch.setenv("LOCAL_LLM_CONTEXT", ctx)
+    config = _load("config").LocalAIConfig
+    if ok:
+        assert config.from_env().llm_context == 512
+    else:
+        with pytest.raises(ValueError, match="at least 512"):
+            config.from_env()
+
+
+def test_local_backend_keeps_accepting_small_contexts(monkeypatch):
+    monkeypatch.delenv("LOCAL_LLM_BACKEND", raising=False)
+    monkeypatch.setenv("LOCAL_LLM_CONTEXT", "128")
+    assert _load("config").LocalAIConfig.from_env().llm_context == 128
+
+
 def test_whitespace_backend_means_llama_cpp(monkeypatch):
     monkeypatch.setenv("LOCAL_LLM_BACKEND", "   ")
     assert _load("config").LocalAIConfig.from_env().llm_backend == "llama_cpp"
@@ -520,6 +539,122 @@ def test_a_trickling_json_response_hits_the_total_deadline():
         asyncio.run(server._load_llm_model())
         assert time.monotonic() - started < 1.0
         assert server.llm_model.health()["error"].endswith("timed out")
+    finally:
+        srv.close()
+
+
+def _trickle_raw(h, head: bytes, drip: bytes):
+    """Send `head` raw, then one byte of `drip` every 50 ms, never finishing the line."""
+    try:
+        h.wfile.write(head)
+        h.wfile.flush()
+        for _ in range(200):
+            h.wfile.write(drip)
+            h.wfile.flush()
+            time.sleep(0.05)
+    except OSError:
+        pass
+    h.close_connection = True
+
+
+@pytest.mark.parametrize(
+    "head, drip",
+    [
+        # chunked body: the chunk-size line never ends, so read1() blocks inside http.client
+        (b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n", b"0"),
+        # headers never end
+        (b"HTTP/1.1 200 OK\r\nX-Slow: ", b"a"),
+    ],
+    ids=["chunk-header", "headers"],
+)
+def test_reads_blocked_inside_http_client_still_hit_the_deadline(head, drip):
+    remote = _load("remote_llm")
+    srv = _OneShotServer(lambda h: _trickle_raw(h, head, drip))
+    try:
+        client = remote.OpenAICompatibleLLM(srv.url, "shared-llm", timeout_sec=0.3)
+        started = time.monotonic()
+        with pytest.raises(remote.RemoteLLMError, match="timed out"):
+            client.create_chat_completion(messages=[{"role": "user", "content": "hi"}])
+        assert time.monotonic() - started < 1.0
+        started = time.monotonic()
+        assert client.check_health()["error"] == "remote LLM /models failed: timed out"
+        assert time.monotonic() - started < 1.0
+    finally:
+        srv.close()
+
+
+def test_a_stream_line_that_never_ends_hits_the_idle_deadline():
+    remote = _load("remote_llm")
+    head = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: "
+    srv = _OneShotServer(lambda h: _trickle_raw(h, head, b"x"))
+    try:
+        client = remote.OpenAICompatibleLLM(srv.url, "shared-llm", timeout_sec=0.3)
+        started = time.monotonic()
+        with pytest.raises(remote.RemoteLLMError, match="timed out"):
+            list(client.create_chat_completion(messages=[], stream=True))
+        assert time.monotonic() - started < 1.0
+    finally:
+        srv.close()
+
+
+def test_a_cancel_ends_a_stream_blocked_on_an_unfinished_line():
+    remote = _load("remote_llm")
+    head = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: "
+    srv = _OneShotServer(lambda h: _trickle_raw(h, head, b"x"))
+    try:
+        client = remote.OpenAICompatibleLLM(srv.url, "shared-llm", timeout_sec=5.0)
+        cancel = threading.Event()
+        threading.Timer(0.2, cancel.set).start()
+        started = time.monotonic()
+        assert list(client.create_chat_completion(messages=[], stream=True, cancel_event=cancel)) == []
+        assert time.monotonic() - started < 1.0
+    finally:
+        srv.close()
+
+
+def test_a_cancel_before_the_response_headers_ends_quietly():
+    remote = _load("remote_llm")
+    srv = _OneShotServer(lambda h: _trickle_raw(h, b"", b"H"))  # status line never completes
+    try:
+        client = remote.OpenAICompatibleLLM(srv.url, "shared-llm", timeout_sec=5.0)
+        cancel = threading.Event()
+        threading.Timer(0.2, cancel.set).start()
+        started = time.monotonic()
+        assert list(client.create_chat_completion(messages=[], stream=True, cancel_event=cancel)) == []
+        assert time.monotonic() - started < 1.0
+    finally:
+        srv.close()
+
+
+def test_a_model_switch_cannot_drop_a_remote_context_below_512(monkeypatch):
+    monkeypatch.setenv("LOCAL_LLM_BACKEND", "openai_compatible")
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://127.0.0.1:8081")
+    cfg = _load("config").LocalAIConfig.from_env()
+    cp = _load("control_plane")
+    with pytest.raises(ValueError, match="at least 512"):
+        cp.apply_switch_model_request(cfg, {"llm_config": {"context": 256}})
+    updated, _ = cp.apply_switch_model_request(cfg, {"llm_config": {"context": 4096}})
+    assert updated.llm_context == 4096
+
+
+def test_a_slow_stream_that_keeps_sending_data_is_not_cut():
+    remote = _load("remote_llm")
+
+    def respond(h):
+        h.send_response(200)
+        h.send_header("Content-Type", "text/event-stream")
+        h.end_headers()
+        for word in ["a", "b", "c", "d"]:
+            h.wfile.write(b'data: {"choices": [{"delta": {"content": "' + word.encode() + b'"}}]}\n\n')
+            h.wfile.flush()
+            time.sleep(0.2)
+        h.wfile.write(b"data: [DONE]\n\n")
+
+    srv = _OneShotServer(respond)
+    try:
+        client = remote.OpenAICompatibleLLM(srv.url, "shared-llm", timeout_sec=0.3)
+        chunks = list(client.create_chat_completion(messages=[], stream=True))
+        assert "".join(c["choices"][0]["delta"]["content"] for c in chunks) == "abcd"
     finally:
         srv.close()
 

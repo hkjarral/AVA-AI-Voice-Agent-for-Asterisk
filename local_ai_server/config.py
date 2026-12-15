@@ -286,6 +286,12 @@ class LocalAIConfig:
             llm_context = 8192
         else:
             llm_context = 2048 if _parse_bool(os.getenv("GPU_AVAILABLE", "0"), default=False) else 768
+        if llm_backend == "openai_compatible" and llm_context < 512:
+            # Below this the 128-token prompt floor plus a reply cannot fit, and a remote server rejects the request.
+            raise ValueError(
+                "LOCAL_LLM_CONTEXT must be at least 512 with LOCAL_LLM_BACKEND=openai_compatible; "
+                "set it to the server's per-slot context"
+            )
 
         llm_chat_format = (os.getenv("LOCAL_LLM_CHAT_FORMAT", "") or "").strip()
         if llm_backend == "openai_compatible" and not llm_chat_format:
