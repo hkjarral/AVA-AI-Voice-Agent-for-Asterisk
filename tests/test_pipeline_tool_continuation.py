@@ -767,7 +767,10 @@ async def test_streamed_hidden_markup_does_not_delay_the_tool_or_enter_history(m
             self._pending_tool_calls_by_call = {call_id: [_call("check_pin", "a")]}
             yield speech + "<think>" + "x" * 500 + "</think>"
 
-    llm = StreamLLM(LLMResponse(tool_calls=[_call("read_messages", "b")]), LLMResponse(text="One message."))
+    llm = StreamLLM(
+        LLMResponse(tool_calls=[_call("read_messages", "b")]),
+        LLMResponse(text="<think>private</think>One message."),
+    )
     read = _Tool("read_messages", {"status": "success", "message": "One message."})
     pin = _ok_pin()
     tts = _TextTTS()
@@ -841,6 +844,38 @@ async def test_hidden_stream_retry_owns_audio_and_history(monkeypatch, guardrail
         assert "private" not in str(session.conversation_history)
         if not interrupted:
             assert sum(m["role"] == "user" for m in session.conversation_history) == 1
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["empty", "error", "interrupted"])
+async def test_unstarted_retry_never_commits_speech_or_runs_the_attached_tool(monkeypatch, failure):
+    class HiddenStream(_ScriptedLLM):
+        supports_streaming = True
+
+        async def generate_stream(self, call_id, transcript, context, options):
+            yield "<think>private</think>"
+
+    class NoAudio(_TextTTS):
+        async def synthesize(self, call_id, text, options):
+            self.texts.append(text)
+            if failure == "error":
+                raise RuntimeError("synthesis failed")
+            if failure == "interrupted":
+                self.session.barge_in_count += 1
+                yield b"late"
+
+    pin = _ok_pin()
+    tts = NoAudio()
+    llm = HiddenStream(LLMResponse(text="Checking.", tool_calls=[_call("check_pin", "a")]))
+    engine, session = await _run(
+        monkeypatch, llm, [pin], tts=tts, tts_options={"streaming_overlap": True}, real_stream=True,
+    )
+    try:
+        assert tts.texts == ["Checking."]
+        assert not pin.calls and not engine.spoken and not _assistant(session)
+        assert engine.streaming_playback_manager.test_queue is None
     finally:
         await engine._cleanup_call(CALL)
 
