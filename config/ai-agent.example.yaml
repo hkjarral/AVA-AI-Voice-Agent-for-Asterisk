@@ -1,6 +1,6 @@
 # Compatibility example for installations with existing local overrides.
 # Its legacy OpenAI values are preserved for upgrade comparisons. For new
-# OpenAI routes, use docs/Provider-OpenAI-Setup.md (January 2027 migration)
+# OpenAI routes, use docs/Provider-OpenAI-Setup.md (OpenAI model migration in 2027)
 # and the current config/ai-agent.yaml defaults before placing calls.
 # Credentials come from .env. Use ${NAME} for an environment reference.
 
