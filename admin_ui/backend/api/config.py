@@ -58,7 +58,7 @@ from src.fish_audio_url import (
 from src.config.loaders import substitute_braced_env_vars
 from src.config.provider_instances import PROVIDER_SECRETS_ROOT
 from src.utils.voice_catalog import full_agent_kind, provider_voice_meta
-from src.utils.provider_catalog import provider_catalog, provider_default
+from src.utils.provider_catalog import provider_catalog, provider_default, webhook_summary_model
 from src.tools.execution_history import CALL_HISTORY_TOOL_REDACTION_MODES
 from services.provider_validation import (
     MODULAR_HTTP_KINDS, test_modular_provider,
@@ -3897,7 +3897,20 @@ async def get_llm_provider_options():
                 ),
             }
         )
+    import httpx
+
     legacy_credential_configured = bool(str(os.getenv("OPENAI_API_KEY") or "").strip())
+    legacy_url = os.getenv("OPENAI_BASE_URL")
+    readiness = "ready" if legacy_credential_configured else "credential_missing"
+    if legacy_url is not None:
+        try:
+            endpoint = httpx.URL(legacy_url)
+            if endpoint.scheme not in ("https", "http") or not endpoint.host:
+                raise ValueError("Invalid OpenAI endpoint")
+            legacy_url = str(endpoint)
+        except (httpx.InvalidURL, ValueError):
+            # Do not echo userinfo, query parameters or parser errors.
+            readiness = "invalid_endpoint"
     return {
         "providers": sorted(options, key=lambda item: item["label"].lower()),
         # Existing post-call webhooks without summary_provider use this exact
@@ -3907,12 +3920,12 @@ async def get_llm_provider_options():
             "key": "",
             "label": "OpenAI (legacy default)",
             "type": "openai",
-            "model": "gpt-4o-mini",
+            "model": webhook_summary_model(legacy_url) if readiness != "invalid_endpoint" else "",
             "enabled": True,
             "credential_required": True,
             "credential_configured": legacy_credential_configured,
-            "ready": legacy_credential_configured,
-            "readiness": "ready" if legacy_credential_configured else "credential_missing",
+            "ready": readiness == "ready",
+            "readiness": readiness,
             "legacy": True,
         },
     }

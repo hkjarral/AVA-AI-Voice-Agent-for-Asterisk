@@ -11,6 +11,7 @@ from api import tools as tools_api
 
 @pytest.mark.asyncio
 async def test_llm_options_are_secret_safe_and_report_readiness(monkeypatch):
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "legacy-openai-secret")
     monkeypatch.setattr(
         config_api,
@@ -66,7 +67,7 @@ async def test_llm_options_are_secret_safe_and_report_readiness(monkeypatch):
         "key": "",
         "label": "OpenAI (legacy default)",
         "type": "openai",
-        "model": "gpt-4o-mini",
+        "model": "gpt-6-luna",
         "enabled": True,
         "credential_required": True,
         "credential_configured": True,
@@ -688,3 +689,33 @@ async def test_modular_verification_rejects_metadata_target(
     assert exc_info.value.status_code == 400
     assert "blocked" in str(exc_info.value.detail).lower()
     assert calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url, model", [
+    ("https://API.OPENAI.COM/v1/", "gpt-6-luna"),
+    ("https://api.openai.com/v1#tag", "gpt-6-luna"),
+    ("https://api.openai.com/v1/proxy#tag", "gpt-4o-mini"),
+    ("https://api.openai.com/v1//", "gpt-4o-mini"),
+    ("https://custom.invalid/v1", "gpt-4o-mini"),
+    ("https://api.openai.com.invalid/v1", "gpt-4o-mini"),
+])
+async def test_implicit_webhook_provider_respects_endpoint(monkeypatch, url, model):
+    monkeypatch.setenv("OPENAI_BASE_URL", url)
+    monkeypatch.setattr(config_api, "_read_merged_config_dict", lambda: {})
+    response = await config_api.get_llm_provider_options()
+    assert response["legacy_provider"]["model"] == model
+    assert url not in json.dumps(response)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["invalid/path", "http://localhost:bad?secret=test"])
+async def test_invalid_legacy_url_does_not_misreport_key_or_leak(monkeypatch, endpoint):
+    monkeypatch.setenv("OPENAI_BASE_URL", endpoint)
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic")
+    monkeypatch.setattr(config_api, "_read_merged_config_dict", lambda: {})
+    legacy = (await config_api.get_llm_provider_options())["legacy_provider"]
+    assert legacy["credential_configured"] is True
+    assert legacy["readiness"] == "invalid_endpoint"
+    assert not legacy["ready"] and not legacy["model"]
+    assert endpoint not in json.dumps(legacy) and "secret=test" not in json.dumps(legacy)

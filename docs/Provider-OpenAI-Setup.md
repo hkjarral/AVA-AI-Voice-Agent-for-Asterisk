@@ -1,8 +1,36 @@
 # OpenAI Realtime Provider Setup Guide
 
+## OpenAI model migration in 2027
+
+Check the models saved under Providers and any overrides in pipelines. When the wizard creates a missing Realtime provider it selects `gpt-realtime-2.1`. If a provider already exists, including the one in the shipped base YAML, the wizard keeps its model. Check the effective selection in **Providers** after setup. Verify project access before switching and test a greeting, a reply and hangup on each affected route.
+
+| OpenAI shutdown | What to check |
+|---|---|
+| January 6 | For native `tts-1`, `tts-1-hd` or `gpt-4o-mini-tts`, select the Realtime workflow, `gpt-realtime-2.1-mini` and a supported voice such as `alloy`. Check the WebSocket endpoint and retry a short synthesis before taking calls. The replacement cannot use the Speech HTTP endpoint. |
+| January 14 | Move native GPT-4o and GPT-4.1 chat selections to a supported model such as `gpt-6-luna`. New hybrid configurations, CLI diagnostics and implicit native webhook summaries use Luna. Verify a summary and its delivery after upgrading. |
+| January 20 | Replace `gpt-realtime`, `gpt-realtime-mini` and their retiring aliases with a model the project can access, such as `gpt-realtime-2.1` or `gpt-realtime-2.1-mini`. |
+| February 26 | For native Whisper or GPT-4o transcription selections, verify the supported input formats and language settings with `gpt-transcribe` before switching. |
+| June 1 | Move [`gpt-realtime-2`](https://developers.openai.com/api/docs/models/gpt-realtime-2) to `gpt-realtime-2.1` after checking access. |
+
+The older `config/ai-agent.example.yaml` is kept compatible with installed overrides. For a **new native OpenAI** pipeline, use the following example under the pipeline's `options`. Preserve your STT configuration. Remove a stale Speech URL only after confirming this route uses OpenAI directly. Never apply this example to a third-party gateway.
+
+```yaml
+llm:
+  base_url: "https://api.openai.com/v1"
+  model: "gpt-6-luna"
+tts:
+  tts_transport: realtime
+  model: "gpt-realtime-2.1-mini"
+  voice: alloy
+```
+
+The native invalid-model retry to `tts-1` ends January 6 UTC. AVA does not redirect a Speech request to a WebSocket. Custom compatible Speech endpoints retain their existing retry behavior. Explicit webhook summary providers keep their own settings. For the implicit path, set the same `OPENAI_BASE_URL` in Admin and the engine so the model shown matches the endpoint used. A custom gateway still receives the legacy request format.
+
+See [OpenAI deprecations](https://developers.openai.com/api/docs/deprecations) and [speech migration guidance](https://developers.openai.com/api/docs/guides/text-to-speech).
+
 ## Overview
 
-OpenAI Realtime API provides low-latency bidirectional streaming conversational AI powered by GPT-4o-realtime. Ideal for natural voice interactions with built-in speech-to-speech capabilities and native tool execution.
+OpenAI Realtime API provides low-latency bidirectional streaming conversational AI using Realtime models. Ideal for natural voice interactions with built-in speech-to-speech capabilities and native tool execution.
 
 **Performance**: 0.5-1.5 second response latency | Full duplex | Server-side echo cancellation
 
