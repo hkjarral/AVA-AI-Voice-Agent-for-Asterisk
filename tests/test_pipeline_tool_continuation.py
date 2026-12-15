@@ -137,7 +137,14 @@ async def _run(
     if real_stream:
         manager = engine.streaming_playback_manager
 
+        manager.test_reuse = []
+
         async def start_stream(call_id, queue, **kwargs):
+            reuse = kwargs.get("reuse_existing", True)
+            manager.test_reuse.append(reuse)
+            # An active stream keeps its original queue until it drains.
+            if reuse and getattr(manager, "test_queue", None) is not None:
+                return "owned-stream"
             manager.test_queue = queue
             return "owned-stream"
 
@@ -146,6 +153,7 @@ async def _run(
                 chunk = manager.test_queue.get_nowait()
                 if chunk:
                     spoken.append(chunk)
+            manager.test_queue = None
 
         monkeypatch.setattr(manager, "start_streaming_playback", start_stream)
         monkeypatch.setattr(manager, "stop_streaming_playback", stop_stream)
@@ -791,6 +799,66 @@ async def test_streamed_reply_with_nothing_speakable_falls_back_to_the_serial_re
         assert len(llm.requests) == 1
         assert _assistant(session) == ["Hello there."]
         assert all("<think>" not in text for text in tts.texts)
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("guardrail", [False, True])
+@pytest.mark.parametrize("interrupted", [False, True])
+@pytest.mark.parametrize("verified", [False, True])
+async def test_hidden_stream_retry_owns_audio_and_history(monkeypatch, guardrail, interrupted, verified):
+    class HiddenStream(_ScriptedLLM):
+        supports_streaming = True
+        component_key = "ollama_llm"
+
+        async def generate_stream(self, call_id, transcript, context, options):
+            yield "<thi"
+            yield "nk>private</think>"
+
+    responses = [LLMResponse(text='<think>private</think>Hello.<tool_call>{"name":"hangup_call"}</tool_call>')]
+    if guardrail:
+        responses.insert(0, LLMResponse(tool_calls=[_call("hangup_call", "denied")]))
+    llm = HiddenStream(*responses)
+    hangup = _Tool("hangup_call", {"status": "success"})
+    engine, session = await _run(
+        monkeypatch, llm, [hangup], context_tools=["hangup_call"], verified=verified,
+        tts=_BargeInTTS("Hello.") if interrupted else _TextTTS(),
+        tts_options={"streaming_overlap": True}, real_stream=True,
+    )
+    try:
+        assert hangup.calls == []
+        assert len(llm.requests) == 1 + int(guardrail)
+        if guardrail:
+            assert llm.requests[-1]["options"]["tools"] == []
+        assert engine.streaming_playback_manager.test_reuse == [True, False]
+        assert engine.spoken == ([] if interrupted else [b"\x7f" * 160])
+        assert _assistant(session) == ([] if interrupted else ["Hello."])
+        assert "private" not in str(session.conversation_history)
+        if not interrupted:
+            assert sum(m["role"] == "user" for m in session.conversation_history) == 1
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+async def test_bare_call_with_a_sentence_inside_is_never_split_into_speech(monkeypatch):
+    class StreamLLM(_ScriptedLLM):
+        supports_streaming = True
+
+        async def generate_stream(self, call_id, transcript, context, options):
+            for part in ('Just a moment. ', 'hangup_call {"farewell_message":"Private. ', 'Details."} Ready.'):
+                yield part
+
+    tts = _TextTTS()
+    engine, session = await _run(
+        monkeypatch, StreamLLM(), [_Tool("hangup_call", {"status": "success"})],
+        context_tools=["hangup_call"], tts=tts,
+        tts_options={"streaming_overlap": True}, real_stream=True,
+    )
+    try:
+        assert tts.texts == ["Just a moment.", "Ready."]
+        assert _assistant(session) == ["Just a moment. Ready."]
     finally:
         await engine._cleanup_call(CALL)
 

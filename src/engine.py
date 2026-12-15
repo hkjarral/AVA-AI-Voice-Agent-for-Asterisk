@@ -21322,6 +21322,18 @@ class Engine:
                     # accepted after this turn starts, without granting recovery eligibility.
                     continuation_speech = session.pipeline_speech_generation if turn_speech is None else turn_speech
 
+                    def continuation_current(stage: str) -> bool:
+                        # Plain streaming finals have no speech generation. Only actual new input,
+                        # barge-in or loss of the captured call owner retires a continuation.
+                        return (
+                            caller_transcripts == turn_transcripts
+                            and session.pipeline_speech_generation == continuation_speech
+                            and transcript_queue.empty()
+                            and int(getattr(session, "barge_in_count", 0) or 0) == turn_interruptions
+                            and self.session_store.is_current_call(session)
+                            and self._pipeline_output_allowed(call_id, session, stage=stage)
+                        )
+
                     def newer_input() -> bool:
                         return (
                             caller_transcripts != turn_transcripts
@@ -21374,12 +21386,21 @@ class Engine:
                     response_text = ""
                     tool_calls = []
                     _streaming_handled = False  # Set True when streaming overlap played audio + recorded history
-                    _stream_hid_markup = False  # streamed reply was only hidden markup: clean the serial retry too
+                    _stream_retry = False
                     # Leaked <tool_call>/<think> markup is kept out of TTS; bare "name {...}" is stripped only for these tools.
                     from src.tools.parser import StreamingMarkupFilter, extract_text_without_tools
                     from src.tools.registry import ToolRegistry
                     _spoken_tool_names = {str(n) for n in ((llm_options or {}).get("tools") or [])}
                     _spoken_tool_names |= {a for a, c in ToolRegistry.TOOL_ALIASES.items() if c in _spoken_tool_names}
+
+                    def clean_stream_reply(text: str) -> str:
+                        # Apply the same policy to whole replies generated after an overlap turn.
+                        retry_filter = StreamingMarkupFilter()
+                        return extract_text_without_tools(
+                            retry_filter.feed(text) + retry_filter.flush(),
+                            strict_bare=True, tool_names=_spoken_tool_names,
+                        ).strip()
+
                     turn_start_time = time.time()  # Track turn latency for call history
                     
                     pipeline_label = getattr(session, 'pipeline_name', None) or 'none'
@@ -21498,7 +21519,7 @@ class Engine:
                         )
                         _SENTENCE_RE = re.compile(r"[.!?]\s+")
                         sentence_buffer = ""
-                        full_response_text = ""
+                        streamed_chars = 0
                         markup_filter = StreamingMarkupFilter()
                         spoken_text = ""  # what actually went to TTS: hidden markup is not a reply
                         first_tts_ts: Optional[float] = None
@@ -21610,10 +21631,12 @@ class Engine:
                                 if token and not session.stage_events.seen_model_output:
                                     session.stage_events.mark("model_output_first", source="provider")
                                 sentence_buffer += markup_filter.feed(token)
-                                full_response_text += token
+                                streamed_chars += len(token or "")
 
                                 match = _SENTENCE_RE.search(sentence_buffer)
-                                if match:
+                                # A period in a bare call's JSON string is not a sentence
+                                # boundary. Keep the object intact for strict filtering at flush.
+                                if match and sentence_buffer.find("{", 0, match.end()) < 0:
                                     split_pos = match.end()
                                     to_speak = extract_text_without_tools(
                                         sentence_buffer[:split_pos], strict_bare=True, tool_names=_spoken_tool_names,
@@ -21672,7 +21695,7 @@ class Engine:
                             except Exception:
                                 pass
                             # Don't return — fall through to serial path below
-                            full_response_text = ""
+                            streamed_chars = 0
                         finally:
                             if tts_stream_task is not None:
                                 if not tts_stream_task.done():
@@ -21685,8 +21708,8 @@ class Engine:
                             except Exception:
                                 pass
 
-                        # full_response_text is cleared on a stream error, which must still fall back to the serial path.
-                        if full_response_text.strip() and spoken_text.strip():
+                        # A stream error clears the count so the serial retry still runs.
+                        if streamed_chars and spoken_text.strip():
                             response_text = spoken_text.strip()
                             _streaming_handled = True
                             append_history(session, "user", transcript_text, history=conversation_history)
@@ -21805,7 +21828,7 @@ class Engine:
                             # Fall through to tool execution below if tool calls were found
                         else:
                             # Streaming produced no speakable text — likely a tool-call-only response.
-                            _stream_hid_markup = bool(full_response_text.strip())
+                            _stream_retry = True
                             _pending_tools = getattr(pipeline.llm_adapter, "_pending_tool_calls_by_call", {}).get(call_id) or []
                             if _pending_tools:
                                 tool_calls = list(_pending_tools)
@@ -21821,7 +21844,7 @@ class Engine:
                                 logger.info(
                                     "Pipeline streaming produced no speakable text; falling to serial path",
                                     call_id=call_id,
-                                    hidden_chars=len(full_response_text),
+                                    hidden_chars=streamed_chars,
                                 )
 
                     # ── Serial path (original) ──
@@ -21852,13 +21875,8 @@ class Engine:
                         else:
                             response_text = (str(llm_result) or "").strip()
                             tool_calls = []
-                        if _stream_hid_markup and response_text:
-                            # The model just leaked markup on this turn: keep it out of the retry's speech as well.
-                            _retry_filter = StreamingMarkupFilter()
-                            response_text = extract_text_without_tools(
-                                _retry_filter.feed(response_text) + _retry_filter.flush(),
-                                strict_bare=True, tool_names=_spoken_tool_names,
-                            ).strip()
+                        if _stream_retry and response_text:
+                            response_text = clean_stream_reply(response_text)
 
                         if response_text and not tool_calls and isinstance(llm_result, LLMResponse):
                             finish_reason = (
@@ -22032,6 +22050,8 @@ class Engine:
                                 else:
                                     response_text = (str(llm_result_retry) or "").strip()
                                     tool_calls = []
+                                if _stream_retry and response_text:
+                                    response_text = clean_stream_reply(response_text)
                                 if tool_calls:
                                     logger.info(
                                         "Dropping tool calls from retry (tools disabled)",
@@ -22062,6 +22082,47 @@ class Engine:
                         _streaming_handled = True
                         if newer_input():
                             return
+
+                    if _stream_retry and response_text and not _streaming_handled:
+                        # The overlap queue already received EOS. Start an independently
+                        # owned source after it drains and record only admitted audio.
+                        def retry_current() -> bool:
+                            return continuation_current("stream-retry")
+
+                        if not retry_current():
+                            return
+                        retry_started = False
+
+                        async def record_retry_start() -> None:
+                            nonlocal retry_started
+                            retry_started = True
+                            append_history(session, "user", transcript_text, history=conversation_history)
+                            append_history(session, "assistant", response_text, history=conversation_history)
+                            session.conversation_history = list(conversation_history)
+                            first_chunk = time.time()
+                            session.turn_latencies_ms.append((first_chunk - turn_start_time) * 1000)
+                            if t_start is not None:
+                                with contextlib.suppress(Exception):
+                                    _TURN_STT_TO_TTS.labels(pipeline_label, provider_label).observe(
+                                        max(0.0, first_chunk - t_start)
+                                    )
+                            await self.session_store.upsert_call(session)
+
+                        try:
+                            await self._stream_pipeline_tts_text(
+                                call_id, session, pipeline, response_text,
+                                owner_check=retry_current, on_first_chunk=record_retry_start,
+                            )
+                        except _PipelinePlaybackInterrupted:
+                            return
+                        except Exception as exc:
+                            session.stage_events.error("reply_spoken", exc)
+                            logger.warning("Pipeline retry speech failed", call_id=call_id, error_type=type(exc).__name__)
+                            return
+                        if not retry_started or not retry_current():
+                            return
+                        _streaming_handled = True
+                        recovery_stream_drained = True
 
                     # Update conversation history (skip if streaming path already did this)
                     if not _streaming_handled:
@@ -22324,18 +22385,6 @@ class Engine:
                             request["id"] = stable_tool_call_id(request.get("id"))
                         requested_ids = {request["id"] for request in tool_calls}
 
-                        def continuation_current(stage: str) -> bool:
-                            # Plain streaming finals have no speech generation. Only actual new input,
-                            # barge-in or loss of the captured call owner retires a continuation.
-                            return (
-                                caller_transcripts == turn_transcripts
-                                and session.pipeline_speech_generation == continuation_speech
-                                and transcript_queue.empty()
-                                and int(getattr(session, "barge_in_count", 0) or 0) == turn_interruptions
-                                and self.session_store.is_current_call(session)
-                                and self._pipeline_output_allowed(call_id, session, stage=stage)
-                            )
-
                         def tool_speech(name, result):
                             spoken = result.get("speak")
                             if isinstance(spoken, str) and normalize_tool_terminal_status(result, name) == "success":
@@ -22400,6 +22449,8 @@ class Engine:
                                 return False
                             next_calls = list(getattr(llm_response, "tool_calls", None) or [])
                             response_text = str(getattr(llm_response, "text", None) or "").strip()
+                            if response_text and (_stream_retry or _streaming_handled):
+                                response_text = clean_stream_reply(response_text)
                             # A repeated invocation has already been handled or is pending in the
                             # caller's original batch. Never replay it or announce an omitted action.
                             pending_calls = []
