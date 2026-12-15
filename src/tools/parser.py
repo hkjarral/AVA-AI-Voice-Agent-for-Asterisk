@@ -147,6 +147,13 @@ def _extract_json_object(text: str, start_index: int) -> Optional[Tuple[str, int
     return None
 
 
+def _is_json_object(text: str) -> bool:
+    try:
+        return isinstance(json.loads(text), dict)
+    except (ValueError, RecursionError):
+        return False
+
+
 def _strip_control_tokens(text: str) -> str:
     """
     Remove common chat-template control tokens that occasionally leak into outputs.
@@ -402,12 +409,14 @@ def parse_tool_calls(response: str) -> List[Dict[str, Any]]:
     return tool_calls
 
 
-def extract_text_without_tools(response: str) -> str:
+def extract_text_without_tools(response: str, *, strict_bare: bool = False) -> str:
     """
     Remove tool call markers from response and return clean text.
     
     Args:
         response: Raw LLM response with potential tool calls
+        strict_bare: Strip a bare "name {...}" only when the braces hold a JSON object, so text such as
+            "the {name} placeholder" is kept (used for streamed speech)
         
     Returns:
         Clean text suitable for TTS
@@ -439,8 +448,9 @@ def extract_text_without_tools(response: str) -> str:
 
     # Remove bare "toolname {json}" blocks (best-effort).
     try:
+        pos = 0
         while True:
-            m = BARE_TOOL_CALL_PREFIX_PATTERN.search(clean)
+            m = BARE_TOOL_CALL_PREFIX_PATTERN.search(clean, pos)
             if not m:
                 break
             json_start = m.start() + (m.group(0).rfind("{"))
@@ -448,6 +458,9 @@ def extract_text_without_tools(response: str) -> str:
             if not extracted:
                 break
             _json_str, json_end = extracted
+            if strict_bare and not _is_json_object(_json_str):
+                pos = json_start + 1  # ordinary text in braces: keep it, look for a real call further on
+                continue
             # Drop from the start of the tool token through the end of JSON.
             clean = clean[: m.start()] + clean[json_end:]
     except Exception:
@@ -550,7 +563,7 @@ class StreamingMarkupFilter:
     def __init__(self) -> None:
         self._buf = ""
         self._close: Optional[str] = None  # inside a block: the tag that ends it
-        self._json: Optional[bool] = None  # inside <tool_call>: does its body start with "{"? (decided once)
+        self._json: Optional[bool] = None  # inside <tool_call>: does its body start with "{" or "[{"? (decided once)
         self._scan: Tuple[int, int, bool, bool, Optional[int]] = _SCAN_START  # resumable JSON scan state
 
     def _tool_json_end(self) -> int:
@@ -572,7 +585,7 @@ class StreamingMarkupFilter:
                     escape = True
                 elif ch == '"':
                     in_string = False
-            elif ch == '"':
+            elif ch == '"' and value_end is None:  # a quote right after a complete value is speech
                 in_string = True
             elif ch == "<" and close.startswith(buf[i:i + len(close)].translate(_ASCII_LOWER)):
                 if len(buf) - i >= len(close):
@@ -601,9 +614,10 @@ class StreamingMarkupFilter:
             if self._close:
                 if self._close == "</tool_call>" and self._json is not False:
                     if self._json is None:
-                        if not self._buf.strip():
-                            break  # only whitespace so far: decide on the first real character
-                        self._json = self._buf.lstrip().startswith("{")
+                        head = "".join(self._buf.split())[:2]  # first two non-space characters
+                        if head in ("", "["):
+                            break  # not enough text yet: decide once the body shows "{", "[{" or anything else
+                        self._json = head[0] == "{" or head == "[{"
                     if self._json:
                         end = self._tool_json_end()
                         if end == -1:

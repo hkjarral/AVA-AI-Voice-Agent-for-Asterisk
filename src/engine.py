@@ -21496,6 +21496,7 @@ class Engine:
                         # Leaked <tool_call>/<think> markup never reaches TTS, even split across chunks.
                         from src.tools.parser import StreamingMarkupFilter, extract_text_without_tools
                         markup_filter = StreamingMarkupFilter()
+                        spoken_text = ""  # what actually went to TTS: hidden markup is not a reply
                         first_tts_ts: Optional[float] = None
 
                         stream_q: asyncio.Queue = asyncio.Queue(maxsize=256)
@@ -21610,15 +21611,17 @@ class Engine:
                                 match = _SENTENCE_RE.search(sentence_buffer)
                                 if match:
                                     split_pos = match.end()
-                                    to_speak = extract_text_without_tools(sentence_buffer[:split_pos]).strip()
+                                    to_speak = extract_text_without_tools(sentence_buffer[:split_pos], strict_bare=True).strip()
                                     sentence_buffer = sentence_buffer[split_pos:]
 
                                     if to_speak:
+                                        spoken_text += to_speak + " "
                                         await _speak(to_speak)
 
                             # Flush remaining sentence buffer
-                            remainder = extract_text_without_tools(sentence_buffer + markup_filter.flush()).strip()
+                            remainder = extract_text_without_tools(sentence_buffer + markup_filter.flush(), strict_bare=True).strip()
                             if remainder:
+                                spoken_text += remainder
                                 await _speak(remainder)
 
                             if tts_stream_task is not None:
@@ -21674,8 +21677,9 @@ class Engine:
                             except Exception:
                                 pass
 
-                        if full_response_text.strip():
-                            response_text = full_response_text.strip()
+                        # full_response_text is cleared on a stream error, which must still fall back to the serial path.
+                        if full_response_text.strip() and spoken_text.strip():
+                            response_text = spoken_text.strip()
                             _streaming_handled = True
                             append_history(session, "user", transcript_text, history=conversation_history)
                             append_history(session, "assistant", response_text, history=conversation_history)

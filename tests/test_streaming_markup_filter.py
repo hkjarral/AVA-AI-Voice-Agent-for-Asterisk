@@ -1,5 +1,5 @@
 import pytest
-from src.tools.parser import StreamingMarkupFilter
+from src.tools.parser import StreamingMarkupFilter, extract_text_without_tools
 
 
 def run(chunks):
@@ -91,6 +91,9 @@ XML_CALL = ('A<tool_call>\n<function=save_message>\n<parameter=details>\n{"room"
 @pytest.mark.parametrize("text", [
     XML_CALL,
     'A<tool_call>[{"name":"x"}, {"name":"y"}]</tool_call>B',
+    'A<tool_call>[{"note":"</tool_call>LEAK"}]</tool_call>B',  # array body: closing tag inside a string
+    'A<tool_call> [ {"note":"</tool_call>LEAK"}]</tool_call>B',
+    'A<tool_call>[note] x</tool_call>B',  # not JSON: ends at the closing tag
     'A<tool_call>{"name":"x","arguments":{}}}\n</tool_call>B',
     'A<tool_call>{"name":"x"}\n{"name":"y"}</tool_call>B',
     'A<tool_call>{"a": "x </tool_call> y"}</tool_call>B',
@@ -123,3 +126,18 @@ def test_long_tool_call_fed_one_char_at_a_time_is_linear():
     out = "".join(f.feed(ch) for ch in text) + f.flush()
     assert out == "Ok."
     assert time.perf_counter() - start < 0.5
+
+
+@pytest.mark.parametrize("speech", ['"Your appointment is booked."', '"Okay.', ' "Hi," she said.'])
+def test_quoted_speech_after_a_complete_tool_json_is_kept(speech):
+    text = '<tool_call>{"name":"x"} ' + speech
+    for chunks in all_two_chunk_splits(text):
+        assert run(chunks) == " " + speech, chunks
+
+
+def test_strict_bare_keeps_ordinary_braces_and_still_strips_real_calls():
+    assert extract_text_without_tools("Use the {name} placeholder.", strict_bare=True) == "Use the {name} placeholder."
+    text = 'Use the {name} field. hangup_call {"name":"hangup_call","arguments":{}} Bye.'
+    assert extract_text_without_tools(text, strict_bare=True) == "Use the {name} field.  Bye."
+    # Non-streaming callers keep the old best-effort behaviour.
+    assert extract_text_without_tools("Use the {name} placeholder.") == "Use  placeholder."

@@ -734,6 +734,49 @@ async def test_streamed_tool_only_turn_checks_ownership_before_first_follow_up_c
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("speech", ["", "One moment. "])
+async def test_streamed_hidden_markup_does_not_delay_the_tool_or_enter_history(monkeypatch, speech):
+    # 500 characters of <think> used to count as reply text: a 40 s wait before the tool ran.
+    class StreamLLM(_ScriptedLLM):
+        supports_streaming = True
+
+        async def generate_stream(self, call_id, transcript, context, options):
+            self._pending_tool_calls_by_call = {call_id: [_call("check_pin", "a")]}
+            yield speech + "<think>" + "x" * 500 + "</think>"
+
+    llm = StreamLLM(LLMResponse(tool_calls=[_call("read_messages", "b")]), LLMResponse(text="One message."))
+    read = _Tool("read_messages", {"status": "success", "message": "One message."})
+    engine, session = await _run(
+        monkeypatch, llm, [_ok_pin(), read], tts_options={"streaming_overlap": True}, real_stream=True, settle=1.5,
+    )
+    try:
+        assert read.calls == [{}]
+        assert all("<think>" not in text for text in _assistant(session))
+        assert _assistant(session)[0] == (speech.strip() or "One message.")
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+async def test_streamed_reply_with_nothing_speakable_falls_back_to_the_serial_reply(monkeypatch):
+    class StreamLLM(_ScriptedLLM):
+        supports_streaming = True
+
+        async def generate_stream(self, call_id, transcript, context, options):
+            yield "<think>checking</think>"
+
+    llm = StreamLLM(LLMResponse(text="Hello there."))
+    engine, session = await _run(
+        monkeypatch, llm, [_ok_pin()], tts_options={"streaming_overlap": True}, real_stream=True,
+    )
+    try:
+        assert len(llm.requests) == 1
+        assert _assistant(session) == ["Hello there."]
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
 async def test_spoken_sibling_is_not_resent_under_a_notification_policy(monkeypatch):
     read = _Tool("read_messages", {"status": "success", "message": "raw mailbox", "speak": "One message."})
     notify = _Tool("notify", {"status": "success", "internal_notification": True, "message": "PRIVATE"})
