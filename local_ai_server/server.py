@@ -1126,6 +1126,8 @@ class LocalAIServer:
             self._llm_tool_capability_meta = await asyncio.to_thread(self._probe_llm_tool_capability)
         else:
             logging.error("❌ Remote LLM not ready (url=%s): %s", client.base_url, health.get("error"))
+            if self.fail_fast:
+                raise RuntimeError(f"Remote LLM not ready: {health.get('error')}")
             self._llm_tool_capability_meta = {
                 "level": "unknown",
                 "source": "remote_unreachable",
@@ -2703,8 +2705,10 @@ class LocalAIServer:
             prompt = self._strip_leading_bos(prompt)
             return self._count_prompt_tokens(prompt)
 
-        # Trim oldest turns until prompt fits.
-        while trimmed_messages and _count_with_system(effective_system, trimmed_messages) > max_prompt_tokens:
+        # Trim oldest turns until prompt fits, but never the newest user turn:
+        # the system prompt is shortened below instead.
+        keep = 1 if new_turn else 0
+        while len(trimmed_messages) > keep and _count_with_system(effective_system, trimmed_messages) > max_prompt_tokens:
             trimmed_messages.pop(0)
             truncated = True
 
@@ -5908,6 +5912,11 @@ class LocalAIServer:
 
         # Record full response for history and emit llm_response event
         llm_response = full_response.strip()
+        nothing_streamed = not llm_response
+        if nothing_streamed:
+            # The LLM failed before its first token (e.g. remote server down):
+            # speak the serial path's fallback so the caller still hears a reply.
+            llm_response = "I'm here to help you. Could you please repeat that?"
         if llm_response:
             # Hangup tool call guardrail (same as serial path)
             if self._text_has_hangup_tool_call(llm_response):
@@ -5932,17 +5941,18 @@ class LocalAIServer:
                     if (m.get("role") or "").strip().lower() == "user"
                 ]
 
-            await self._emit_llm_response(
+            emitted = await self._emit_llm_response(
                 websocket, llm_response, session, request_id,
                 source_mode="llm",
                 generation=generation,
             )
-        else:
-            await self._emit_llm_response(
-                websocket, None, session, request_id,
-                source_mode="llm",
-                generation=generation,
-            )
+            if emitted and nothing_streamed:
+                audio = await self._process_session_tts(llm_response, session)
+                await self._emit_tts_audio(
+                    websocket, audio, session, request_id,
+                    source_mode="full",
+                    generation=generation,
+                )
 
         logging.info(
             "🤖 STREAMING PIPELINE COMPLETE - call_id=%s chunks=%d total_chars=%d",

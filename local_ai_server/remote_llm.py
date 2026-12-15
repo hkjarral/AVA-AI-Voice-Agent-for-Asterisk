@@ -91,6 +91,10 @@ class OpenAICompatibleLLM:
             raise RemoteLLMError(f"remote LLM {path} failed: {describe_error(exc)}") from None
 
     def _body(self, kwargs: Dict[str, Any], **extra: Any) -> Dict[str, Any]:
+        if not self.model:
+            # No LOCAL_LLM_MODEL and startup could not list one: discover it now
+            # (bounded /models call) rather than send model="".
+            self.check_health()
         body: Dict[str, Any] = {"model": self.model}
         body.update({k: kwargs[k] for k in _REQUEST_KEYS if kwargs.get(k) is not None})
         body.update(extra)

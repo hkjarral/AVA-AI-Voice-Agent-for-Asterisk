@@ -136,12 +136,12 @@ def test_config_defaults_unchanged_and_remote_uses_chat_path(monkeypatch):
     assert config.LocalAIConfig.from_env().llm_chat_format == "chatml"
 
 
-def _remote_server(url: str, *, runtime_mode: str = "minimal", api_key: str = ""):
+def _remote_server(url: str, *, runtime_mode: str = "minimal", api_key: str = "", **extra):
     config = _load("config")
     server_mod = _load("server")
     cfg = config.LocalAIConfig(
         runtime_mode=runtime_mode, llm_backend="openai_compatible", llm_base_url=url,
-        llm_remote_model="shared-llm", llm_chat_format="auto", llm_api_key=api_key,
+        llm_remote_model="shared-llm", llm_chat_format="auto", llm_api_key=api_key, **extra,
     )
     return server_mod.LocalAIServer(cfg)
 
@@ -315,3 +315,69 @@ def test_startup_check_stops_its_heartbeat_when_the_remote_is_down():
         return [t for t in asyncio.all_tasks() if t not in before and not t.done()]
 
     assert asyncio.run(run()) == []
+
+
+def test_an_unset_model_is_discovered_before_inference_after_recovery(fake_server):
+    client = _load("remote_llm").OpenAICompatibleLLM("http://127.0.0.1:9", "")
+    assert client.check_health()["ok"] is False and client.model == ""
+    client.base_url = fake_server.url  # the server is up now; no status poll has run
+    client.create_chat_completion(messages=[{"role": "user", "content": "hi"}])
+    assert fake_server.requests[-1][2]["model"] == "shared-llm"
+
+    configured = _load("remote_llm").OpenAICompatibleLLM(fake_server.url, "shared-llm")
+    fake_server.requests.clear()
+    configured.create_chat_completion(messages=[{"role": "user", "content": "hi"}])
+    assert [r[0] for r in fake_server.requests] == ["POST"]  # a configured model needs no /models call
+
+
+def test_streaming_turn_speaks_a_fallback_when_the_remote_is_down(monkeypatch):
+    server = _remote_server("http://127.0.0.1:9", runtime_mode="full")
+    server_mod = _load("server")
+    sent, spoken, emitted = [], [], []
+
+    class _WS:
+        async def send(self, payload):
+            sent.append(json.loads(payload))
+
+    async def fake_tts(text, session):
+        spoken.append(text)
+        return b"audio"
+
+    async def fake_emit(websocket, audio, session, request_id, **kwargs):
+        emitted.append(audio)
+
+    monkeypatch.setattr(server, "_process_session_tts", fake_tts)
+    monkeypatch.setattr(server, "_emit_tts_audio", fake_emit)
+
+    async def run():
+        await server._load_llm_model()
+        session = server_mod.SessionContext(call_id="c1")
+        generation = server._start_output_generation(session)
+        await server._process_full_pipeline_streaming(
+            _WS(), session, None, [{"role": "user", "content": "hi"}], "hi", generation,
+        )
+
+    asyncio.run(run())
+    fallback = "I'm here to help you. Could you please repeat that?"
+    assert [m["text"] for m in sent if m.get("type") == "llm_response"] == [fallback]
+    assert spoken == [fallback] and emitted == [b"audio"]
+
+
+def test_fail_fast_aborts_startup_when_the_remote_is_down():
+    server = _remote_server("http://127.0.0.1:9", runtime_mode="full", fail_fast=True)
+    with pytest.raises(RuntimeError, match="Remote LLM not ready"):
+        asyncio.run(server._load_llm_model())
+
+
+def test_prompt_trimming_keeps_the_newest_user_turn():
+    server = _remote_server("http://127.0.0.1:9", runtime_mode="full")
+    server_mod = _load("server")
+    server.llm_context, server.llm_max_tokens = 512, 64
+    server.llm_system_prompt = "word " * 240  # 1200 chars, over the 384-token history budget alone
+    server.llm_voice_preamble = ""
+    session = server_mod.SessionContext(call_id="c1")
+    session.llm_messages = [{"role": "user", "content": "Earlier question."}, {"role": "assistant", "content": "Earlier answer."}]
+    _, _, truncated, _, chat = server._prepare_llm_prompt(session, "My name is Ada.")
+    assert truncated is True
+    assert [m["content"] for m in chat if m["role"] != "system"] == ["My name is Ada."]
+    assert session.llm_messages == [{"role": "user", "content": "My name is Ada."}]
