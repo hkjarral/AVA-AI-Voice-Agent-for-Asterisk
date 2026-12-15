@@ -98,3 +98,12 @@ XML_CALL = ('A<tool_call>\n<function=save_message>\n<parameter=details>\n{"room"
 def test_result_does_not_depend_on_where_chunks_split(text):
     for chunks in all_two_chunk_splits(text):
         assert run(chunks) == "AB", chunks
+
+
+@pytest.mark.parametrize("text", [
+    'A<tool_call>{"name":"x"</tool_call>B',  # malformed JSON, explicit closing tag
+    'A<tool_call>{} {"note":"</tool_call>LEAK"}</tool_call>B',  # closing tag inside a later object's string
+])
+def test_closing_tag_is_found_outside_json_strings_only(text):
+    for chunks in all_two_chunk_splits(text):
+        assert run(chunks) == "AB", chunks

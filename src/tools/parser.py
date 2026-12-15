@@ -551,24 +551,44 @@ class StreamingMarkupFilter:
         self._close: Optional[str] = None  # inside a block: the tag that ends it
         self._json: Optional[bool] = None  # inside <tool_call>: does its body start with "{"? (decided once)
 
-    def _tool_json_step(self) -> Optional[int]:
-        """JSON-bodied <tool_call>: index where the block ends, -1 to keep waiting, None to fall back to
-        waiting for </tool_call>. The buffer is never trimmed here, so the result doesn't depend on chunking."""
-        start = len(self._buf) - len(self._buf.lstrip())
-        got = _extract_json_object(self._buf, start)
-        if not got:
-            return -1  # JSON still incomplete (a "</tool_call>" inside a string doesn't count)
-        rest = self._buf[got[1]:]
-        after = rest.lstrip()
-        low = after.translate(_ASCII_LOWER)
-        if not after or (len(low) < len(self._close) and self._close.startswith(low)):
-            return -1  # the closing tag may still follow
-        if low.startswith(self._close):
-            return len(self._buf) - len(after) + len(self._close)
-        if after[0] in "{}[],":
-            self._buf = rest  # more JSON-like text: not speech, wait for </tool_call>
-            return None
-        return got[1]  # the model omitted </tool_call>; what follows is speech
+    def _tool_json_end(self) -> int:
+        """JSON-bodied <tool_call>: index where the block ends, or -1 to wait for more text.
+
+        Scans with string and escape tracking, so a "</tool_call>" inside a JSON string never ends the block.
+        It ends at a closing tag outside strings (even after malformed JSON), or right after a complete value
+        when what follows is speech rather than more JSON ({ } [ ] ,) or the closing tag (models do omit it)."""
+        buf, close = self._buf, self._close
+        depth, in_string, escape, value_end = 0, False, False, None
+        i = 0
+        while i < len(buf):
+            ch = buf[i]
+            if in_string:
+                if escape:
+                    escape = False
+                elif ch == "\\":
+                    escape = True
+                elif ch == '"':
+                    in_string = False
+            elif ch == '"':
+                in_string = True
+            elif ch == "<" and buf[i:i + len(close)].translate(_ASCII_LOWER) == close:
+                return i + len(close)
+            elif ch in "{[":
+                depth += 1
+                value_end = None
+            elif ch in "}]":
+                depth -= 1
+                if depth <= 0:
+                    value_end = i + 1
+            elif value_end is not None and not ch.isspace():
+                if ch == ",":
+                    value_end = None
+                elif ch == "<" and close.startswith(buf[i:].translate(_ASCII_LOWER)):
+                    return -1  # the closing tag may still be arriving
+                else:
+                    return value_end  # speech after a complete value
+            i += 1
+        return -1
 
     def feed(self, chunk: str) -> str:
         self._buf += chunk or ""
@@ -581,13 +601,11 @@ class StreamingMarkupFilter:
                             break  # only whitespace so far: decide on the first real character
                         self._json = self._buf.lstrip().startswith("{")
                     if self._json:
-                        step = self._tool_json_step()
-                        if step == -1:
+                        end = self._tool_json_end()
+                        if end == -1:
                             break
-                        if step is not None:
-                            self._buf, self._close, self._json = self._buf[step:], None, None
-                            continue
-                        self._json = False
+                        self._buf, self._close, self._json = self._buf[end:], None, None
+                        continue
                 low = self._buf.translate(_ASCII_LOWER)
                 end = low.find(self._close)
                 if end == -1:
