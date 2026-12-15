@@ -626,6 +626,39 @@ class TestSummaryGeneration:
         assert diagnostics["summary_status"] == "ok"
 
     @pytest.mark.asyncio
+    async def test_failed_summary_keeps_delivery_and_redacts_errors(
+        self, context_with_history, monkeypatch, caplog
+    ):
+        openai = pytest.importorskip("openai")
+        monkeypatch.setenv("OPENAI_API_KEY", "synthetic")
+        client = AsyncMock()
+        client.base_url = "https://api.openai.com/v1/"
+        client.chat.completions.create.side_effect = RuntimeError("private-provider-details")
+        monkeypatch.setattr(openai, "AsyncOpenAI", MagicMock(return_value=MagicMock(
+            __aenter__=AsyncMock(return_value=client), __aexit__=AsyncMock()
+        )))
+        tool = GenericWebhookTool(WebhookConfig(
+            name="failed_summary",
+            url="https://hooks.example.invalid/test",
+            generate_summary=True,
+            payload_template='{"summary": {summary_json}}',
+        ))
+        response = AsyncMock(status=204)
+        response.text = AsyncMock(return_value="")
+        request_cm = MagicMock(__aenter__=AsyncMock(return_value=response), __aexit__=AsyncMock())
+        session = MagicMock(request=MagicMock(return_value=request_cm))
+        with patch("aiohttp.ClientSession") as factory:
+            factory.return_value.__aenter__.return_value = session
+            await tool.execute(context_with_history)
+        client.chat.completions.create.assert_awaited_once()
+        session.request.assert_called_once()
+        assert json.loads(session.request.call_args.kwargs["data"])["summary"] == ""
+        diagnostics = tool.get_last_result(context_with_history.call_id)
+        assert diagnostics["summary_model"] == "gpt-6-luna"
+        assert diagnostics["summary_status"] == "error"
+        assert "private-provider-details" not in caplog.text + str(diagnostics)
+
+    @pytest.mark.asyncio
     async def test_summary_empty_history_returns_empty(self):
         """Test that empty conversation history returns empty summary."""
         config = WebhookConfig(

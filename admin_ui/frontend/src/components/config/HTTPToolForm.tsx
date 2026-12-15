@@ -113,7 +113,7 @@ interface SummaryProviderOption {
     credential_required: boolean;
     credential_configured: boolean;
     ready: boolean;
-    readiness: 'ready' | 'disabled' | 'credential_missing';
+    readiness: 'ready' | 'disabled' | 'credential_missing' | 'invalid_endpoint';
     legacy?: boolean;
 }
 
@@ -438,7 +438,11 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                 !legacySummaryProvider?.ready &&
                 !legacySummaryUnchanged
             ) {
-                toast.error('Configure OPENAI_API_KEY for the legacy summary provider first');
+                toast.error(
+                    legacySummaryProvider?.readiness === 'invalid_endpoint'
+                        ? 'Check OPENAI_BASE_URL for the legacy summary provider'
+                        : 'Configure OPENAI_API_KEY for the legacy summary provider first'
+                );
                 return;
             }
             if (committedToolForm.summary_provider && !selected?.ready) {
@@ -505,6 +509,7 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
     const summaryProviderLabel = (provider: SummaryProviderOption) => {
         const identity = `${provider.label}${provider.model ? ` — ${provider.model}` : ''}`;
         if (provider.enabled === false) return `${identity} — disabled`;
+        if (provider.readiness === 'invalid_endpoint') return `${identity} — invalid endpoint`;
         if (!provider.credential_configured) return `${identity} — API key missing`;
         return `${identity} — ready`;
     };
@@ -1958,11 +1963,13 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                                                             : selectedSummaryProvider.enabled ===
                                                                 false
                                                               ? 'Provider is disabled'
-                                                              : 'API key is not configured'}
+                                                              : selectedSummaryProvider.readiness === 'invalid_endpoint'
+                                                                ? 'Check OPENAI_BASE_URL for the legacy summary provider'
+                                                                : 'API key is not configured'}
                                                     </p>
                                                     <p className="mt-0.5 opacity-90">
                                                         {selectedSummaryProvider.legacy
-                                                            ? 'This existing webhook will continue using OPENAI_API_KEY and gpt-4o-mini until you choose another provider.'
+                                                            ? `This existing webhook uses OPENAI_API_KEY${selectedSummaryProvider.model ? ` and ${selectedSummaryProvider.model}` : ''} until you choose another provider.`
                                                             : selectedSummaryProvider.ready
                                                               ? `Summaries will use ${selectedSummaryProvider.label}${selectedSummaryProvider.model ? ` (${selectedSummaryProvider.model})` : ''}.`
                                                               : 'Open the Providers page to enable this provider or configure its credential.'}

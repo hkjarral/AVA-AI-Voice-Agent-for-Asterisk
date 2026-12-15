@@ -134,9 +134,12 @@ func (v *Validator) validateProviderConfig(provider string, config map[string]in
 	switch provider {
 	case "openai_realtime":
 		if model, ok := config["model"].(string); ok {
-			if model == "gpt-realtime" || model == "gpt-realtime-mini" {
+			switch model {
+			case "gpt-realtime-2.1", "gpt-realtime-2.1-mini", "gpt-realtime-2", "gpt-realtime-1.5":
 				result.Passed = append(result.Passed, fmt.Sprintf("OpenAI model '%s' valid", model))
-			} else {
+			case "gpt-realtime", "gpt-realtime-mini":
+				result.Warnings = append(result.Warnings, fmt.Sprintf("OpenAI model %q retires January 20, 2027. Verify access to a current Realtime model.", model))
+			default:
 				result.Warnings = append(result.Warnings, fmt.Sprintf("OpenAI model '%s' may be outdated", model))
 			}
 		}

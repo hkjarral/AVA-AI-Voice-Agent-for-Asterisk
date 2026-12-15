@@ -15,6 +15,7 @@ import json
 import time
 import uuid
 import wave
+from datetime import datetime, timezone
 from io import BytesIO
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Callable, Dict, Iterable, List, Optional
@@ -30,7 +31,7 @@ from ..audio import (
     resolve_output_resampler_policy,
 )
 from ..config import AppConfig, OpenAIProviderConfig, resolve_openai_tts_transport
-from ..utils.provider_catalog import provider_default
+from ..utils.provider_catalog import provider_default, provider_models
 from ..logging_config import get_logger
 from .base import LLMComponent, STTComponent, TTSComponent, LLMResponse
 from .openai_realtime_tts import RealtimeTTSPool
@@ -46,6 +47,16 @@ HOSTED_LLM_HOSTS = ("api.openai.com", "api.groq.com", "openrouter.ai", "api.toge
 
 
 # Shared helpers -----------------------------------------------------------------
+
+def _speech_retry_available(url: str) -> bool:
+    # Compatible gateways own their own model lifecycle. A Realtime model
+    # cannot be POSTed to the Speech endpoint or silently change transports.
+    if _url_host(url) != "api.openai.com":
+        return True
+    cutoff = next((m.get("shutdown_date") for m in provider_models("openai", "tts")
+                   if m["id"] == "tts-1"), None)
+    return bool(cutoff and datetime.now(timezone.utc).date().isoformat() < cutoff)
+
 
 def _url_host(url: str) -> str:
     try:
@@ -1312,9 +1323,10 @@ class OpenAITTSAdapter(TTSComponent):
         status, data, body = await _post_tts(payload)
         if status >= 400:
             body_lower = (body or "").lower()
-            # Some OpenAI accounts do not have access to all TTS models. If we hit an invalid model error,
-            # retry with the broadly-available `tts-1` to avoid silent-call failures (e.g., greeting).
-            if status == 400 and "invalid model" in body_lower and payload.get("model") != "tts-1":
+            if (
+                status == 400 and "invalid model" in body_lower
+                and payload.get("model") != "tts-1" and _speech_retry_available(url)
+            ):
                 logger.warning(
                     "OpenAI TTS model rejected; retrying with tts-1",
                     call_id=call_id,

@@ -248,7 +248,7 @@ describe('HTTPToolForm editor colors', () => {
                     key: '',
                     label: 'OpenAI (legacy default)',
                     type: 'openai',
-                    model: 'gpt-4o-mini',
+                    model: 'gpt-6-luna',
                     enabled: true,
                     credential_required: true,
                     credential_configured: true,
@@ -278,13 +278,13 @@ describe('HTTPToolForm editor colors', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Edit legacy_hook' }));
         await waitFor(() =>
             expect(screen.getByLabelText('Summary Provider')).toHaveTextContent(
-                'OpenAI (legacy default) — gpt-4o-mini — ready'
+                'OpenAI (legacy default) — gpt-6-luna — ready'
             )
         );
         expect(screen.getByRole('status')).toHaveTextContent(
             'API key configured — provider is ready'
         );
-        expect(screen.getByRole('status')).toHaveTextContent('OPENAI_API_KEY');
+        expect(screen.getByRole('status')).toHaveTextContent('OPENAI_API_KEY and gpt-6-luna');
 
         fireEvent.change(screen.getByLabelText('Summary Prompt'), {
             target: { value: 'Create a {max_words}-word CRM summary.' },

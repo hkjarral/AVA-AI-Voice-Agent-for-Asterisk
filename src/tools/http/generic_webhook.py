@@ -45,6 +45,7 @@ def _now_iso() -> str:
 
 from src.tools.base import PostCallTool, ToolDefinition, ToolCategory, ToolPhase
 from src.tools.context import PostCallContext
+from src.utils.provider_catalog import webhook_summary_model
 from src.tools.http.template import TemplateError, render_body, render_headers, render_template, render_url
 from src.tools.http.debug_trace import (
     BODY_CAPABLE_HTTP_METHODS,
@@ -579,14 +580,12 @@ class GenericWebhookTool(PostCallTool):
                 return "", None
 
             async with openai.AsyncOpenAI(api_key=api_key) as client:
-                native_openai = str(client.base_url).rstrip("/") == "https://api.openai.com/v1"
+                model = webhook_summary_model(str(client.base_url))
                 completion_options: Dict[str, Any]
-                if native_openai:
-                    model = "gpt-6-luna"
+                if model == "gpt-6-luna":
                     completion_options = {"max_completion_tokens": 200, "reasoning_effort": "none"}
                 else:
                     # The SDK may be using an operator's OPENAI_BASE_URL.
-                    model = "gpt-4o-mini"
                     completion_options = {"max_tokens": 200, "temperature": 0.3}
 
                 response = await client.chat.completions.create(
@@ -606,7 +605,7 @@ class GenericWebhookTool(PostCallTool):
             return summary, model
 
         except Exception as e:
-            logger.warning(f"Failed to generate summary: {self.config.name} error={e}")
+            logger.warning("Failed to generate webhook summary for %s (%s)", self.config.name, type(e).__name__)
             return "", model
 
 def create_webhook_tool(name: str, config_dict: Dict[str, Any]) -> GenericWebhookTool:
