@@ -227,3 +227,16 @@ async def test_saved_summary_catalog(case, tmp_path, monkeypatch):
         option, = matches
         assert option["readiness"] == case["admin"]
         assert option["ready"] is (case["admin"] == "ready")
+
+
+@pytest.mark.parametrize("patch", [{"use_vertex_ai": True}, {"thinking_level": "medium"}])
+def test_gemini_4_invalid_modes_are_rejected_on_admin_save(monkeypatch, tmp_path, patch):
+    previous = {"default_provider": "google_live", "providers": {"google_live": {"llm_model": "gemini-3.8-live"}}}
+    monkeypatch.setattr(config_api.settings, "ENV_PATH", str(tmp_path / ".env"))
+    monkeypatch.setattr(config_api, "_read_merged_config_dict", lambda: deepcopy(previous))
+    desired = deepcopy(previous)
+    desired["providers"]["google_live"].update(llm_model="models/gemini-4-live", response_modalities="audio")
+    config_api._validate_ai_agent_config(yaml.safe_dump(desired))
+    desired["providers"]["google_live"].update(patch)
+    with pytest.raises(HTTPException, match="providers.google_live.settings"):
+        config_api._validate_ai_agent_config(yaml.safe_dump(desired))

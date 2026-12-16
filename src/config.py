@@ -646,7 +646,7 @@ class GoogleProviderConfig(CloudConnectionConfig, ProviderSettingsModel):
     vad_start_of_speech_sensitivity: Optional[str] = Field(default="START_SENSITIVITY_HIGH")
     vad_prefix_padding_ms: int = Field(default=20, ge=0)
     vad_silence_duration_ms: int = Field(default=500, ge=0)
-    # Gemini 3.8 Live: let its server-side VAD hear the caller during playback.
+    # Gemini 3.8 and 4 Live share the original server-side VAD switch.
     # Disable to restore the legacy silence-gated behavior without changing 2.5.
     full_duplex_barge_in_3_8: bool = Field(default=True)
 
@@ -712,6 +712,17 @@ class GoogleProviderConfig(CloudConnectionConfig, ProviderSettingsModel):
     playback_prefill_ms: int = Field(default=0, ge=0, le=3000)
     vertex_project: Optional[str] = None  # GCP project ID (GOOGLE_CLOUD_PROJECT)
     vertex_location: str = Field(default="us-central1")  # GCP region (GOOGLE_CLOUD_LOCATION)
+
+    @model_validator(mode="after")
+    def validate_google_live_mode(self):
+        # Validate at Admin save and engine load, before a call needs this provider.
+        if self.llm_model.strip().removeprefix("models/") == "gemini-4-live":
+            if self.use_vertex_ai:
+                raise ValueError("Gemini 4 Live is qualified only for the Developer API")
+            if self.thinking_level:
+                raise ValueError("Gemini 4 Live supports fast mode only in AVA. Omit thinking_level.")
+            self.response_modalities = "audio"
+        return self
 
 
 class GroqSTTProviderConfig(ProviderSettingsModel):

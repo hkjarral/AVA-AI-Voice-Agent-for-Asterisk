@@ -390,6 +390,7 @@
     "google_live": {
       "sources": [
         "https://aistudio.google.com/docs/live-api/capabilities",
+        "https://aistudio.google.com/docs/models/gemini-4-live",
         "https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-8-live",
         "https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/2-5-flash-live-api"
       ],
@@ -403,6 +404,11 @@
             "id": "gemini-3.8-live",
             "label": "Gemini 3.8 Live (GA)",
             "api": "both"
+          },
+          {
+            "id": "gemini-4-live",
+            "label": "Gemini 4 Live (fast mode)",
+            "api": "developer"
           },
           {
             "id": "gemini-3.8-live-extended-thinking",

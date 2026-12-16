@@ -63,7 +63,7 @@ export function BargeInFields({config, updateBargeInConfig}: {config: ReturnType
                                 type="number"
                                 value={bargeInConfig.post_tts_end_protection_ms ?? 250}
                                 onChange={(e) => updateBargeInConfig('post_tts_end_protection_ms', parseInt(e.target.value))}
-                                tooltip="Suppress caller input briefly after agent playback to reject echo tails. Zero disables the guard; longer values can clip an early reply. Google with engine-managed gating sends silence and credits the transport quiet tail. Gemini 3.8 full-duplex and other native continuous-input providers keep real caller audio."
+                                tooltip="Suppress caller input briefly after agent playback to reject echo tails. Zero disables the guard. Longer values can clip an early reply. Google with engine-managed gating sends silence and counts the quiet time after playback. Gemini 3.8 and 4 in full-duplex mode keep receiving caller audio and use Google to confirm interruptions. Other continuous-input providers also keep receiving audio."
                             /><p id="barge-protection-hint" className="mt-1 text-xs text-muted-foreground">Increase if you see immediate re-triggers after TTS ends (200-600ms typical)</p></div>
                             <div><FormInput aria-describedby="barge-suppress-hint"
                                 label="Provider Output Suppress (ms)"

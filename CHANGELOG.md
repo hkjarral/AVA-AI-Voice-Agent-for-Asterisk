@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Offer Gemini 4 Live fast mode on the Google Developer API with audio-only replies, full-duplex interruption and scheduled tool calls. Existing model choices and defaults stay in place. Thanks to @phloya for the call measurements and migration report (#979).
+
 ### Changed
 
 - Use GPT-6 Luna for native OpenAI webhook summaries and CLI diagnosis. Keep custom webhook endpoints on their existing request format. Thanks to @Anandb71 for the webhook migration and SDK tests (#1005).
@@ -14,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Let Google confirm interruptions during full-duplex playback so a local speech event alone cannot cut off the greeting. Finish the current Gemini 4 farewell before disconnecting (#979).
 - Keep hidden reasoning and tool-call markup out of streamed speech and call history. Give a retry its own playback queue when the first reply contains only hidden text. Thanks to @olliemaller (#1038).
 - Keep the knowledge vault available after a device number change when the directory inode and private marker still match. Interrupted first use without a marker still requires the original device. Thanks to @olliemaller (#1029).
 - Allow a fresh backup after restoring remapped local volumes when the completed recovery records and installed Compose mounts agree. Keep the private restore records alongside the installation (#1027, #1039). Thanks to @pcbeingused33.

@@ -108,7 +108,7 @@ record for subsequent reviews and keep operational details private.
 
 The optional targeted Codex workflow requires the `OPENAI_API_KEY` repository
 secret and a `CODEX_REVIEW_MODEL` repository variable naming a Responses API model
-available to that key's project (currently `gpt-5`). It is an advisory, bounded
+available to that key's project (currently `gpt-6-luna`). It is an advisory, bounded
 **diff-only** review, not a test run or whole-repository/caller-lifecycle review.
 The model receives public PR changes as data through the OpenAI Responses API,
 with tools disabled and response storage disabled. It cannot execute PR code,

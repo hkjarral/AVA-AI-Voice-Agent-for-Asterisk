@@ -305,3 +305,47 @@ async def test_silence_output_end_does_not_start_counting_while_input_is_active(
         assert state.deadline == clock[0] + 2
     finally:
         await watchdog.stop(state.call_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("duration,expected_phase", [(0.5, "grace"), (1.2, "waiting")])
+async def test_google_duplex_warning_tracks_talkdetect_without_flushing_playback(duration, expected_phase):
+    engine = Engine.__new__(Engine)
+    engine.config = SimpleNamespace(barge_in=SimpleNamespace(enabled=True))
+    engine._apply_barge_in_action = AsyncMock()
+
+    async def announce(call_id, _message, purpose):
+        assert purpose == "final"
+        clock[0] += 2
+        event = {"channel": {"id": call_id}}
+        await engine._handle_channel_talking_started(event)
+        clock[0] += duration
+        await engine._handle_channel_talking_finished(event)
+        return True
+
+    watchdog, state, clock, hangup = await clocked_call("duplex-warning", announce=announce)
+    engine.no_input_watchdog = watchdog
+    session = CallSession(call_id=state.call_id, caller_channel_id=state.call_id, provider_name="google_live")
+    session.tts_playing = True
+    session.tts_started_ts = 1
+    session.audio_capture_enabled = False
+    engine.session_store = SimpleNamespace(
+        get_by_channel_id=AsyncMock(return_value=session), get_by_call_id=AsyncMock(return_value=session),
+    )
+    engine._call_providers = {state.call_id: SimpleNamespace(uses_full_duplex_barge_in=lambda: True)}
+    try:
+        state.check_ins = 1
+        await watchdog._finish_for_no_input(state)
+        hangup.assert_not_awaited()
+        engine._apply_barge_in_action.assert_not_awaited()
+        assert state.phase == expected_phase
+        assert not state.input_active
+        assert state.deadline == pytest.approx(clock[0] + 15)
+        if expected_phase == "waiting":
+            assert state.check_ins == 0
+            assert state.last_activity_source == "asterisk:talk_detect"
+        else:
+            assert state.check_ins == 1
+            assert state.final_announced
+    finally:
+        await watchdog.stop(state.call_id)

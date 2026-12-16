@@ -177,8 +177,10 @@ class GoogleLiveProvider(AIProviderInterface):
     DEFAULT_LIVE_MODEL = provider_default("google_live", "llm_model")
     GEMINI_3_8_LIVE_MODEL = "gemini-3.8-live"
     GEMINI_3_8_THINKING_MODEL = "gemini-3.8-live-extended-thinking"
-    GEMINI_3_8_MODELS = frozenset({GEMINI_3_8_LIVE_MODEL, GEMINI_3_8_THINKING_MODEL})
-    GEMINI_3_8_NON_BLOCKING_TOOLS = frozenset({"check_extension_status"})
+    GEMINI_4_LIVE_MODEL = "gemini-4-live"
+    # Explicit model IDs only. Translate and future variants have different protocols.
+    DUPLEX_LIVE_MODELS = frozenset({GEMINI_3_8_LIVE_MODEL, GEMINI_3_8_THINKING_MODEL, GEMINI_4_LIVE_MODEL})
+    LIVE_NON_BLOCKING_TOOLS = frozenset({"check_extension_status"})
     TOOL_DRAIN_GRACE_SEC = 2.0
     LEGACY_LIVE_MODEL_MAP = {
         # Older preview aliases that are no longer preferred.
@@ -186,9 +188,9 @@ class GoogleLiveProvider(AIProviderInterface):
     }
 
     def uses_full_duplex_barge_in(self) -> bool:
-        """Only 3.8 opts into provider-owned interruption during playback."""
+        """Respect the original 3.8 rollback flag on every full-duplex Live model."""
         return bool(
-            self._normalize_model_name(self.config.llm_model) in self.GEMINI_3_8_MODELS
+            self._normalize_model_name(self.config.llm_model) in self.DUPLEX_LIVE_MODELS
             and getattr(self.config, "full_duplex_barge_in_3_8", True)
         )
 
@@ -205,7 +207,7 @@ class GoogleLiveProvider(AIProviderInterface):
                 return ToolExecutionBehavior.BLOCKING, ToolResponseScheduling.WHEN_IDLE
         # The built-in status lookup is safe before registry initialization.
         # Every other unresolved name stays BLOCKING.
-        if tool_name in self.GEMINI_3_8_NON_BLOCKING_TOOLS:
+        if tool_name in self.LIVE_NON_BLOCKING_TOOLS:
             return ToolExecutionBehavior.NON_BLOCKING, ToolResponseScheduling.WHEN_IDLE
         return ToolExecutionBehavior.BLOCKING, ToolResponseScheduling.WHEN_IDLE
 
@@ -691,6 +693,8 @@ class GoogleLiveProvider(AIProviderInterface):
                     continue
 
                 # Audio has been idle long enough; treat as end-of-response.
+                if self._hangup_after_response and self._normalize_model_name(self.config.llm_model) == self.GEMINI_4_LIVE_MODEL:
+                    self._terminal_audio_cutoff_after_tool = True
                 had_audio = bool(self._hangup_fallback_audio_started)
                 if self._in_audio_burst:
                     if self.long_audio_playback_enabled:
@@ -888,7 +892,7 @@ class GoogleLiveProvider(AIProviderInterface):
             self._allowed_tools = []
 
         effective_model = self._normalize_model_name(self.config.llm_model)
-        self._validate_thinking_configuration(self._allowed_tools)
+        self._validate_live_mode(self._allowed_tools)
         logger.info(
             "Starting Google Live session",
             call_id=call_id,
@@ -999,7 +1003,6 @@ class GoogleLiveProvider(AIProviderInterface):
                 )
                 raise ValueError("GOOGLE_API_KEY is required for Google Live provider")
 
-            api_key_preview = f"{api_key[:8]}...{api_key[-4:]}" if len(api_key) > 12 else "<too_short>"
             endpoint = (self.config.websocket_endpoint or "").strip()
             if not endpoint:
                 endpoint = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
@@ -1011,7 +1014,6 @@ class GoogleLiveProvider(AIProviderInterface):
                 "Connecting to Google Live API",
                 call_id=call_id,
                 endpoint=endpoint,
-                api_key_preview=api_key_preview,
             )
             ws_url = f"{endpoint}?key={api_key}"
 
@@ -1120,8 +1122,12 @@ class GoogleLiveProvider(AIProviderInterface):
             return GoogleLiveProvider.DEFAULT_LIVE_MODEL
         return m
 
-    def _validate_thinking_configuration(self, tool_names) -> None:
-        if self._normalize_model_name(self.config.llm_model) != self.GEMINI_3_8_THINKING_MODEL:
+    def _validate_live_mode(self, tool_names) -> None:
+        model = self._normalize_model_name(self.config.llm_model)
+        if model == self.GEMINI_4_LIVE_MODEL:
+            # Recheck mutable settings immediately before opening or sending setup.
+            self.config.validate_google_live_mode()
+        if model != self.GEMINI_3_8_THINKING_MODEL:
             return
         if self.config.use_vertex_ai:
             raise ValueError("Gemini Live Extended Thinking is qualified only for the Developer API")
@@ -1133,13 +1139,13 @@ class GoogleLiveProvider(AIProviderInterface):
         """Send session setup message to Gemini Live API."""
         # Use instructions from config (like OpenAI Realtime pattern)
         system_prompt = self.config.instructions
-        self._validate_thinking_configuration((context or {}).get("tools") or [])
+        self._validate_live_mode((context or {}).get("tools") or [])
 
         response_modalities = self._normalize_response_modalities(self.config.response_modalities)
         model_name = self._normalize_model_name(self.config.llm_model)
-        is_gemini_3_8 = model_name in self.GEMINI_3_8_MODELS
-        if is_gemini_3_8 and response_modalities != ["AUDIO"]:
-            logger.warning("Gemini 3.8 Live supports AUDIO responses only; overriding response modalities", call_id=self._call_id)
+        duplex_protocol = model_name in self.DUPLEX_LIVE_MODELS
+        if duplex_protocol and response_modalities != ["AUDIO"]:
+            logger.warning("Overriding Live response modalities to AUDIO only", model=model_name, call_id=self._call_id)
             response_modalities = ["AUDIO"]
 
         # Build generation config from configurable parameters
@@ -1184,7 +1190,7 @@ class GoogleLiveProvider(AIProviderInterface):
             try:
                 # Use format_tools() with filtered tool list from context
                 tools = self._tool_adapter.format_tools(tool_names)
-                if is_gemini_3_8:
+                if duplex_protocol:
                     # Shared tool metadata is fail-closed to BLOCKING. Currently
                     # only read-only extension status explicitly opts in.
                     for tool in tools:
@@ -1802,7 +1808,7 @@ class GoogleLiveProvider(AIProviderInterface):
             )
             if (
                 self._normalize_model_name(self.config.llm_model)
-                in self.GEMINI_3_8_MODELS
+                in self.DUPLEX_LIVE_MODELS
                 or has_non_blocking
             ):
                 self._schedule_tool_calls(data)
@@ -1850,9 +1856,25 @@ class GoogleLiveProvider(AIProviderInterface):
             self._last_audio_out_monotonic = None
             self._hangup_fallback_wait_logged = False
 
+    def claim_buffered_interruption(self, response_id: int) -> bool:
+        """Accept caller speech once, for the generated response still draining."""
+        if (not self.long_audio_playback_enabled or not self.uses_full_duplex_barge_in()
+                or self._closing or self._closed or self._long_audio_failed
+                or self._in_audio_burst or self._hangup_after_response
+                or self._terminal_audio_cutoff_after_tool
+                or not response_id or response_id == self._locally_interrupted_response_id
+                or not (response_id == self._audio_response_id == self._playback_response_id
+                        == self._playback_completed_response_id)):
+            return False
+        self._mark_local_interruption()
+        return True
+
     async def handle_local_barge_in(self):
         if not self.long_audio_playback_enabled or self.uses_full_duplex_barge_in():
             return
+        self._mark_local_interruption()
+
+    def _mark_local_interruption(self):
         # Acknowledgment can arrive after the local flush. An old protocol
         # boundary must not commit terminal intent during that interval.
         self._locally_interrupted_response_id = self._audio_response_id
@@ -1974,13 +1996,18 @@ class GoogleLiveProvider(AIProviderInterface):
             if text:
                 try:
                     if self.on_event:
-                        await self.on_event(
-                            {
-                                "type": "CallerSpeechStarted",
-                                "call_id": self._call_id,
-                                "provider": self.provider_event_name(),
-                            }
-                        )
+                        activity = {
+                            "type": "CallerSpeechStarted",
+                            "call_id": self._call_id,
+                            "provider": self.provider_event_name(),
+                        }
+                        # Google may finish generating before local playback ends.
+                        # Bind speech evidence to this response before yielding.
+                        if (self.long_audio_playback_enabled and self.uses_full_duplex_barge_in()
+                                and not self._in_audio_burst and not content.get("interrupted")
+                                and any(ch.isalnum() for ch in text)):
+                            activity["google_drain_response_id"] = self._audio_response_id
+                        await self.on_event(activity)
                 except Exception:
                     logger.debug("Failed to emit caller speech activity", call_id=self._call_id, exc_info=True)
                 # If we armed a heuristic cleanup_after_tts fallback (no toolCall), cancel it when the
@@ -2296,7 +2323,7 @@ class GoogleLiveProvider(AIProviderInterface):
         epoch = self._output_prefill_epoch
         response_id = self._audio_response_id
         try:
-            # A terminal tool call after Gemini 3.8's spoken farewell can
+            # A terminal tool call after Gemini Live's spoken farewell can
             # produce an additional model continuation. Keep already queued
             # farewell audio, but never enqueue that post-hangup speech.
             if self._terminal_audio_cutoff_after_tool or self._closing or self._closed:
@@ -2408,7 +2435,8 @@ class GoogleLiveProvider(AIProviderInterface):
                 self._stage_audio.start_audio()
                 self._in_audio_burst = True
                 self._output_prefill_ready = not self.config.playback_prefill_ms
-                if self.long_audio_playback_enabled:
+                if (self.long_audio_playback_enabled
+                        or self._normalize_model_name(self.config.llm_model) == self.GEMINI_4_LIVE_MODEL):
                     self._audio_response_id += 1
                 response_id = self._audio_response_id
             
@@ -2533,6 +2561,14 @@ class GoogleLiveProvider(AIProviderInterface):
 
         if had_audio:
             if response_id == self._audio_response_id:
+                if (turn_was_assistant and self._hangup_after_response
+                        and self._normalize_model_name(self.config.llm_model) == self.GEMINI_4_LIVE_MODEL):
+                    # Either the idle watchdog or this boundary owns completion.
+                    # Claim it before AgentAudioDone awaits the transport drain.
+                    if self._terminal_audio_cutoff_after_tool:
+                        return
+                    self._terminal_audio_cutoff_after_tool = True
+                    self._hangup_fallback_emitted = True
                 self._in_audio_burst = False
             if self.on_event:
                 await self.on_event(
@@ -2611,12 +2647,23 @@ class GoogleLiveProvider(AIProviderInterface):
             # Stop the watchdog from double-firing.
             self._hangup_fallback_emitted = True
 
-    async def _handle_tool_call(self, data: Dict[str, Any]) -> None:
+    def _audio_origin(self) -> Tuple[int, int, bool]:
+        # Local and server interruptions invalidate prefill even when a
+        # subsequent turnComplete has already consumed the queued generation.
+        return self._audio_response_id, self._output_prefill_epoch, self._in_audio_burst
+
+    async def _handle_tool_call(
+        self, data: Dict[str, Any], *, audio_origin: Optional[Tuple[int, int, bool]] = None,
+    ) -> None:
         """Handle toolCall message."""
         owner_call_id = self._call_id
         if self._closing or self._closed or self._long_audio_transport_failed or not owner_call_id:
             return
         tool_call = data.get("toolCall", {})
+        # Tool execution and result recording yield to the receive loop.
+        # Match any retained generation by its original response, never by
+        # the mere presence of earlier audio in the queue.
+        origin_response_id, origin_epoch, origin_had_audio = audio_origin or self._audio_origin()
         func_name = None
         func_args: Dict[str, Any] = {}
         call_id = None
@@ -2744,18 +2791,31 @@ class GoogleLiveProvider(AIProviderInterface):
                         )
 
                 # Send tool response (camelCase per official API)
-                # Older Vertex models reject id (AAVA-191), but 3.8 requires
+                # Older Vertex models reject id (AAVA-191), but duplex Live requires
                 # matching the server's function-call id on both API surfaces.
                 safe_result = self._build_tool_response_payload(func_name, result)
                 use_vertex = getattr(self, '_vertex_active', getattr(self.config, 'use_vertex_ai', False))
-                is_gemini_3_8 = self._normalize_model_name(self.config.llm_model) in self.GEMINI_3_8_MODELS
+                model = self._normalize_model_name(self.config.llm_model)
+                duplex_protocol = model in self.DUPLEX_LIVE_MODELS
+                spoken_farewell = self._in_audio_burst
+                if func_name == "hangup_call" and model == self.GEMINI_4_LIVE_MODEL:
+                    # A later burst may belong to the caller's replacement turn.
+                    # Only retain the initiating burst while its epoch survives.
+                    spoken_farewell = (
+                        origin_epoch == self._output_prefill_epoch
+                        and origin_response_id == self._audio_response_id
+                        and (origin_had_audio or any(
+                            turn["response_id"] == origin_response_id and not turn["interrupted"]
+                            for turn in self._generated_audio_turns
+                        ))
+                    )
                 terminal_after_spoken_farewell = bool(
                     func_name == "hangup_call"
                     and result.get("will_hangup")
-                    and is_gemini_3_8
-                    and self._in_audio_burst
+                    and duplex_protocol
+                    and spoken_farewell
                 )
-                if is_gemini_3_8:
+                if duplex_protocol:
                     if not safe_result:
                         safe_result = {"status": "error", "message": "Tool returned no result; do not retry automatically."}
                     else:
@@ -2765,14 +2825,23 @@ class GoogleLiveProvider(AIProviderInterface):
                     behavior, scheduling = self._tool_policy(func_name or "")
                     if behavior == ToolExecutionBehavior.NON_BLOCKING:
                         safe_result["scheduling"] = scheduling.value
-                if terminal_after_spoken_farewell:
+                drain_farewell = terminal_after_spoken_farewell and model == self.GEMINI_4_LIVE_MODEL
+                if drain_farewell:
+                    # Gemini 4 can call hangup_call while the first words are
+                    # still streaming. Keep this turn open through turnComplete
+                    # and count the audio already received for the idle fallback.
+                    self._hangup_fallback_audio_started = True
+                    self._last_audio_out_monotonic = self._last_audio_out_monotonic or time.monotonic()
+                    safe_result.pop("instruction", None)
+                    safe_result["message"] = "Finish the current farewell only. Do not start another reply."
+                elif terminal_after_spoken_farewell:
                     # Mark the caller-facing boundary before awaiting the tool
                     # response send: Gemini may emit its continuation as soon
                     # as that send completes.
                     self._terminal_audio_cutoff_after_tool = True
                     safe_result.pop("instruction", None)
                     safe_result["message"] = "Farewell already spoken; do not speak again."
-                if use_vertex and not is_gemini_3_8:
+                if use_vertex and not duplex_protocol:
                     func_response = {
                         "name": func_name,
                         "response": safe_result,
@@ -2807,12 +2876,15 @@ class GoogleLiveProvider(AIProviderInterface):
                     function=func_name,
                 )
 
+                if drain_farewell:
+                    # A second clientContent prompt would interrupt the farewell.
+                    continue
                 if func_name == "hangup_call" and self._force_farewell_text:
                     if terminal_after_spoken_farewell:
                         # The model has already spoken the farewell before
                         # calling this blocking terminal tool. A new prompt
                         # interrupts it; even the tool response alone can make
-                        # 3.8 speak a redundant "call disconnected" continuation.
+                        # Gemini speak a redundant "call disconnected" continuation.
                         # The response was acknowledged above. End this output
                         # locally and drain only the audio already enqueued.
                         await self._flush_output_prefill()
@@ -2829,7 +2901,7 @@ class GoogleLiveProvider(AIProviderInterface):
                             self._last_output_transcription_fragment = ""
                             self._model_text_buffer = ""
                         logger.info(
-                            "Completing Gemini 3.8 spoken farewell at hangup tool boundary",
+                            "Completing Gemini Live spoken farewell at hangup tool boundary",
                             call_id=self._call_id,
                         )
                         if self.on_event and had_active_audio:
@@ -2956,7 +3028,7 @@ class GoogleLiveProvider(AIProviderInterface):
                 continue
             self._seen_tool_call_ids.add(tool_call_id)
 
-            async def run_tool(call: Dict[str, Any]) -> None:
+            async def run_tool(call: Dict[str, Any], origin=self._audio_origin()) -> None:
                 behavior, _ = self._tool_policy(call.get("name") or "")
                 if behavior == ToolExecutionBehavior.NON_BLOCKING:
                     if self._closing or self._closed:
@@ -2966,7 +3038,11 @@ class GoogleLiveProvider(AIProviderInterface):
                     async with self._tool_call_lock:
                         if self._closing or self._closed:
                             return
-                        await self._handle_tool_call({"toolCall": {"functionCalls": [call]}})
+                        message = {"toolCall": {"functionCalls": [call]}}
+                        if call.get("name") == "hangup_call":
+                            await self._handle_tool_call(message, audio_origin=origin)
+                        else:
+                            await self._handle_tool_call(message)
 
             task = asyncio.create_task(run_tool(function_call))
             self._tool_call_tasks[tool_call_id] = task

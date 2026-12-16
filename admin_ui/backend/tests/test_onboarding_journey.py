@@ -414,3 +414,50 @@ def test_wizard_openai_defaults_only_on_creation(install, options, key, field, e
         assert local["providers"][key][field] == model
         local["providers"][key][field] = "operator-choice"
         path.write_text(yaml.safe_dump(local))
+
+
+def test_google_live_4_wizard_requires_opt_in_and_preserves_saved_model(install, monkeypatch):
+    from src.config import GoogleProviderConfig
+    from src.utils.provider_catalog import provider_default
+
+    client, root = install
+    default = provider_default("google_live", "llm_model")
+    assert wizard.GOOGLE_LIVE_DEFAULT_MODEL == default == "gemini-3.8-live"
+    monkeypatch.setattr(wizard, "_discover_google_live_model", AsyncMock(side_effect=["gemini-4-live", default]))
+    for expected in (default, "gemini-4-live"):
+        if expected != default:
+            path = root / "config/ai-agent.local.yaml"
+            local = yaml.safe_load(path.read_text())
+            local["providers"]["google_live"]["llm_model"] = expected
+            path.write_text(yaml.safe_dump(local))
+        result = client.post("/wizard/save", json=setup(provider="google_live", google_key="synthetic-key"))
+        assert result.status_code == 200, result.text
+        provider = onboarding.effective_config()["providers"]["google_live"]
+        assert provider["llm_model"] == expected
+        effective = GoogleProviderConfig.model_validate(provider)
+        assert not effective.use_vertex_ai
+        assert effective.response_modalities == "audio"
+        assert effective.thinking_level is None
+    assert "synthetic-key" not in (root / "config/ai-agent.local.yaml").read_text()
+
+
+@pytest.mark.parametrize("pinned,vertex", [(False, False), (True, False), (False, True)])
+def test_wizard_google_discovery_only_replaces_unpinned_developer_default(install, monkeypatch, pinned, vertex):
+    client, root = install
+    default = wizard.GOOGLE_LIVE_DEFAULT_MODEL
+    legacy = "gemini-2.5-flash-native-audio-latest"
+    base = root / "config/ai-agent.yaml"
+    local = root / "config/ai-agent.local.yaml"
+    data = yaml.safe_load(base.read_text())
+    data["providers"]["google_live"] = {"llm_model": default, "use_vertex_ai": vertex}
+    base.write_text(yaml.safe_dump(data))
+    if pinned:
+        local.write_text(yaml.safe_dump({"providers": {"google_live": {"llm_model": default}}}))
+    monkeypatch.setattr(wizard, "_discover_google_live_model", AsyncMock(return_value=legacy))
+    for _ in range(2):
+        response = client.post("/wizard/save", json=setup(provider="google_live", google_key="synthetic-key"))
+        assert response.status_code == 200, response.text
+        actual = onboarding.effective_config()["providers"]["google_live"]["llm_model"]
+        assert actual == (default if pinned or vertex else legacy)
+        if pinned:
+            assert yaml.safe_load(local.read_text())["providers"]["google_live"]["llm_model"] == default

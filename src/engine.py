@@ -6044,7 +6044,7 @@ class Engine:
         return getattr(self, "provider_kinds", {}).get(provider_name) or provider_name
 
     def _google_live_full_duplex_barge_in(self, provider_name: str, provider: Any) -> bool:
-        """Keep the new interruption mode scoped to the configured 3.8 instance."""
+        """Keep provider-owned interruption scoped to the configured Google Live instance."""
         if self._get_provider_kind(provider_name) != "google_live":
             return False
         check = getattr(provider, "uses_full_duplex_barge_in", None)
@@ -13328,6 +13328,10 @@ class Engine:
                 return
             call_id = session.call_id
 
+            # Only a new TALK_DETECT start during the current drain can
+            # corroborate a caller transcript. Text from an older turn can
+            # arrive after generationComplete even in silence.
+            session.google_drain_speech_response_id = 0
             # Asterisk can emit a trailing ChannelTalkingStarted a few milliseconds
             # after streaming playback clears its gating token.  Treating that echo
             # tail as sustained caller speech leaves the inactivity watchdog paused
@@ -13401,7 +13405,19 @@ class Engine:
             if last_barge_in_ts and (now - last_barge_in_ts) * 1000 < cooldown_ms:
                 return
 
+            google = self._google_long_audio_provider(session)
+            drain = getattr(self, "_provider_output_drain_tasks", {}).get(call_id)
+            if google and google.uses_full_duplex_barge_in() and drain and not drain.done():
+                session.google_drain_speech_response_id = google._playback_completed_response_id
             await self._no_input_note_activity(call_id, "asterisk:talk_detect_barge_in")
+
+            # The inactivity watchdog still needs the qualified TALK_DETECT
+            # start and finish pair during a warning. Only Google can confirm
+            # an interruption in full duplex, so echo cannot flush playback.
+            if self._google_live_full_duplex_barge_in(
+                session.provider_name, getattr(self, "_call_providers", {}).get(call_id)
+            ):
+                return
 
             # The event may have entered this handler while playback was gated
             # and then waited behind stream/session cleanup. Revalidate after
@@ -13469,6 +13485,7 @@ class Engine:
             if not session:
                 return
             call_id = session.call_id
+            session.google_drain_speech_response_id = 0
             logger.debug("TalkDetect finished", call_id=call_id, channel_id=channel_id)
             await self._no_input_note_input_state(call_id, False, "asterisk:talk_detect")
             
@@ -16519,7 +16536,9 @@ class Engine:
             return 0
         return max(0, suppress_ms)
 
-    async def _apply_barge_in_action(self, call_id: str, *, source: str, reason: str) -> None:
+    async def _apply_barge_in_action(
+        self, call_id: str, *, source: str, reason: str, google_drain_response_id: Optional[int] = None,
+    ) -> None:
         """Apply platform-owned barge-in actions (flush local output only).
 
         Contract (Option 2):
@@ -16542,6 +16561,22 @@ class Engine:
                 return
 
             provider = (getattr(self, "_call_providers", {}) or {}).get(call_id)
+            if google_drain_response_id is not None:
+                # Recheck ownership after the session lookup. A delayed speech
+                # fragment must never stop a new reply, transfer or farewell.
+                drain = getattr(self, "_provider_output_drain_tasks", {}).get(call_id)
+                google = self._google_long_audio_provider(session)
+                cfg = getattr(self.config, "barge_in", None)
+                if not cfg or not getattr(cfg, "enabled", True):
+                    return
+                cooldown_ms = int(getattr(cfg, "cooldown_ms", 500))
+                if session.last_barge_in_ts and (time.time() - session.last_barge_in_ts) * 1000 < cooldown_ms:
+                    return
+                if (not google or not drain or drain.done() or session.cleanup_in_progress
+                        or session.google_drain_speech_response_id != google_drain_response_id
+                        or session.cleanup_after_tts or session.pending_deferred_transfer is not None
+                        or not google.claim_buffered_interruption(google_drain_response_id)):
+                    return
             # Grok may have finished generating while its transfer handoff is
             # still queued locally. Local VAD/TalkDetect and delayed provider
             # events must preserve the same tail as Grok's speech-start path.
@@ -17999,6 +18034,11 @@ class Engine:
             # there is no active agent response to cancel.
             if etype in ("ProviderBargeIn", "interruption", "UserStartedSpeaking", "CallerSpeechStarted"):
                 await self._no_input_note_activity(call_id, f"provider:{etype}")
+                if etype == "CallerSpeechStarted" and event.get("google_drain_response_id"):
+                    await self._apply_barge_in_action(
+                        call_id, source="provider_event", reason="google_buffered_caller_speech",
+                        google_drain_response_id=event["google_drain_response_id"],
+                    )
                 if etype in ("UserStartedSpeaking", "CallerSpeechStarted"):
                     return
             if etype == "ConversationText" and str(event.get("role") or "").lower() == "user":

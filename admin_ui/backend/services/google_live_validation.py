@@ -1,5 +1,7 @@
 from typing import Any, Dict, List, Optional
 
+from src.utils.provider_catalog import provider_default
+
 
 def refresh_vertex_credentials(path):
     """One bounded Google token exchange; no model call or configured-host redirect."""
@@ -62,17 +64,18 @@ def refresh_vertex_credentials(path):
     return credentials
 
 
-GOOGLE_LIVE_DEFAULT_MODEL = "gemini-2.5-flash-native-audio-latest"
+GOOGLE_LIVE_DEFAULT_MODEL = provider_default("google_live", "llm_model")
 GOOGLE_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 GOOGLE_LIVE_PREFERRED_MODELS = [
     GOOGLE_LIVE_DEFAULT_MODEL,
+    "gemini-2.5-flash-native-audio-latest",
     "gemini-2.5-flash-native-audio-preview-12-2025",
     "gemini-2.5-flash-native-audio-preview-09-2025",
     "gemini-3.1-flash-live-preview",
-    "gemini-3.8-live",
     "gemini-live-2.5-flash-native-audio",
     "gemini-live-2.5-flash-preview-native-audio-09-2025",
     "gemini-live-2.5-flash-preview",
+    "gemini-4-live",
 ]
 
 GOOGLE_LIVE_DISCOVERY_WARNING = (

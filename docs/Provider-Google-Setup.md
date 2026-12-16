@@ -275,7 +275,7 @@ Use the same `GOOGLE_API_KEY` from pipeline setup:
 GOOGLE_API_KEY=your_api_key_here
 ```
 
-The setup wizard validates the key with Google's `models.list` endpoint. If that endpoint succeeds but does not advertise any `bidiGenerateContent` models, the wizard now treats Live model discovery as inconclusive instead of blocking setup. It will warn and continue with `gemini-2.5-flash-native-audio-latest`; if runtime calls fail, verify Live API access, billing/quota, and the currently available models in AI Studio.
+The setup wizard validates the key with Google's `models.list` endpoint. If that endpoint succeeds but does not advertise any `bidiGenerateContent` models, the wizard now treats Live model discovery as inconclusive instead of blocking setup. With no saved model, setup falls back to the catalog default, `gemini-3.8-live`. On the Developer API a discovered compatible model takes precedence over the inherited default. An explicit local model pin, a custom base model or a Vertex selection takes precedence over discovery. Select Gemini 4 explicitly in the Google Live provider form. If calls fail, verify Live API access, billing and quota in AI Studio.
 
 ### 3. Update Dialplan
 
@@ -369,17 +369,20 @@ Google publishes Gemini Live models on two surfaces with different lifecycles. P
 
 | Model ID | Surface | Status | Notes |
 |----------|---------|------------------|-------|
-| `gemini-2.5-flash-native-audio-latest` | Developer API | Preview alias | **Shipped default.** Tracks Google's newest 2.5 native-audio snapshot automatically. |
+| `gemini-2.5-flash-native-audio-latest` | Developer API | Preview alias | Legacy selection tracking Google’s 2.5 native-audio snapshots. |
 | `gemini-2.5-flash-native-audio-preview-12-2025` | Developer API | Preview, dated | Pin this for reproducibility — guarantees a fixed snapshot. |
-| `gemini-3.1-flash-live-preview` | Developer API | Preview, newest generation | Gemini 3.1 generation Live model. Evaluate before flipping the default; tool-calling parity not yet validated for AAVA. |
-| `gemini-3.8-live` | Developer API **or** Vertex AI | **GA** | Opt-in 3.8 Live. AAVA forces AUDIO output and uses ID-matched tool replies; read-only extension checks are non-blocking, while call-state actions remain blocking. Limited Vertex live-call validation is complete; broader qualification remains. |
+| `gemini-3.1-flash-live-preview` | Developer API | Preview | Gemini 3.1 generation Live model. Evaluate before flipping the default; tool-calling parity not yet validated for AAVA. |
+| `gemini-3.8-live` | Developer API **or** Vertex AI | **GA** | Default for new catalog entries. AAVA forces AUDIO output and uses ID-matched tool replies; read-only extension checks are non-blocking, while call-state actions remain blocking. Limited Vertex live-call validation is complete; broader qualification remains. |
+| `gemini-4-live` | Developer API | Stable, opt-in | Fast mode with audio output, full-duplex interruption and cancellable tool scheduling. |
 | `gemini-live-2.5-flash-native-audio` | **Vertex AI** | **GA** | Use via `use_vertex_ai: true`. SLA, VPC-SC, fewer function-calling bugs (see [Provider-Vertex-Setup.md](Provider-Vertex-Setup.md)). |
 
 **Recommendation:**
 - **Production voice agents** → keep the established **Vertex AI mode** (`use_vertex_ai: true`) with `gemini-live-2.5-flash-native-audio` until 3.8 has broader production qualification. See the **Barge-In (Interruption)** section below and [Provider-Vertex-Setup.md](Provider-Vertex-Setup.md).
-- **Evaluating Gemini 3.8 Live** → select `gemini-3.8-live` with either API mode. It is [GA on Vertex AI](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/live-api) and [available on the Developer API](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-live). The Admin UI locks Response Modalities to Audio Only for this model; enable output transcription separately if text is needed. Google defaults its function calls to non-blocking; AAVA keeps call-control tools blocking and allows only read-only extension status checks to run asynchronously. Test greeting, transcription, interruption, tools, transfer, and farewell before production use; the existing 2.5 default is unchanged.
+- **Evaluating Gemini 4 Live** → choose the Developer API with a Gemini API key, select `gemini-4-live`, and omit `thinking_level`. AVA uses [Google's fast mode](https://aistudio.google.com/docs/models/gemini-4-live#migrating) and keeps call-control tools blocking. Higher thinking levels use a different tool and turn lifecycle and are outside this integration. Keep Vertex deployments on a model supported there. Changing APIs requires separate credentials.
+- **Before switching** → keep the previous settings for rollback. Listen to the greeting with the saved voice, especially if it uses a custom library name. Check two replies, an interruption and farewell playback at normal speed. The `full_duplex_barge_in_3_8` switch applies to 4 Live as well. To reverse the change, restore the prior API selection, model and credentials and restart the engine.
+- **Evaluating Gemini 3.8 Live** → select `gemini-3.8-live` with either API mode. It is [GA on Vertex AI](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/live-api) and [available on the Developer API](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-live). The Admin UI locks Response Modalities to Audio Only for this model; enable output transcription separately if text is needed. Google defaults its function calls to non-blocking; AAVA keeps call-control tools blocking and allows only read-only extension status checks to run asynchronously. Test greeting, transcription, interruption, tools, transfer, and farewell before production use; explicit saved models are unchanged.
 
-- **Developer API evaluation / non-prod** → test the shipped `gemini-2.5-flash-native-audio-latest` with the local interruption path described below. Validate complete long responses, intentional interruptions and follow-up input on your transport before production rollout.
+- **Developer API evaluation / non-prod** → test the legacy `gemini-2.5-flash-native-audio-latest` with the local interruption path described below. Validate complete long responses, intentional interruptions and follow-up input on your transport before production rollout.
 - **Pinned snapshot for reproducibility** → use `gemini-2.5-flash-native-audio-preview-12-2025` (or dated `-09-2025`) instead of the floating `-latest` alias.
 - **Evaluating Gemini 3.1** → swap to `gemini-3.1-flash-live-preview` in a non-prod context first; tool-calling and barge-in parity not yet validated for AAVA — report back via Discord/issues.
 
@@ -404,10 +407,14 @@ End-to-end testing on 2026-05-09 with `llm_model: gemini-3.1-flash-live-preview`
 
 Investigation logs and timeline are captured in the [#350 / #356 verification discussion on PR #384](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/384).
 
+### Gemini 4 farewell playback
+
+Gemini 4 can request `hangup_call` while it is still sending the farewell. AVA acknowledges the tool and keeps receiving the current turn without prompting for a second goodbye. After `turnComplete`, AVA drains queued audio before disconnecting. The existing audio-idle watchdog handles a missing turn boundary. If a test call sounds clipped, compare the time of the tool request with the end of playback and confirm that the caller heard the final words.
+
 ### Greeting and post-playback echo protection
 
 For Google sessions using engine-managed input gating (including Gemini 2.5 and
-Gemini 3.8 with native full-duplex disabled), greeting input remains silence-gated
+Gemini 3.8 or 4 with native full-duplex disabled), greeting input remains silence-gated
 until caller-facing playback drains. Generation completion alone does not prove
 that buffered audio has finished playing (#849). This applies to Vertex and
 Developer API without enabling long-response playback.
@@ -467,7 +474,7 @@ Zero disables this additional guard. Increasing it can discard the beginning of
 an early reply. Accepted mid-call barge-in resumes caller input without a new
 post-playback mute. Later turns retain the existing interruption ownership.
 
-Gemini 3.8 native full-duplex deliberately keeps real caller audio flowing during
+Native full duplex on Gemini 3.8 and 4 keeps real caller audio flowing during
 and after output. Neither engine input guard applies in that mode. Other native
 continuous-input providers are unchanged. Configure the post-playback guard in
 **Advanced → Barge-in → Post-TTS Protection (ms)**.
@@ -527,8 +534,8 @@ with the validation evidence.
 
 Google Live has two interruption paths in AAVA:
 
-- **Gemini 3.8 with `full_duplex_barge_in_3_8: true`** receives real caller audio during playback and uses Google's native `serverContent.interrupted` signal. The engine flushes pending playback when that signal arrives.
-- **Other Google Live models, or 3.8 with full duplex disabled**, retain silence substitution during TTS to limit self-echo. Local fallback detection inspects the original normalized caller audio before silence substitution, matching the ExternalMedia/RTP path. This applies to Developer API and Vertex instances, including named provider aliases.
+- **Gemini 3.8 or 4 with `full_duplex_barge_in_3_8: true`** receives real caller audio during playback and uses Google's native `serverContent.interrupted` signal. The engine flushes pending playback when that signal arrives. An Asterisk `ChannelTalkingStarted` event alone can be caused by speaker echo, so it no longer clears the greeting or reply in this mode. During playback it informs the inactivity timer when barge-in is enabled and the applicable post-TTS, initial, greeting and cooldown protections have expired. The default initial protection is 1,500 ms. For long-response playback, a new Asterisk speech event after generation ends and a Google input transcript during that speech can stop the buffered reply. This fallback preserves pending transfers and terminal farewells.
+- **Other Google Live models, or 3.8 and 4 with full duplex disabled**, retain silence substitution during TTS to limit self-echo. Local fallback detection inspects the original normalized caller audio before silence substitution, matching the ExternalMedia/RTP path. This applies to Developer API and Vertex instances, including named provider aliases.
 
 The local fallback honors `barge_in.enabled`, `provider_fallback_enabled`, the provider allowlist, greeting/start protection, cooldown, and media isolation. With enhanced local VAD available, it uses the existing speech criteria. With local VAD disabled, it uses the existing energy threshold and sustained-frame requirement. The fallback can inspect caller energy while provider-managed VAD is active.
 
