@@ -21,7 +21,12 @@ in the [official shutdown table](https://developers.openai.com/api/docs/deprecat
 | January 6, 2027 | Modular TTS `tts-1`, `tts-1-hd`, `gpt-4o-mini-tts` and listed snapshots | Select a tested Realtime TTS model and compatible transport as described below. |
 | January 14, 2027 | Modular LLM and summary models in the listed GPT-4o and GPT-4.1 families | Qualify `gpt-6-luna` with the Agent's tools and summary workflow. |
 | January 20, 2027 | Older Realtime models and their listed snapshots | Qualify `gpt-realtime-2.1` or `gpt-realtime-2.1-mini` as appropriate. Audio and transcription snapshots have individual replacements in the table. |
-| February 26, 2027 | `whisper-1` and listed GPT-4o transcription models | Qualify `gpt-transcribe` or `gpt-live-transcribe` for the transcription path in use. |
+| February 26, 2027 | `whisper-1` and listed GPT-4o transcription models | Use `gpt-transcribe` for AVA Realtime input and modular STT. |
+
+OpenAI also lists `gpt-live-transcribe` for dedicated streaming transcription.
+Its [session requirements](https://developers.openai.com/api/docs/guides/realtime-transcription)
+exclude server and semantic voice activity detection. Keep it out of AVA’s
+Realtime agent settings, which use server-side turn detection.
 
 Inspect provider fields, pipeline overrides, Agent selection and webhook summary
 settings before making an operator-approved migration. Dates for native OpenAI
