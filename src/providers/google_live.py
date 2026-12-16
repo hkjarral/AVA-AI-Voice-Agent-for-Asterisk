@@ -2541,7 +2541,12 @@ class GoogleLiveProvider(AIProviderInterface):
             if response_id == self._audio_response_id:
                 if (turn_was_assistant and self._hangup_after_response
                         and self._normalize_model_name(self.config.llm_model) == self.GEMINI_4_LIVE_MODEL):
+                    # Either the idle watchdog or this boundary owns completion.
+                    # Claim it before AgentAudioDone awaits the transport drain.
+                    if self._terminal_audio_cutoff_after_tool:
+                        return
                     self._terminal_audio_cutoff_after_tool = True
+                    self._hangup_fallback_emitted = True
                 self._in_audio_burst = False
             if self.on_event:
                 await self.on_event(

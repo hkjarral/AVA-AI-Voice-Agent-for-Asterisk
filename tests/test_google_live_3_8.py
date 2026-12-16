@@ -441,3 +441,36 @@ async def test_gemini_4_missing_turn_boundary_closes_once_after_audio_idle():
     await p._handle_audio_output(base64.b64encode(b"\x11\x22" * 2400).decode())
     await p._handle_turn_complete()
     assert [c.args[0]["type"] for c in events.await_args_list] == ["AgentAudioDone", "HangupReady"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("watchdog_first", [False, True])
+async def test_gemini_4_turn_and_idle_timeout_racing_playback_drain(watchdog_first):
+    events = []
+
+    tasks = []
+    release = asyncio.Event()
+
+    async def drain(event):
+        events.append(event["type"])
+        if event["type"] == "AgentAudioDone":
+            # The transport drain yields to the other completion path. That
+            # path may itself still be awaiting hangup when the drain ends.
+            competing = p._handle_turn_complete if watchdog_first else p._hangup_fallback_watchdog_loop
+            tasks.append(asyncio.create_task(competing()))
+            await asyncio.sleep(0)
+        elif event["type"] == "HangupReady" and asyncio.current_task() in tasks:
+            await release.wait()
+
+    p = GoogleLiveProvider(config=GoogleProviderConfig(llm_model="gemini-4-live"), on_event=drain)
+    p._call_id = "concurrent-farewell"
+    p._hangup_after_response = p._hangup_fallback_armed = p._hangup_fallback_audio_started = True
+    p._in_audio_burst = p._turn_has_assistant_output = True
+    p._hangup_fallback_armed_at = p._last_audio_out_monotonic = time.monotonic() - 30
+    finish = p._hangup_fallback_watchdog_loop if watchdog_first else p._handle_turn_complete
+    try:
+        await asyncio.wait_for(finish(), timeout=1)
+    finally:
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*tasks), timeout=1)
+    assert events == ["AgentAudioDone", "HangupReady"]
