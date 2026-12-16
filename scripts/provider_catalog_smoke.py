@@ -51,7 +51,7 @@ TESTS = (
     "openai_realtime_full", "grok_full",
 )
 OPTIONAL_TESTS = (
-    "openai_sol_llm", "openai_astra_llm", "google_llm",
+    "openai_sol_llm", "openai_astra_llm", "google_llm", "google_live_4",
     "elevenlabs_v3_tts", "elevenlabs_v4_tts", "elevenlabs_v4_turbo_tts",
 )
 
@@ -309,7 +309,11 @@ async def run_one(name, config, timeout, cache, component=None):
                     await provider.stop_session()
             elif name.startswith("google_live"):
                 from src.providers.google_live import GoogleLiveProvider
-                state["model"] = "gemini-3.8-live-extended-thinking" if name.endswith("thinking") else "gemini-3.8-live"
+                state["model"] = {
+                    "google_live": "gemini-3.8-live",
+                    "google_live_thinking": "gemini-3.8-live-extended-thinking",
+                    "google_live_4": "gemini-4-live",
+                }[name]
                 state["voice"] = "Aoede"
                 async def on_event(event):
                     pass

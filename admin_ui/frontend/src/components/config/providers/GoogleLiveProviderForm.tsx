@@ -27,6 +27,10 @@ const GOOGLE_LIVE_VOICE_OPTIONS = providerVoices('google_live', 'live').map(voic
 
 const GOOGLE_LIVE_SUPPORTED_VOICE_NAMES = GOOGLE_LIVE_VOICE_OPTIONS.map((v) => v.value);
 
+function requiresAudioOnly(model: string) {
+    return ['gemini-3.8-live', 'gemini-3.8-live-extended-thinking', 'gemini-4-live'].includes(model);
+}
+
 interface VertexRegion {
     value: string;
     label: string;
@@ -106,10 +110,10 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
         }
     }, [expertEnabled]);
 
-    // Match the saved form value to the AUDIO-only setup sent for Gemini 3.8.
+    // Match the saved form value to the AUDIO-only setup sent for duplex Live models.
     // This also corrects older configurations opened directly on that model.
     useEffect(() => {
-        if (normalizeGoogleLiveModelForUi(config.llm_model).startsWith('gemini-3.8-live')
+        if (requiresAudioOnly(normalizeGoogleLiveModelForUi(config.llm_model))
             && config.response_modalities !== 'audio') {
             onChange({ ...config, response_modalities: 'audio' });
         }
@@ -157,7 +161,7 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
             ...config,
             llm_model: model,
             ...(model !== 'gemini-3.8-live-extended-thinking' ? { thinking_level: null } : {}),
-            ...(model.startsWith('gemini-3.8-live') ? { response_modalities: 'audio' } : {}),
+            ...(requiresAudioOnly(model) ? { response_modalities: 'audio' } : {}),
             ...(config.use_vertex_ai
                 ? { vertex_location: preferredGoogleLiveVertexRegion(model, config.vertex_location) }
                 : {}),
@@ -577,6 +581,7 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                     <ul className="list-disc pl-4 mt-1 space-y-0.5">
                                         <li><code>gemini-live-2.5-flash-native-audio</code> — Vertex AI GA, recommended for production</li>
                                         <li><code>gemini-3.8-live</code> — GA on both APIs; test calls before production use</li>
+                                        <li><code>gemini-4-live</code> — Developer API only, fast mode</li>
                                         <li>Switching Use Vertex AI keeps shared models and auto-swaps incompatible models</li>
                                     </ul>
                                 </>
@@ -620,6 +625,12 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                 : 'Showing Developer API models. Vertex AI models are disabled.'}
                             <a href="https://ai.google.dev/gemini-api/docs/live-guide" target="_blank" rel="noopener noreferrer" className="ml-1 text-blue-500 hover:underline">API Docs ↗</a>
                         </p>
+                        {selectedModel === 'gemini-4-live' && (
+                            <p className="text-xs text-muted-foreground">
+                                Fast mode uses the Developer API. Test the greeting after switching models.
+                                A saved custom voice name may now select a different voice.
+                            </p>
+                        )}
                         {selectedModel === 'gemini-3.8-live-extended-thinking' && (
                             <div className="space-y-2">
                                 <p className="text-xs text-amber-600" role="alert">Extended Thinking is opt-in. Use a tool-free agent or approved non-blocking read-only tools. Agents with blocking telephony or write tools are rejected before session setup. Test a real call before rollout.</p>
@@ -1020,7 +1031,7 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                             <li><strong>Audio Only</strong> (default for voice) — TTS is generated server-side</li>
                                             <li><strong>Text Only</strong> — no TTS; useful for chat-style integrations or external TTS pipelines</li>
                                             <li><strong>Audio &amp; Text</strong> — both streams; enables real-time transcript display alongside playback</li>
-                                            <li><strong>Gemini 3.8 Live</strong> supports Audio Only; enable output transcription below for text.</li>
+                                            <li><strong>Gemini 3.8 and 4 Live</strong> require Audio Only. Enable output transcription below for text.</li>
                                         </ul>
                                     </>
                                 }
@@ -1029,18 +1040,18 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                             >
                                 <Select
                                     id="google_live_response_modalities"
-                                    value={selectedModel.startsWith('gemini-3.8-live') ? 'audio' : (config.response_modalities || 'audio')}
+                                    value={requiresAudioOnly(selectedModel) ? 'audio' : (config.response_modalities || 'audio')}
                                     onChange={(e) => handleChange('response_modalities', e.target.value)}
-                                    disabled={selectedModel.startsWith('gemini-3.8-live')}
+                                    disabled={requiresAudioOnly(selectedModel)}
                                 >
                                     <option value="audio">Audio Only</option>
                                     <option value="text">Text Only</option>
                                     <option value="audio_text">Audio & Text</option>
                                 </Select>
                             </Field>
-                            {selectedModel.startsWith('gemini-3.8-live') && (
+                            {requiresAudioOnly(selectedModel) && (
                                 <p className="text-xs text-muted-foreground">
-                                    Gemini 3.8 Live requires Audio Only. Enable output transcription below for text.
+                                    This model requires Audio Only. Enable output transcription below for text.
                                 </p>
                             )}
                         </div></ProviderFormSection>

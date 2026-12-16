@@ -51,6 +51,7 @@ def mcp_tools():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model,use_vertex", [
     ("gemini-3.8-live", False),
+    ("gemini-4-live", False),
     ("gemini-3.8-live", True),
     ("gemini-2.5-flash-native-audio-latest", False),
     ("gemini-live-2.5-flash-native-audio", True),
@@ -76,7 +77,7 @@ async def test_setup_sends_raw_mcp_json_schema_and_filters_tools(mcp_tools, mode
     assert declaration["parametersJsonSchema"] == original
     assert "parameters" not in declaration
     assert tool.definition.input_schema == original
-    if model == "gemini-3.8-live":
+    if model in {"gemini-3.8-live", "gemini-4-live"}:
         assert declaration["behavior"] == "BLOCKING"
 
 

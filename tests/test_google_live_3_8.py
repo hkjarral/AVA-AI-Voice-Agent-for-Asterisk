@@ -1,4 +1,4 @@
-"""Model-specific Gemini 3.8 Live protocol and lifecycle regressions."""
+"""Gemini 3.8 and 4 Live protocol and lifecycle regressions."""
 
 import asyncio
 from types import SimpleNamespace
@@ -18,10 +18,13 @@ from src.tools.telephony.check_extension_status import CheckExtensionStatusTool
 @pytest.mark.parametrize("model,enabled,expected", [
     ("gemini-3.8-live", True, True),
     ("models/gemini-3.8-live", True, True),
+    ("gemini-4-live", True, True),
+    ("models/gemini-4-live", False, False),
+    ("gemini-4-live-translate", True, False),
     ("gemini-3.8-live", False, False),
     ("gemini-live-2.5-flash-native-audio", True, False),
 ])
-def test_full_duplex_barge_in_is_3_8_only_and_can_be_rolled_back(model, enabled, expected):
+def test_full_duplex_barge_in_is_model_specific_and_can_be_rolled_back(model, enabled, expected):
     provider = GoogleLiveProvider(
         config=GoogleProviderConfig(llm_model=model, full_duplex_barge_in_3_8=enabled),
         on_event=lambda event: None,
@@ -38,10 +41,12 @@ def test_tool_policy_defaults_blocking_and_status_check_is_explicitly_non_blocki
 @pytest.mark.parametrize("model,use_vertex,audio_active,expect_prompt", [
     ("gemini-3.8-live", True, True, False),
     ("gemini-3.8-live", False, True, False),
+    ("gemini-4-live", False, True, False),
+    ("gemini-4-live", False, False, True),
     ("gemini-3.8-live", True, False, True),
     ("gemini-live-2.5-flash-native-audio", True, True, True),
 ])
-async def test_hangup_tool_preserves_active_3_8_farewell_without_changing_legacy_prompt(
+async def test_hangup_tool_preserves_active_farewell_without_changing_legacy_prompt(
     monkeypatch, model, use_vertex, audio_active, expect_prompt,
 ):
     events = AsyncMock()
@@ -58,7 +63,7 @@ async def test_hangup_tool_preserves_active_3_8_farewell_without_changing_legacy
 
     async def capture(payload):
         sent.append(payload)
-        if model == "gemini-3.8-live" and audio_active and "toolResponse" in payload:
+        if model in {"gemini-3.8-live", "gemini-4-live"} and audio_active and "toolResponse" in payload:
             # The provider can begin its post-tool continuation before the
             # send await returns; it must already be caller-muted.
             await provider._handle_audio_output("AA==")
@@ -103,9 +108,10 @@ async def test_hangup_tool_preserves_active_3_8_farewell_without_changing_legacy
 
 
 @pytest.mark.asyncio
-async def test_3_8_uses_shared_tool_policy_for_declaration_and_result(monkeypatch):
+@pytest.mark.parametrize("model", ["gemini-3.8-live", "gemini-4-live"])
+async def test_fast_live_uses_shared_tool_policy_for_declaration_and_result(monkeypatch, model):
     provider = GoogleLiveProvider(
-        config=GoogleProviderConfig(llm_model="gemini-3.8-live"),
+        config=GoogleProviderConfig(llm_model=model),
         on_event=lambda event: None,
     )
     provider._call_id = "call-policy"
@@ -138,10 +144,12 @@ async def test_3_8_uses_shared_tool_policy_for_declaration_and_result(monkeypatc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("use_vertex", [False, True])
-async def test_3_8_setup_is_audio_only_and_tools_are_blocking(monkeypatch, use_vertex):
+@pytest.mark.parametrize("model,use_vertex", [
+    ("gemini-3.8-live", False), ("gemini-3.8-live", True), ("models/gemini-4-live", False),
+])
+async def test_fast_live_setup_is_audio_only_and_tools_are_blocking(monkeypatch, model, use_vertex):
     config = GoogleProviderConfig(
-        llm_model="gemini-3.8-live", use_vertex_ai=use_vertex,
+        llm_model=model, use_vertex_ai=use_vertex,
         vertex_project="test-project", response_modalities="audio_text",
     )
     provider = GoogleLiveProvider(config=config, on_event=lambda event: None)
@@ -160,7 +168,8 @@ async def test_3_8_setup_is_audio_only_and_tools_are_blocking(monkeypatch, use_v
 
     setup = sent[0]["setup"]
     prefix = "projects/test-project/locations/us-central1/publishers/google/models/" if use_vertex else "models/"
-    assert setup["model"] == prefix + "gemini-3.8-live"
+    assert setup["model"] == prefix + model.removeprefix("models/")
+    assert "thinkingConfig" not in setup["generationConfig"]
     assert setup["generationConfig"]["responseModalities"] == ["AUDIO"]
     assert setup["tools"][0]["functionDeclarations"][0]["behavior"] == "BLOCKING"
     assert setup["tools"][0]["functionDeclarations"][1]["behavior"] == "NON_BLOCKING"
@@ -169,6 +178,7 @@ async def test_3_8_setup_is_audio_only_and_tools_are_blocking(monkeypatch, use_v
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model,use_vertex,expects_id", [
     ("gemini-3.8-live", False, True),
+    ("gemini-4-live", False, True),
     ("gemini-3.8-live", True, True),
     ("gemini-live-2.5-flash-native-audio", True, False),
 ])
@@ -196,7 +206,7 @@ async def test_tool_response_id_matches_model_protocol(monkeypatch, model, use_v
     response = sent[0]["toolResponse"]["functionResponses"][0]
     assert response.get("id") == ("fc-1" if expects_id else None)
     assert response["name"] == "check_extension_status"
-    if model == "gemini-3.8-live":
+    if model in {"gemini-3.8-live", "gemini-4-live"}:
         assert response["response"]["scheduling"] == "WHEN_IDLE"
         assert response["response"]["retryable"] is False
     else:
@@ -204,9 +214,10 @@ async def test_tool_response_id_matches_model_protocol(monkeypatch, model, use_v
 
 
 @pytest.mark.asyncio
-async def test_3_8_cancellation_reaches_in_flight_tool_without_blocking_receive(monkeypatch):
+@pytest.mark.parametrize("model", ["gemini-3.8-live", "gemini-4-live"])
+async def test_fast_live_cancellation_reaches_in_flight_tool_without_blocking_receive(monkeypatch, model):
     provider = GoogleLiveProvider(
-        config=GoogleProviderConfig(llm_model="gemini-3.8-live"),
+        config=GoogleProviderConfig(llm_model=model),
         on_event=lambda event: None,
     )
     provider._call_id = "call-1"
@@ -216,7 +227,7 @@ async def test_3_8_cancellation_reaches_in_flight_tool_without_blocking_receive(
     async def running_tool(data):
         started.set()
         try:
-            await asyncio.Future()
+            await asyncio.wait_for(asyncio.Future(), 3)
         except asyncio.CancelledError:
             cancelled.set()
             raise
@@ -233,9 +244,10 @@ async def test_3_8_cancellation_reaches_in_flight_tool_without_blocking_receive(
 
 
 @pytest.mark.asyncio
-async def test_3_8_does_not_cancel_active_call_state_tool_mid_action(monkeypatch):
+@pytest.mark.parametrize("model", ["gemini-3.8-live", "gemini-4-live"])
+async def test_fast_live_does_not_cancel_active_call_state_tool_mid_action(monkeypatch, model):
     provider = GoogleLiveProvider(
-        config=GoogleProviderConfig(llm_model="gemini-3.8-live"),
+        config=GoogleProviderConfig(llm_model=model),
         on_event=lambda event: None,
     )
     provider._call_id = "call-1"
@@ -246,7 +258,7 @@ async def test_3_8_does_not_cancel_active_call_state_tool_mid_action(monkeypatch
     async def running_tool(data):
         provider._active_tool_call_ids.add("fc-1")
         started.set()
-        await release.wait()
+        await asyncio.wait_for(release.wait(), 3)
         completed.set()
 
     monkeypatch.setattr(provider, "_handle_tool_call", running_tool)
@@ -264,9 +276,10 @@ async def test_3_8_does_not_cancel_active_call_state_tool_mid_action(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_3_8_cancellation_skips_queued_blocking_tool_and_duplicate_id(monkeypatch):
+@pytest.mark.parametrize("model", ["gemini-3.8-live", "gemini-4-live"])
+async def test_fast_live_cancellation_skips_queued_blocking_tool_and_duplicate_id(monkeypatch, model):
     provider = GoogleLiveProvider(
-        config=GoogleProviderConfig(llm_model="gemini-3.8-live"),
+        config=GoogleProviderConfig(llm_model=model),
         on_event=lambda event: None,
     )
     provider._call_id = "call-queued"
@@ -279,7 +292,7 @@ async def test_3_8_cancellation_skips_queued_blocking_tool_and_duplicate_id(monk
         executed.append(call_id)
         if call_id == "fc-first":
             started.set()
-            await release.wait()
+            await asyncio.wait_for(release.wait(), 3)
 
     monkeypatch.setattr(provider, "_handle_tool_call", run_tool)
     await provider._handle_server_message({"toolCall": {"functionCalls": [
@@ -300,9 +313,10 @@ async def test_3_8_cancellation_skips_queued_blocking_tool_and_duplicate_id(monk
 
 
 @pytest.mark.asyncio
-async def test_3_8_teardown_preserves_active_mutation_and_suppresses_late_reply(monkeypatch):
+@pytest.mark.parametrize("model", ["gemini-3.8-live", "gemini-4-live"])
+async def test_fast_live_teardown_preserves_active_mutation_and_suppresses_late_reply(monkeypatch, model):
     provider = GoogleLiveProvider(
-        config=GoogleProviderConfig(llm_model="gemini-3.8-live"),
+        config=GoogleProviderConfig(llm_model=model),
         on_event=lambda event: None,
     )
     provider._call_id = "call-state"
@@ -317,7 +331,7 @@ async def test_3_8_teardown_preserves_active_mutation_and_suppresses_late_reply(
     async def execute(_name, _args, _context):
         started.set()
         try:
-            await release.wait()
+            await asyncio.wait_for(release.wait(), 3)
         except asyncio.CancelledError:
             cancelled.set()
             raise
@@ -343,9 +357,10 @@ async def test_3_8_teardown_preserves_active_mutation_and_suppresses_late_reply(
 
 
 @pytest.mark.asyncio
-async def test_3_8_teardown_cancels_tool_before_mutation_starts(monkeypatch):
+@pytest.mark.parametrize("model", ["gemini-3.8-live", "gemini-4-live"])
+async def test_fast_live_teardown_cancels_tool_before_mutation_starts(monkeypatch, model):
     provider = GoogleLiveProvider(
-        config=GoogleProviderConfig(llm_model="gemini-3.8-live"),
+        config=GoogleProviderConfig(llm_model=model),
         on_event=lambda event: None,
     )
     provider._call_id = "call-before-execution"
@@ -357,7 +372,7 @@ async def test_3_8_teardown_cancels_tool_before_mutation_starts(monkeypatch):
     async def slow_guard(_self, _name):
         checking.set()
         try:
-            await asyncio.Future()
+            await asyncio.wait_for(asyncio.Future(), 3)
         except asyncio.CancelledError:
             cancelled.set()
             raise
@@ -371,3 +386,19 @@ async def test_3_8_teardown_cancels_tool_before_mutation_starts(monkeypatch):
     await provider.stop_session()
     assert cancelled.is_set()
     execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("settings,reason", [
+    ({"use_vertex_ai": True}, "Developer API"),
+    ({"thinking_level": "high"}, "fast mode"),
+])
+async def test_gemini_4_rejects_unqualified_modes_before_sending(settings, reason):
+    provider = GoogleLiveProvider(
+        config=GoogleProviderConfig(llm_model="models/gemini-4-live", **settings),
+        on_event=lambda event: None,
+    )
+    provider._send_message = AsyncMock()
+    with pytest.raises(ValueError, match=reason):
+        await provider._send_setup({})
+    provider._send_message.assert_not_awaited()

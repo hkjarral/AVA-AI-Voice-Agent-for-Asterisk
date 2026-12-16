@@ -10,6 +10,13 @@ import {
 } from './googleLiveModels';
 
 describe('Google Live model API compatibility', () => {
+    it('keeps Gemini 4 Live in the Developer API group', () => {
+        expect(GOOGLE_LIVE_MODEL_GROUPS.find(group => group.label === 'Gemini Developer API')?.options)
+            .toContainEqual({ value: 'gemini-4-live', label: 'Gemini 4 Live (fast mode)' });
+        expect(isGoogleLiveModelCompatible('gemini-4-live', false)).toBe(true);
+        expect(isGoogleLiveModelCompatible('models/gemini-4-live', true)).toBe(false);
+    });
+
     it('offers Gemini 3.8 Live on both Developer API and Vertex AI', () => {
         expect(GOOGLE_LIVE_MODEL_GROUPS.find(group => group.label === 'Both Google APIs')?.options)
             .toContainEqual({ value: 'gemini-3.8-live', label: 'Gemini 3.8 Live (GA)' });

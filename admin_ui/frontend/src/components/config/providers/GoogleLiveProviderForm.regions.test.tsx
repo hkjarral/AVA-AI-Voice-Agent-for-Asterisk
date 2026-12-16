@@ -32,6 +32,18 @@ describe('GoogleLiveProviderForm model-aware Vertex regions', () => {
         });
     });
 
+    it('offers Gemini 4 fast mode with audio only on the Developer API', async () => {
+        render(<FormHarness initialConfig={{ use_vertex_ai: false, llm_model: 'gemini-3.1-flash-live-preview', response_modalities: 'text' }} />);
+        const model = screen.getByLabelText('LLM Model');
+        expect(screen.getByRole('option', { name: /Gemini 4 Live/ })).toBeEnabled();
+        fireEvent.change(model, { target: { value: 'gemini-4-live' } });
+        expect(model).toHaveValue('gemini-4-live');
+        expect(screen.getByLabelText('Response Modalities')).toBeDisabled();
+        expect(screen.getByTestId('saved-modalities')).toHaveTextContent('audio');
+        expect(screen.getByText(/Fast mode uses the Developer API/)).toBeInTheDocument();
+        await waitFor(() => expect(axios.get).toHaveBeenCalled());
+    });
+
     it('shows all GA model regions and disables 3.8-incompatible choices', async () => {
         render(<FormHarness initialConfig={{ use_vertex_ai: true, llm_model: 'gemini-3.8-live', vertex_location: 'us-central1' }} />);
         const region = screen.getByLabelText('GCP Region') as HTMLSelectElement;

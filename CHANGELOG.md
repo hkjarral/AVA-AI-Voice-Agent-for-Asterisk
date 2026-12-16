@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Offer Gemini 4 Live fast mode on the Google Developer API with audio-only replies, full-duplex interruption and scheduled tool calls. Existing model choices and defaults stay in place. Thanks to @phloya for the call measurements and migration report (#979).
+
 ### Changed
 
 - Use GPT-6 Luna for native OpenAI webhook summaries and CLI diagnosis. Keep custom webhook endpoints on their existing request format. Thanks to @Anandb71 for the webhook migration and SDK tests (#1005).
