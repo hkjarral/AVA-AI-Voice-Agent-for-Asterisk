@@ -13328,6 +13328,15 @@ class Engine:
                 return
             call_id = session.call_id
 
+            # Only a new TALK_DETECT start during the current drain can
+            # corroborate a caller transcript. Text from an older turn can
+            # arrive after generationComplete even in silence.
+            session.google_drain_speech_response_id = 0
+            google = self._google_long_audio_provider(session)
+            drain = getattr(self, "_provider_output_drain_tasks", {}).get(call_id)
+            if google and google.uses_full_duplex_barge_in() and drain and not drain.done():
+                session.google_drain_speech_response_id = google._playback_completed_response_id
+
             # Asterisk can emit a trailing ChannelTalkingStarted a few milliseconds
             # after streaming playback clears its gating token.  Treating that echo
             # tail as sustained caller speech leaves the inactivity watchdog paused
@@ -13477,6 +13486,7 @@ class Engine:
             if not session:
                 return
             call_id = session.call_id
+            session.google_drain_speech_response_id = 0
             logger.debug("TalkDetect finished", call_id=call_id, channel_id=channel_id)
             await self._no_input_note_input_state(call_id, False, "asterisk:talk_detect")
             
@@ -16558,6 +16568,7 @@ class Engine:
                 drain = getattr(self, "_provider_output_drain_tasks", {}).get(call_id)
                 google = self._google_long_audio_provider(session)
                 if (not google or not drain or drain.done() or session.cleanup_in_progress
+                        or session.google_drain_speech_response_id != google_drain_response_id
                         or session.cleanup_after_tts or session.pending_deferred_transfer is not None
                         or not google.claim_buffered_interruption(google_drain_response_id)):
                     return

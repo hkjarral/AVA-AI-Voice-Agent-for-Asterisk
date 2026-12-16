@@ -271,6 +271,8 @@ def test_google_live_model_extraction_strips_models_prefix():
 def test_google_live_discovery_recognizes_4_without_changing_existing_preferences():
     assert select_google_live_model(["unknown", "gemini-4-live"]) == "gemini-4-live"
     assert select_google_live_model(["gemini-4-live", "gemini-3.8-live"]) == "gemini-3.8-live"
+    legacy = "gemini-live-2.5-flash-native-audio"
+    assert select_google_live_model(["gemini-4-live", legacy]) == legacy
 
 
 def test_google_live_validation_selects_3_8_when_it_is_the_only_live_model():

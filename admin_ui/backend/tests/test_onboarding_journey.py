@@ -416,7 +416,7 @@ def test_wizard_openai_defaults_only_on_creation(install, options, key, field, e
         path.write_text(yaml.safe_dump(local))
 
 
-def test_google_live_4_wizard_saves_and_preserves_the_model_on_rediscovery(install, monkeypatch):
+def test_google_live_4_wizard_requires_opt_in_and_preserves_saved_model(install, monkeypatch):
     from src.config import GoogleProviderConfig
     from src.utils.provider_catalog import provider_default
 
@@ -424,11 +424,16 @@ def test_google_live_4_wizard_saves_and_preserves_the_model_on_rediscovery(insta
     default = provider_default("google_live", "llm_model")
     assert wizard.GOOGLE_LIVE_DEFAULT_MODEL == default == "gemini-3.8-live"
     monkeypatch.setattr(wizard, "_discover_google_live_model", AsyncMock(side_effect=["gemini-4-live", default]))
-    for _ in range(2):
+    for expected in (default, "gemini-4-live"):
+        if expected != default:
+            path = root / "config/ai-agent.local.yaml"
+            local = yaml.safe_load(path.read_text())
+            local["providers"]["google_live"]["llm_model"] = expected
+            path.write_text(yaml.safe_dump(local))
         result = client.post("/wizard/save", json=setup(provider="google_live", google_key="synthetic-key"))
         assert result.status_code == 200, result.text
         provider = onboarding.effective_config()["providers"]["google_live"]
-        assert provider["llm_model"] == "gemini-4-live"
+        assert provider["llm_model"] == expected
         effective = GoogleProviderConfig.model_validate(provider)
         assert not effective.use_vertex_ai
         assert effective.response_modalities == "audio"

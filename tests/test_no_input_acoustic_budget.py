@@ -329,7 +329,9 @@ async def test_google_duplex_warning_tracks_talkdetect_without_flushing_playback
     session.tts_playing = True
     session.tts_started_ts = 1
     session.audio_capture_enabled = False
-    engine.session_store = SimpleNamespace(get_by_channel_id=AsyncMock(return_value=session))
+    engine.session_store = SimpleNamespace(
+        get_by_channel_id=AsyncMock(return_value=session), get_by_call_id=AsyncMock(return_value=session),
+    )
     engine._call_providers = {state.call_id: SimpleNamespace(uses_full_duplex_barge_in=lambda: True)}
     try:
         state.check_ins = 1

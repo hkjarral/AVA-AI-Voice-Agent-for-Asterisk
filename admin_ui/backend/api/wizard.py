@@ -71,7 +71,9 @@ async def _discover_google_live_model(api_key: str) -> Optional[str]:
             data = response.json()
             models = data.get("models", [])
             live_models = _extract_google_live_models(models)
-            return _select_google_live_model(live_models)
+            # Setup has no explicit model picker. Gemini 4 requires an
+            # operator selection in the Google Live provider form.
+            return _select_google_live_model([m for m in live_models if m != "gemini-4-live"])
     except Exception:
         return None
 
@@ -3040,7 +3042,7 @@ async def save_setup_config(config: SetupConfig):
     selected_google_live_model = GOOGLE_LIVE_DEFAULT_MODEL
     if config.provider == "google_live":
         discovered_model = await _discover_google_live_model(config.google_key or saved["GOOGLE_API_KEY"])
-        if discovered_model:
+        if discovered_model and discovered_model.removeprefix("models/") != "gemini-4-live":
             selected_google_live_model = discovered_model
             logger.info("Resolved Google Live model for setup: %s", selected_google_live_model)
         else:

@@ -231,6 +231,7 @@ class CallSession:
     google_playback_drained_monotonic: float = 0.0
     google_output_emission_end_monotonic: float = 0.0
     google_output_interrupted: bool = False
+    google_drain_speech_response_id: int = 0
     # Call start on the same process-local clock, for windows that must not move
     # with wall-clock adjustments. Zero means unknown.
     start_monotonic: float = 0.0

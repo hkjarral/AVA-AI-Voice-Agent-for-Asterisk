@@ -805,7 +805,14 @@ async def test_duplex_caller_transcript_interrupts_only_the_current_buffered_rep
         q = e._provider_stream_queues[s.call_id]
         assert q.pending_bytes and s.call_id in e._provider_output_drain_tasks
         s.tts_started_ts = 1
-        await e._handle_channel_talking_started({"channel": {"id": s.caller_channel_id}})
+        event = {"channel": {"id": s.caller_channel_id}}
+        await p._handle_server_content({"serverContent": {"inputTranscription": {"text": "late"}}})
+        assert not q.closed and not s.barge_in_count
+        await e._handle_channel_talking_started(event)
+        await e._handle_channel_talking_finished(event)
+        await p._handle_server_content({"serverContent": {"inputTranscription": {"text": "earlier"}}})
+        assert not q.closed and not s.barge_in_count
+        await e._handle_channel_talking_started(event)
         await p._handle_server_content({"serverContent": {"inputTranscription": {"text": "..."}}})
         assert not q.closed and not s.barge_in_count
         await p._handle_server_content({"serverContent": {"inputTranscription": {"text": "Wait"}}})
@@ -831,6 +838,7 @@ async def test_duplex_late_transcript_preserves_unrelated_or_terminal_playback(c
     e, s = bare_engine(p)
     e.no_input_watchdog = None
     s.media_rx_confirmed = True
+    s.google_drain_speech_response_id = 1 if case == "stale" else 2
     p._audio_response_id = p._playback_response_id = p._playback_completed_response_id = 2
     drain = asyncio.get_running_loop().create_future()
     e._provider_output_drain_tasks[s.call_id] = drain

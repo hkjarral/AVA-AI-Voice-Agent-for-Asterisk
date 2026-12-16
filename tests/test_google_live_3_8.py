@@ -474,3 +474,42 @@ async def test_gemini_4_turn_and_idle_timeout_racing_playback_drain(watchdog_fir
         release.set()
         await asyncio.wait_for(asyncio.gather(*tasks), timeout=1)
     assert events == ["AgentAudioDone", "HangupReady"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["generation", "turn", "interrupted"])
+async def test_google_4_hangup_retains_farewell_during_tool_execution(monkeypatch, boundary):
+    events = AsyncMock()
+    p = GoogleLiveProvider(config=GoogleProviderConfig(
+        llm_model="gemini-4-live", long_audio_playback_enabled=True,
+    ), on_event=events)
+    p._call_id = "hangup-during-generation"
+    p._allowed_tools = ["hangup_call"]
+    p._session_store = None
+    p._track_conversation_message = AsyncMock()
+    p._send_message = AsyncMock(return_value=True)
+    p._ensure_hangup_fallback_watchdog = AsyncMock()
+    monkeypatch.setattr(ToolExecutionContext, "get_tool_block_response", AsyncMock(return_value=None))
+    monkeypatch.setattr("src.providers.google_live.record_in_call_tool_result", AsyncMock())
+    await p._handle_server_content({"serverContent": {"modelTurn": {"parts": [{"inlineData": {
+        "mimeType": "audio/pcm;rate=24000", "data": base64.b64encode(bytes(4800)).decode(),
+    }}]}}})
+
+    async def execute(*args, **kwargs):
+        await p._handle_server_content({"serverContent": {"generationComplete": True}})
+        if boundary == "turn":
+            await p._handle_server_content({"serverContent": {"turnComplete": True}})
+        elif boundary == "interrupted":
+            await p._handle_server_content({"serverContent": {"interrupted": True}})
+        return {"status": "success", "will_hangup": True, "message": "Goodbye."}
+
+    monkeypatch.setattr(p._tool_adapter, "execute_tool", execute)
+    await p._handle_tool_call({"toolCall": {"functionCalls": [
+        {"id": "fc-end", "name": "hangup_call", "args": {}},
+    ]}})
+    sent = [c.args[0] for c in p._send_message.await_args_list]
+    assert "toolResponse" in sent[0]
+    assert any("clientContent" in msg for msg in sent) == (boundary == "interrupted")
+    if boundary == "generation":
+        await p._handle_server_content({"serverContent": {"turnComplete": True}})
+        assert [c.args[0]["type"] for c in events.await_args_list].count("HangupReady") == 1

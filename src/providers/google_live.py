@@ -2652,6 +2652,11 @@ class GoogleLiveProvider(AIProviderInterface):
         if self._closing or self._closed or self._long_audio_transport_failed or not owner_call_id:
             return
         tool_call = data.get("toolCall", {})
+        # Tool execution and result recording yield to the receive loop.
+        # Match any retained generation by its original response, never by
+        # the mere presence of earlier audio in the queue.
+        origin_response_id = self._audio_response_id
+        origin_had_audio = self._in_audio_burst
         func_name = None
         func_args: Dict[str, Any] = {}
         call_id = None
@@ -2785,11 +2790,20 @@ class GoogleLiveProvider(AIProviderInterface):
                 use_vertex = getattr(self, '_vertex_active', getattr(self.config, 'use_vertex_ai', False))
                 model = self._normalize_model_name(self.config.llm_model)
                 duplex_protocol = model in self.DUPLEX_LIVE_MODELS
+                retained_farewell = bool(
+                    model == self.GEMINI_4_LIVE_MODEL and self.long_audio_playback_enabled
+                    and origin_response_id and origin_response_id == self._audio_response_id
+                    and (any(
+                        turn["response_id"] == origin_response_id and not turn["interrupted"]
+                        for turn in self._generated_audio_turns
+                    ) or (origin_had_audio and origin_response_id == self._last_audio_turn_completed_id
+                          and origin_response_id != self._locally_interrupted_response_id))
+                )
                 terminal_after_spoken_farewell = bool(
                     func_name == "hangup_call"
                     and result.get("will_hangup")
                     and duplex_protocol
-                    and self._in_audio_burst
+                    and (self._in_audio_burst or retained_farewell)
                 )
                 if duplex_protocol:
                     if not safe_result:
