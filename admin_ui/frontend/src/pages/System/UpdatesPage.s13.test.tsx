@@ -357,3 +357,29 @@ it('retains an eligible web rollback point when ten newer CLI receipts lead the 
     fireEvent.click(within(guard.closest('[role="alertdialog"]') as HTMLElement).getByRole('button', { name: 'Keep Guard' }));
     await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/system/updates/rollback', { from_job_id: successJob.job_id, force_active_calls: false }));
 });
+
+it('requires an independent branch preview after a diverged stable comparison', async () => {
+    statusOverride = { local: { describe: 'v8.0.2', branch: 'main', head_sha: sha },
+        local_status_available: true, stable_diverged: true, remote: { latest_tag: 'v8.0.3' },
+        error: 'Local branch diverged from latest release (run plan for details)' };
+    mount(); fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
+    await screen.findByText('Checkout diverged from v8.0.3');
+    expect(screen.getByRole('button', { name: 'Proceed' })).toBeDisabled();
+    expect(vi.mocked(axios.get).mock.calls.some(([url]) => url === '/api/system/updates/plan')).toBe(false);
+    fireEvent.click(screen.getByRole('radio', { name: /Main \(hotfixes\)/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Proceed' })).toBeEnabled());
+    expect(axios.get).toHaveBeenCalledWith('/api/system/updates/plan', expect.objectContaining({ params: expect.objectContaining({ ref: 'main' }) }));
+    expect(axios.post).not.toHaveBeenCalled();
+});
+
+it('keeps verified web recovery independent of an unavailable release helper', async () => {
+    history = [successJob];
+    rollbackPoint = { available: true, job_id: successJob.job_id, restores_version: '8.0.0', restores_ref: successJob.pre_update_branch,
+        taken_at: successJob.finished_at, covers: [], excludes_note: null };
+    statusOverride = { local: { describe: 'v8.0.2', head_sha: sha }, local_status_available: false, error: 'Updater unavailable' };
+    mount(); fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
+    await screen.findByText('Release check unavailable');
+    expect(screen.getByRole('button', { name: 'Proceed' })).toBeDisabled();
+    await waitFor(() => expect(within(card('Rollback point')).getByRole('button', { name: 'Roll back →' })).toBeEnabled());
+    expect(axios.post).not.toHaveBeenCalled();
+});

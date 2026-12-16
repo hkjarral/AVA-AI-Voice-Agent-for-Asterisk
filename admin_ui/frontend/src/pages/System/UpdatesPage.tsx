@@ -36,6 +36,7 @@ type ReadKey = 'status' | 'branches' | 'history' | 'image' | 'plan' | 'job' | 'l
 interface UpdatesStatus {
   running?: { version: string; head_sha: string } | null;
   local_status_available?: boolean;
+  stable_diverged?: boolean;
   local: { branch?: string; head_sha: string; describe: string; deployed_tag?: string | null };
   remote?: { latest_tag: string; latest_tag_sha: string } | null;
   update_available?: UpdateAvailable;
@@ -301,7 +302,7 @@ const UpdatesPage = () => {
   }, []);
 
   const targetRef = useMemo(() => {
-    if (targetMode === 'stable') return status?.remote?.latest_tag || '';
+    if (targetMode === 'stable') return status?.stable_diverged ? '' : status?.remote?.latest_tag || '';
     if (targetMode === 'main') return 'main';
     return selectedBranch;
   }, [targetMode, status, selectedBranch]);
@@ -463,7 +464,9 @@ const UpdatesPage = () => {
       setStatus(response.data);
       const localBranch = response.data.local?.branch || 'main';
       setSelectedBranch(localBranch === 'detached' ? 'main' : localBranch);
-      setInitialized((!response.data.error || response.data.error === 'No v* tags found on remote') && response.data.local_status_available !== false);
+      const branchPreviewAllowed = !response.data.error || response.data.stable_diverged === true ||
+        response.data.error === 'No v* tags found on remote';
+      setInitialized(branchPreviewAllowed && response.data.local_status_available !== false);
       try {
         localStorage.setItem('aava_update_status', JSON.stringify({
           checked_at: new Date().toISOString(), update_available: response.data.update_available ?? null,
@@ -652,9 +655,9 @@ const UpdatesPage = () => {
     } finally {actionLock.current=false;if(mounted.current)setActionPending(false);}
   };
 
-  const localCheckFailed = Boolean(statusError || status?.local_status_available === false && status.error !== 'Not checked');
+  // Recovery uses independent, server-verified job evidence and fresh confirmation.
   const rollbackFromJob = async (sourceJob: any, eligible = canRollbackJob) => {
-    if (actionLock.current || running || unfinishedJob || statusLoading || localCheckFailed || isCliReceipt(sourceJob) || !eligible(sourceJob)) return;
+    if (actionLock.current || running || unfinishedJob || statusLoading || isCliReceipt(sourceJob) || !eligible(sourceJob)) return;
     actionLock.current = true;
     setActionPending(true);
     const owner = jobView;
@@ -735,7 +738,7 @@ const UpdatesPage = () => {
   // Availability is backend-owned; this action performs the normal fresh preview
   // and confirmation and never repeats an uncertain POST.
   const retryBuild = async (sourceJob: any) => {
-    if (actionLock.current || running || statusLoading || localCheckFailed || !canRetryBuild(sourceJob)) return;
+    if (actionLock.current || running || statusLoading || !canRetryBuild(sourceJob)) return;
     const request = startRead('retry');
     if (!request) return;
     actionLock.current = true;
@@ -1045,16 +1048,26 @@ const UpdatesPage = () => {
   const runningVersion = status?.running?.version || null;
   const checkoutVersion = status?.local?.describe || status?.local?.deployed_tag || null;
   const latestTag = status?.remote?.latest_tag || null;
-  const releaseError = Boolean(statusError || status?.error && status.error !== 'Not checked' && status.error !== 'No v* tags found on remote');
+  const releaseError = Boolean(statusError || status?.error && !status.stable_diverged && status.error !== 'Not checked' && status.error !== 'No v* tags found on remote');
   const releaseChecked = Boolean(status && status.error !== 'Not checked');
-  const statusDetail = releaseChecked && !statusError ? status?.error : null;
+  const statusDetail = releaseChecked && !statusError
+    ? status?.stable_diverged ? 'Stable cannot fast-forward this checkout. Select Main or Advanced to preview a branch.' : status?.error
+    : null;
   const lastJob = displayedHistory[0] ?? job;
   const lastJobStatus = lastJob ? String(lastJob.status || 'unknown').toLowerCase().replace(/_/g, ' ') : null;
   const lastJobFailed = ['failed', 'validation failed'].includes(lastJobStatus || '');
   const pointJob = rollbackPoint?.job_id ? history.find(item => item.job_id === rollbackPoint.job_id && !isCliReceipt(item)) : undefined;
-  const pointReady = Boolean(pointJob && canRollbackToPoint(pointJob) && !localCheckFailed && !statusLoading && status?.local_status_available !== false);
+  const pointReady = Boolean(pointJob && canRollbackToPoint(pointJob) && !statusLoading);
   const runningLabel = runningVersion ? `Running ${runningVersion}` : 'Running build unverified';
-  const availableFact = releaseError ? 'Release check unavailable' : !releaseChecked ? 'Not checked yet' : latestTag ? (status?.update_available === true ? `${latestTag} available` : status?.update_available === false ? `Up to date (${latestTag})` : `${latestTag} found; comparison unavailable`) : 'No release found';
+  const availableFact = (() => {
+    if (releaseError) return 'Release check unavailable';
+    if (!releaseChecked) return 'Not checked yet';
+    if (!latestTag) return 'No release found';
+    if (status?.stable_diverged) return `Checkout diverged from ${latestTag}`;
+    if (status?.update_available === true) return `${latestTag} available`;
+    if (status?.update_available === false) return `Up to date (${latestTag})`;
+    return `${latestTag} found; comparison unavailable`;
+  })();
   const headerFacts = [availableFact, ...(lastJobStatus ? [`Last job ${lastJobStatus}`] : []), 'Minimum Docker version for web updates is 23'];
   const branchSha = status ? [status.local?.branch, status.local?.head_sha?.slice(0, 7)].filter(Boolean).join(' · ') : '';
   const currentMajor = /^v?(\d+)\.\d+\.\d+/.exec(checkoutVersion || runningVersion || '');
@@ -1070,7 +1083,7 @@ const UpdatesPage = () => {
   const failureEvidence = job?.failure_reason && !jobOwnershipRefusal && (
     <FailedBuildEvidence reason={job.failure_reason} stage={job.failed_stage} evidence={job.build_failure} runtimeEvidence={job.runtime_failure} retryReason={job.build_retry?.reason}
       onReviewUpdate={() => checkUpdates()}
-      onRetry={canRetryBuild(job) ? () => retryBuild(job) : undefined} retryDisabled={actionPending || running || statusLoading || localCheckFailed}/>
+      onRetry={canRetryBuild(job) ? () => retryBuild(job) : undefined} retryDisabled={actionPending || running || statusLoading}/>
   );
   const jobOutput = <div className="border border-border rounded-lg bg-card/30 p-3">
     <div className="mb-2 flex items-center justify-between gap-2">
@@ -1448,7 +1461,7 @@ const UpdatesPage = () => {
           {renderUpdaterImageStatus('run')}
           <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
             {!initialized && <span className="text-xs text-muted-foreground">Click “Check updates” first.</span>}
-            <Button variant="secondary" size="sm" onClick={() => fetchPlan()} disabled={!initialized || statusLoading || planLoading} aria-label="Refresh preview">{planLoading ? 'Refreshing…' : 'Refresh preview'}</Button>
+            <Button variant="secondary" size="sm" onClick={() => fetchPlan()} disabled={!planQuery || statusLoading || planLoading} aria-label="Refresh preview">{planLoading ? 'Refreshing…' : 'Refresh preview'}</Button>
             <Button size="sm" onClick={runUpdate}
               disabled={actionPending || statusLoading || preparation.saving || preparationRequired || running || unfinishedJob || !initialized || !plan || planLoading || localChangeChoiceRequired || (activeCallOverrideRequired && (majorUpdate || !forceActiveCalls))}
               title="Proceed">{unconfirmedJob ? 'Update status unconfirmed' : running ? 'Update running…' : 'Proceed'}</Button>
@@ -1506,7 +1519,7 @@ const UpdatesPage = () => {
                 <div className="flex flex-wrap items-center gap-2">
                   {!isCliReceipt(h) && <Link to={`?tab=jobs&job=${encodeURIComponent(h.job_id)}`} className="text-sm text-brand-text hover:underline">Open log</Link>}
                   {isCliReceipt(h) && <span className="text-xs text-muted-foreground">CLI outcome as recorded. {h.private_backup ? 'Private backup recorded. ' : ''}No verified UI rollback point.</span>}
-                  {canRetryBuild(h) && h.job_id !== jobId && <Button variant="secondary" size="sm" onClick={() => retryBuild(h)} disabled={actionPending || running || statusLoading || localCheckFailed}>Retry the build</Button>}
+                  {canRetryBuild(h) && h.job_id !== jobId && <Button variant="secondary" size="sm" onClick={() => retryBuild(h)} disabled={actionPending || running || statusLoading}>Retry the build</Button>}
                   {!isCliReceipt(h) && (activeJobId(h) || st === 'stale') && h.job_id !== jobId ? (
                     <Button variant="secondary" size="sm"
                       onClick={() => {
@@ -1517,7 +1530,7 @@ const UpdatesPage = () => {
                       disabled={actionPending || running}
                     >Follow job</Button>
                   ) : !isCliReceipt(h) && h.pre_update_branch && h.backup_dir_rel ? (<>
-                    {canRollbackJob(h, st) ? <Button variant="secondary" size="sm" onClick={() => rollbackFromJob(h)} disabled={actionPending || running || statusLoading || localCheckFailed}>
+                    {canRollbackJob(h, st) ? <Button variant="secondary" size="sm" onClick={() => rollbackFromJob(h)} disabled={actionPending || running || statusLoading}>
                       Rollback using this job&apos;s backup
                     </Button> : <span className="text-xs text-muted-foreground">
                       {h.rollback_source?.reason || 'AVA cannot verify which version this backup belongs to. Keep it and contact support with the job ID shown above.'}

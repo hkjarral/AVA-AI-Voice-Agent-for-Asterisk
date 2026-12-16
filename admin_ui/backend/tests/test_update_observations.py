@@ -106,3 +106,31 @@ async def test_cli_receipts_are_history_only(tmp_path, monkeypatch):
     assert {item["origin"] for item in history.jobs} == {"web", "cli"}
     assert not system._rollback_point()["available"]
     assert not system._find_active_update_job()
+
+
+@pytest.mark.asyncio
+async def test_optional_cli_directory_failure_preserves_web_jobs(tmp_path, monkeypatch):
+    monkeypatch.setenv("PROJECT_ROOT", str(tmp_path))
+    jobs = tmp_path / ".agent" / "updates" / "jobs"
+    jobs.mkdir(parents=True)
+    job_id = "e"*32
+    (jobs / f"{job_id}.json").write_text(json.dumps({"job_id": job_id, "status": "running"}))
+
+    def unreadable(*args):
+        raise OSError("fixture directory unavailable")
+
+    monkeypatch.setattr(system.update_observations, "cli_history", unreadable)
+    response = await system.updates_history()
+    assert response.cli_receipts == []
+    assert response.jobs[0]["job_id"] == job_id and response.jobs[0]["recorded_status"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_diverged_comparison_is_distinct_from_remote_failure(checkout, monkeypatch):
+    head = checkout("rev-parse", "HEAD")
+    replies = iter([(0, f"main\n{head}\nv8.0.2\nv8.0.2\n"),
+                    (0, "b"*40+"\trefs/tags/v8.0.3\n"), (0, "diverged"), (0, "")])
+    monkeypatch.setattr(system, "_run_updater_ephemeral", lambda *a, **kw: next(replies, (1, "")))
+    result = await system.updates_status(check_remote=True, force=True)
+    assert result.local_status_available and result.stable_diverged
+    assert result.remote["latest_tag"] == "v8.0.3" and result.update_available is None

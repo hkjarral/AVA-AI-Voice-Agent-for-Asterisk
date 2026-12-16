@@ -7066,6 +7066,7 @@ class UpdateStatusResponse(BaseModel):
     local: dict
     running: Optional[dict] = None
     local_status_available: bool = True
+    stable_diverged: bool = False
     remote: Optional[dict] = None
     update_available: Optional[bool] = None
     changelog_latest: Optional[str] = None
@@ -7331,6 +7332,7 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
     payload = {
         "local": {"branch": branch, "head_sha": head_sha, "describe": describe, "deployed_tag": deployed_tag},
         "remote": {"latest_tag": tag, "latest_tag_sha": tag_sha},
+        "stable_diverged": relation == "diverged",
         "update_available": update_available,
         "changelog_latest": changelog_latest,
         "error": error,
@@ -8318,7 +8320,12 @@ async def updates_history(limit: int = 10):
         if isinstance(job.get("build_failure"), dict):
             from services.update_build_retry import availability
             job["build_retry"] = await asyncio.to_thread(availability, project_root, job.get("job_id", ""), _current_project_head_sha())
-    receipts = await asyncio.to_thread(update_observations.cli_history, project_root, limit)
+    try:
+        receipts = await asyncio.to_thread(update_observations.cli_history, project_root, limit)
+    except OSError:
+        # Optional history must not interrupt discovery of an active web job.
+        logger.warning("CLI update history is unavailable")
+        receipts = []
     return UpdateHistoryResponse(jobs=selected, cli_receipts=receipts)
 
 
