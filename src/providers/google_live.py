@@ -693,6 +693,8 @@ class GoogleLiveProvider(AIProviderInterface):
                     continue
 
                 # Audio has been idle long enough; treat as end-of-response.
+                if self._hangup_after_response and self._normalize_model_name(self.config.llm_model) == self.GEMINI_4_LIVE_MODEL:
+                    self._terminal_audio_cutoff_after_tool = True
                 had_audio = bool(self._hangup_fallback_audio_started)
                 if self._in_audio_burst:
                     if self.long_audio_playback_enabled:
@@ -2537,6 +2539,9 @@ class GoogleLiveProvider(AIProviderInterface):
 
         if had_audio:
             if response_id == self._audio_response_id:
+                if (turn_was_assistant and self._hangup_after_response
+                        and self._normalize_model_name(self.config.llm_model) == self.GEMINI_4_LIVE_MODEL):
+                    self._terminal_audio_cutoff_after_tool = True
                 self._in_audio_burst = False
             if self.on_event:
                 await self.on_event(
@@ -2752,7 +2757,8 @@ class GoogleLiveProvider(AIProviderInterface):
                 # matching the server's function-call id on both API surfaces.
                 safe_result = self._build_tool_response_payload(func_name, result)
                 use_vertex = getattr(self, '_vertex_active', getattr(self.config, 'use_vertex_ai', False))
-                duplex_protocol = self._normalize_model_name(self.config.llm_model) in self.DUPLEX_LIVE_MODELS
+                model = self._normalize_model_name(self.config.llm_model)
+                duplex_protocol = model in self.DUPLEX_LIVE_MODELS
                 terminal_after_spoken_farewell = bool(
                     func_name == "hangup_call"
                     and result.get("will_hangup")
@@ -2769,7 +2775,16 @@ class GoogleLiveProvider(AIProviderInterface):
                     behavior, scheduling = self._tool_policy(func_name or "")
                     if behavior == ToolExecutionBehavior.NON_BLOCKING:
                         safe_result["scheduling"] = scheduling.value
-                if terminal_after_spoken_farewell:
+                drain_farewell = terminal_after_spoken_farewell and model == self.GEMINI_4_LIVE_MODEL
+                if drain_farewell:
+                    # Gemini 4 can call hangup_call while the first words are
+                    # still streaming. Keep this turn open through turnComplete
+                    # and count the audio already received for the idle fallback.
+                    self._hangup_fallback_audio_started = True
+                    self._last_audio_out_monotonic = self._last_audio_out_monotonic or time.monotonic()
+                    safe_result.pop("instruction", None)
+                    safe_result["message"] = "Finish the current farewell only. Do not start another reply."
+                elif terminal_after_spoken_farewell:
                     # Mark the caller-facing boundary before awaiting the tool
                     # response send: Gemini may emit its continuation as soon
                     # as that send completes.
@@ -2811,6 +2826,9 @@ class GoogleLiveProvider(AIProviderInterface):
                     function=func_name,
                 )
 
+                if drain_farewell:
+                    # A second clientContent prompt would interrupt the farewell.
+                    continue
                 if func_name == "hangup_call" and self._force_farewell_text:
                     if terminal_after_spoken_farewell:
                         # The model has already spoken the farewell before

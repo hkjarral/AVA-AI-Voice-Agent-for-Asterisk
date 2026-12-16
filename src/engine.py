@@ -6044,7 +6044,7 @@ class Engine:
         return getattr(self, "provider_kinds", {}).get(provider_name) or provider_name
 
     def _google_live_full_duplex_barge_in(self, provider_name: str, provider: Any) -> bool:
-        """Keep the new interruption mode scoped to the configured 3.8 instance."""
+        """Keep provider-owned interruption scoped to the configured Google Live instance."""
         if self._get_provider_kind(provider_name) != "google_live":
             return False
         check = getattr(provider, "uses_full_duplex_barge_in", None)
@@ -13366,6 +13366,14 @@ class Engine:
             if bool(getattr(session, "audio_capture_enabled", True)) and not bool(getattr(session, "tts_playing", False)):
                 session.pipeline_speech_generation += 1
                 await self._no_input_note_input_state(call_id, True, "asterisk:talk_detect")
+                return
+
+            # Full-duplex Google receives caller audio during playback. Asterisk
+            # can detect the greeting's echo as speech. Wait for Google's
+            # ProviderBargeIn instead of flushing audio on that signal alone.
+            if self._google_live_full_duplex_barge_in(
+                session.provider_name, getattr(self, "_call_providers", {}).get(call_id)
+            ):
                 return
 
             if not cfg or not getattr(cfg, "enabled", True):

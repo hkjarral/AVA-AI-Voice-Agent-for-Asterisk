@@ -1,6 +1,8 @@
 """Gemini 3.8 and 4 Live protocol and lifecycle regressions."""
 
 import asyncio
+import base64
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -63,7 +65,10 @@ async def test_hangup_tool_preserves_active_farewell_without_changing_legacy_pro
 
     async def capture(payload):
         sent.append(payload)
-        if model in {"gemini-3.8-live", "gemini-4-live"} and audio_active and "toolResponse" in payload:
+        if model == "gemini-4-live" and audio_active and "toolResponse" in payload:
+            # PCM can arrive while the response is being sent.
+            await provider._handle_audio_output(base64.b64encode(b"\x11\x22" * 2400).decode())
+        if model == "gemini-3.8-live" and audio_active and "toolResponse" in payload:
             # The provider can begin its post-tool continuation before the
             # send await returns; it must already be caller-muted.
             await provider._handle_audio_output("AA==")
@@ -86,6 +91,24 @@ async def test_hangup_tool_preserves_active_farewell_without_changing_legacy_pro
     assert "toolResponse" in sent[0]
     if expect_prompt:
         assert "clientContent" in sent[1]
+    elif model == "gemini-4-live":
+        assert not provider._terminal_audio_cutoff_after_tool
+        assert provider._hangup_after_response and provider._hangup_fallback_audio_started
+        assert not provider._force_farewell_sent
+        assert all(c.args[0]["type"] == "AgentAudio" for c in events.await_args_list)
+        part = {"inlineData": {
+            "mimeType": "audio/pcm;rate=24000", "data": base64.b64encode(b"\x11\x22" * 2400).decode(),
+        }}
+        await provider._handle_server_content({"serverContent": {
+            "modelTurn": {"parts": [part]}, "turnComplete": True,
+        }})
+        assert provider._terminal_audio_cutoff_after_tool
+        await provider._handle_server_content({"serverContent": {
+            "modelTurn": {"parts": [part]}, "turnComplete": True,
+        }})
+        assert [c.args[0]["type"] for c in events.await_args_list] == [
+            "AgentAudio", "AgentAudio", "AgentAudioDone", "HangupReady",
+        ]
     else:
         assert provider._terminal_audio_cutoff_after_tool is True
         assert provider._force_farewell_sent is False
@@ -404,3 +427,17 @@ async def test_gemini_4_rejects_unqualified_modes_before_sending(settings, reaso
     with pytest.raises(ValueError, match=reason):
         await provider._send_setup({})
     provider._send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_gemini_4_missing_turn_boundary_closes_once_after_audio_idle():
+    events = AsyncMock()
+    p = GoogleLiveProvider(config=GoogleProviderConfig(llm_model="gemini-4-live"), on_event=events)
+    p._call_id = "idle-farewell"
+    p._hangup_after_response = p._hangup_fallback_armed = p._hangup_fallback_audio_started = True
+    p._in_audio_burst = p._turn_has_assistant_output = True
+    p._hangup_fallback_armed_at = p._last_audio_out_monotonic = time.monotonic() - 30
+    await asyncio.wait_for(p._hangup_fallback_watchdog_loop(), timeout=1)
+    await p._handle_audio_output(base64.b64encode(b"\x11\x22" * 2400).decode())
+    await p._handle_turn_complete()
+    assert [c.args[0]["type"] for c in events.await_args_list] == ["AgentAudioDone", "HangupReady"]

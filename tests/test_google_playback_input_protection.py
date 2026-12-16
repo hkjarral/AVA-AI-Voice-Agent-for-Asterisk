@@ -385,3 +385,26 @@ async def test_send_await_does_not_reclassify_protected_frame(monkeypatch, trans
     else:
         e._maybe_provider_barge_in_fallback.assert_awaited_once()
         assert s.barge_in_candidate_ms == 100
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("full_duplex", [True, False])
+async def test_talk_detect_during_google_greeting_respects_interruption_owner(full_duplex):
+    e, s, _ = await ingress_fixture("websocket", full_duplex=full_duplex)
+    s.audio_capture_enabled = False
+    s.tts_playing = True
+    s.tts_started_ts = 1
+    s.conversation_state = "greeting"
+    e._no_input_note_activity = AsyncMock()
+    e._apply_barge_in_action = AsyncMock()
+    await e._handle_channel_talking_started({"channel": {"id": s.caller_channel_id}})
+    if full_duplex:
+        e._apply_barge_in_action.assert_not_awaited()
+        await e.on_provider_event({"type": "ProviderBargeIn", "call_id": s.call_id, "reason": "interrupted"})
+        e._apply_barge_in_action.assert_awaited_once_with(
+            s.call_id, source="provider_event", reason="interrupted",
+        )
+    else:
+        e._apply_barge_in_action.assert_awaited_once_with(
+            s.call_id, source="talkdetect", reason="ChannelTalkingStarted",
+        )
