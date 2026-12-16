@@ -1,5 +1,5 @@
 import pytest
-from src.tools.parser import StreamingMarkupFilter, extract_text_without_tools
+from src.tools.parser import StreamingMarkupFilter, StreamingSentenceBuffer, extract_text_without_tools
 
 
 def run(chunks):
@@ -177,6 +177,23 @@ def test_strict_bare_keeps_ordinary_braces(text):
 ])
 def test_strict_bare_still_strips_real_calls(text, expected):
     assert extract_text_without_tools(text, strict_bare=True, tool_names=TOOLS) == expected
+
+
+@pytest.mark.parametrize("example", ["hangup_call {}", "*hangup_call* {}"])
+@pytest.mark.parametrize("prefix", ["Say ", ""])
+def test_quoted_call_example_survives_but_following_call_is_removed(example, prefix):
+    ordinary = prefix + '{"example": "' + example + '"} now.'
+    for actual in ("hangup_call {}", "*hangup_call* {}"):
+        text = ordinary + " " + actual
+        assert extract_text_without_tools(text, strict_bare=True, tool_names=TOOLS) == ordinary
+
+
+def test_sentence_boundaries_across_escaped_quotes_and_nested_objects():
+    first = r'Use {"a": {"b": "say \"}. Keep this.\""}} here!'
+    for chunks in all_two_chunk_splits(first + " Next? Last"):
+        buf = StreamingSentenceBuffer()
+        assert [s.strip() for c in chunks for s in buf.feed(c)] == [first, "Next?"]
+        assert buf.flush() == "Last"
 
 
 def test_default_mode_keeps_the_old_best_effort_stripping():

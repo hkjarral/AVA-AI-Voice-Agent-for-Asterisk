@@ -21388,7 +21388,7 @@ class Engine:
                     _streaming_handled = False  # Set True when streaming overlap played audio + recorded history
                     _stream_retry = False
                     # Leaked <tool_call>/<think> markup is kept out of TTS; bare "name {...}" is stripped only for these tools.
-                    from src.tools.parser import StreamingMarkupFilter, extract_text_without_tools
+                    from src.tools.parser import StreamingMarkupFilter, StreamingSentenceBuffer, extract_text_without_tools
                     from src.tools.registry import ToolRegistry
                     _spoken_tool_names = {str(n) for n in ((llm_options or {}).get("tools") or [])}
                     _spoken_tool_names |= {a for a, c in ToolRegistry.TOOL_ALIASES.items() if c in _spoken_tool_names}
@@ -21517,8 +21517,7 @@ class Engine:
                             policy_source=_overlap_source,
                             tools_configured=bool((llm_options or {}).get("tools")),
                         )
-                        _SENTENCE_RE = re.compile(r"[.!?]\s+")
-                        sentence_buffer = ""
+                        sentences = StreamingSentenceBuffer()
                         streamed_chars = 0
                         markup_filter = StreamingMarkupFilter()
                         spoken_text = ""  # what actually went to TTS: hidden markup is not a reply
@@ -21630,26 +21629,18 @@ class Engine:
                             ):
                                 if token and not session.stage_events.seen_model_output:
                                     session.stage_events.mark("model_output_first", source="provider")
-                                sentence_buffer += markup_filter.feed(token)
                                 streamed_chars += len(token or "")
-
-                                match = _SENTENCE_RE.search(sentence_buffer)
-                                # A period in a bare call's JSON string is not a sentence
-                                # boundary. Keep the object intact for strict filtering at flush.
-                                if match and sentence_buffer.find("{", 0, match.end()) < 0:
-                                    split_pos = match.end()
+                                for sentence in sentences.feed(markup_filter.feed(token)):
                                     to_speak = extract_text_without_tools(
-                                        sentence_buffer[:split_pos], strict_bare=True, tool_names=_spoken_tool_names,
+                                        sentence, strict_bare=True, tool_names=_spoken_tool_names,
                                     ).strip()
-                                    sentence_buffer = sentence_buffer[split_pos:]
-
                                     if to_speak:
                                         spoken_text += to_speak + " "
                                         await _speak(to_speak)
 
                             # Flush remaining sentence buffer
                             remainder = extract_text_without_tools(
-                                sentence_buffer + markup_filter.flush(), strict_bare=True, tool_names=_spoken_tool_names,
+                                sentences.flush() + markup_filter.flush(), strict_bare=True, tool_names=_spoken_tool_names,
                             ).strip()
                             if remainder:
                                 spoken_text += remainder
@@ -22851,6 +22842,8 @@ class Engine:
                                     )
                                     if answer and not answer.tool_calls:
                                         response_text = str(answer.text or "").strip()
+                                        if response_text and (_stream_retry or _streaming_handled):
+                                            response_text = clean_stream_reply(response_text)
                                 except Exception:
                                     logger.warning("No answer after blocked follow-up", call_id=call_id)
                                 if response_text:

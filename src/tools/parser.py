@@ -147,19 +147,43 @@ def _extract_json_object(text: str, start_index: int) -> Optional[Tuple[str, int
     return None
 
 
-def _is_bare_tool_call(json_str: str, hint: str, tool_names: Iterable[str]) -> bool:
-    """Strict check for a bare `name {...}`: a JSON object with the tool-call shape or naming a known tool."""
-    try:
-        data = json.loads(json_str)
-    except (ValueError, RecursionError):
-        return False
-    if not isinstance(data, dict):
-        return False
-    name = data.get("name")
-    if isinstance(name, str) and ("arguments" in data or "parameters" in data):
-        return True
+def _strip_streamed_calls(text: str, tool_names: Iterable[str]) -> str:
+    """Inspect each outer object once. A quoted example inside data is never a call prefix."""
     known = {str(n).lower() for n in tool_names}
-    return hint.lower() in known or (isinstance(name, str) and name.lower() in known)
+    decoder = json.JSONDecoder()
+    kept = []
+    pos = 0
+    while (brace := text.find("{", pos)) != -1:
+        # Limit both prefix searches to the text leading up to this opening brace.
+        md = MARKDOWN_TOOL_CALL_PREFIX_PATTERN.search(text, pos, brace + 1)
+        bare = BARE_TOOL_CALL_PREFIX_PATTERN.search(text, pos, brace + 1) if not md else None
+        if md and md.group("tool").lower() in known:
+            obj = _extract_json_object(text, brace)
+            if obj:
+                end = obj[1]
+            else:
+                # As in the legacy parser, suppress a partial markdown call through end of line.
+                nl = text.find("\n", brace)
+                end = nl if nl >= 0 else len(text)
+            kept.append(text[pos:md.start()])
+        else:
+            try:
+                data, end = decoder.raw_decode(text, brace)
+            except (ValueError, RecursionError):
+                # An ordinary placeholder need not be JSON. Continue looking for later calls.
+                data, end = {}, brace + 1
+                bare = None
+            name = data.get("name")
+            named_call = isinstance(name, str) and (
+                name.lower() in known or "arguments" in data or "parameters" in data
+            )
+            if bare and (bare.group("tool").lower() in known or named_call):
+                kept.append(text[pos:bare.start()])
+            else:
+                kept.append(text[pos:end])
+        pos = end
+    kept.append(text[pos:])
+    return "".join(kept)
 
 
 def _strip_control_tokens(text: str) -> str:
@@ -417,6 +441,43 @@ def parse_tool_calls(response: str) -> List[Dict[str, Any]]:
     return tool_calls
 
 
+def _strip_legacy_calls(clean: str) -> str:
+    # Remove bare "toolname {json}" blocks (best-effort).
+    try:
+        while True:
+            m = BARE_TOOL_CALL_PREFIX_PATTERN.search(clean)
+            if not m:
+                break
+            json_start = m.start() + (m.group(0).rfind("{"))
+            extracted = _extract_json_object(clean, json_start)
+            if not extracted:
+                break
+            _json_str, json_end = extracted
+            # Drop from the start of the tool token through the end of JSON.
+            clean = clean[: m.start()] + clean[json_end:]
+    except Exception:
+        pass
+
+    # Remove markdown-wrapped "toolname {json...}" fragments (including partial JSON).
+    try:
+        while True:
+            m = MARKDOWN_TOOL_CALL_PREFIX_PATTERN.search(clean)
+            if not m:
+                break
+            extracted = _extract_json_object(clean, m.end())
+            if extracted:
+                _json_str, json_end = extracted
+                clean = clean[: m.start()] + clean[json_end:]
+                continue
+            # Partial JSON / malformed output: drop until newline (or end of text).
+            nl = clean.find("\n", m.start())
+            end = nl if nl != -1 else len(clean)
+            clean = clean[: m.start()] + clean[end:]
+    except Exception:
+        pass
+    return clean
+
+
 def extract_text_without_tools(response: str, *, strict_bare: bool = False, tool_names: Iterable[str] = ()) -> str:
     """
     Remove tool call markers from response and return clean text.
@@ -457,49 +518,11 @@ def extract_text_without_tools(response: str, *, strict_bare: bool = False, tool
     except Exception:
         pass
 
-    # Remove bare "toolname {json}" blocks (best-effort).
-    try:
-        pos = 0
-        while True:
-            m = BARE_TOOL_CALL_PREFIX_PATTERN.search(clean, pos)
-            if not m:
-                break
-            json_start = m.start() + (m.group(0).rfind("{"))
-            extracted = _extract_json_object(clean, json_start)
-            if not extracted:
-                break
-            _json_str, json_end = extracted
-            if strict_bare and not _is_bare_tool_call(_json_str, m.group("tool"), tool_names):
-                pos = json_start + 1  # ordinary text in braces: keep it, look for a real call further on
-                continue
-            # Drop from the start of the tool token through the end of JSON.
-            clean = clean[: m.start()] + clean[json_end:]
-    except Exception:
-        pass
+    if strict_bare:
+        clean = _strip_streamed_calls(clean, tool_names)
+    else:
+        clean = _strip_legacy_calls(clean)
 
-    # Remove markdown-wrapped "toolname {json...}" fragments (including partial JSON).
-    try:
-        known = {str(n).lower() for n in tool_names}
-        md_pos = 0
-        while True:
-            m = MARKDOWN_TOOL_CALL_PREFIX_PATTERN.search(clean, md_pos)
-            if not m:
-                break
-            if strict_bare and m.group("tool").lower() not in known:
-                md_pos = m.end()  # "*word* {" that names no tool is emphasis, not a call
-                continue
-            extracted = _extract_json_object(clean, m.end())
-            if extracted:
-                _json_str, json_end = extracted
-                clean = clean[: m.start()] + clean[json_end:]
-                continue
-            # Partial JSON / malformed output: drop until newline (or end of text).
-            nl = clean.find("\n", m.start())
-            end = nl if nl != -1 else len(clean)
-            clean = clean[: m.start()] + clean[end:]
-    except Exception:
-        pass
-    
     # Remove functools[...] blocks
     clean = FUNCTOOLS_PATTERN.sub('', clean)
     
@@ -565,6 +588,44 @@ _STREAM_TAGS = tuple(tag for pair in _STREAM_BLOCKS for tag in pair)
 _SCAN_START = (0, 0, False, False, None)  # position, depth, in string, after backslash, end of last value
 # ASCII-only lowercasing keeps indexes aligned with the original text ("İ".lower() is two characters).
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+class StreamingSentenceBuffer:
+    """Split on sentence punctuation outside brace blocks, including across token boundaries."""
+
+    def __init__(self) -> None:
+        self._chars: List[str] = []
+        self._depth = 0
+        self._quoted = False
+        self._escape = False
+
+    def feed(self, text: str) -> Iterable[str]:
+        for ch in text:
+            if self._quoted:
+                if self._escape:
+                    self._escape = False
+                elif ch == "\\":
+                    self._escape = True
+                elif ch == '"':
+                    self._quoted = False
+            elif ch == "{":
+                self._depth += 1
+            elif self._depth:
+                if ch == '"':
+                    self._quoted = True
+                elif ch == "}":
+                    self._depth -= 1
+            elif ch.isspace() and self._chars and self._chars[-1] in ".!?":
+                yield self.flush()
+                continue
+            self._chars.append(ch)
+
+    def flush(self) -> str:
+        text = "".join(self._chars)
+        self._chars.clear()
+        self._depth = 0
+        self._quoted = self._escape = False
+        return text
 
 
 class StreamingMarkupFilter:

@@ -881,6 +881,63 @@ async def test_unstarted_retry_never_commits_speech_or_runs_the_attached_tool(mo
 
 
 @pytest.mark.asyncio
+async def test_balanced_braces_allow_speech_before_the_next_token(monkeypatch):
+    tts = _TextTTS()
+    first = "Use the {name} placeholder."
+    observed = []
+
+    class StreamLLM(_ScriptedLLM):
+        supports_streaming = True
+
+        async def generate_stream(self, call_id, transcript, context, options):
+            yield first + " "
+            observed.extend(tts.texts)
+            yield 'hangup_call {"note": "Private }. '
+            yield 'Still private."} Ready. '
+            observed.extend(tts.texts[1:])
+            yield "Next."
+
+    engine, session = await _run(
+        monkeypatch, StreamLLM(), [_Tool("hangup_call", {"status": "success"})],
+        context_tools=["hangup_call"], tts=tts, tts_options={"streaming_overlap": True}, real_stream=True,
+    )
+    try:
+        assert observed == [first, "Ready."]
+        assert tts.texts == [first, "Ready.", "Next."]
+        assert _assistant(session) == [first + " Ready. Next."]
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+async def test_stream_retry_filters_answer_after_blocked_followup(monkeypatch):
+    class StreamLLM(_ScriptedLLM):
+        supports_streaming = True
+
+        async def generate_stream(self, call_id, transcript, context, options):
+            yield "<think>private</think>"
+
+    llm = StreamLLM(
+        LLMResponse(tool_calls=[_call("check_pin", "a")]),
+        LLMResponse(tool_calls=[_call("hangup_call", "h")]),
+        LLMResponse(text='<think>private</think>Ready.<tool_call>{"name":"hangup_call"}</tool_call>'),
+    )
+    tts = _TextTTS()
+    hangup = _Tool("hangup_call", {"status": "success"})
+    engine, session = await _run(
+        monkeypatch, llm, [_ok_pin(), hangup], context_tools=["check_pin", "hangup_call"],
+        tools_cfg={"hangup_call": {"policy": {"mode": "strict"}}},
+        tts=tts, tts_options={"streaming_overlap": True}, real_stream=True,
+    )
+    try:
+        assert len(llm.requests) == 3 and llm.requests[-1]["options"]["tools"] == []
+        assert not hangup.calls
+        assert tts.texts == _assistant(session) == ["Ready."]
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
 async def test_bare_call_with_a_sentence_inside_is_never_split_into_speech(monkeypatch):
     class StreamLLM(_ScriptedLLM):
         supports_streaming = True
