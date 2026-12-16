@@ -392,7 +392,8 @@
         "https://aistudio.google.com/docs/live-api/capabilities",
         "https://aistudio.google.com/docs/models/gemini-4-live",
         "https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-8-live",
-        "https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/2-5-flash-live-api"
+        "https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/2-5-flash-live-api",
+        "https://docs.cloud.google.com/gemini/platform/models/model-versions"
       ],
       "defaults": {
         "llm_model": "gemini-3.8-live",
@@ -442,7 +443,7 @@
             "label": "gemini-live-2.5-flash-native-audio (deprecated; use gemini-3.8-live)",
             "api": "vertex",
             "status": "deprecated",
-            "shutdown_date": "2026-12-13",
+            "shutdown_date": "2027-03-31",
             "replacement": "gemini-3.8-live"
           },
           {
