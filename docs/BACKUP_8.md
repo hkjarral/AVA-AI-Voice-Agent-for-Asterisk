@@ -6,6 +6,8 @@ A full server recovery copy must include the installation, images, named volumes
 
 ## After restoring named volumes
 
+The v8.0.2 tools address repeat backups after a verified remap ([#1027](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/1027)). Retain the original tools with each backup. See the [validation matrix](baselines/golden/v8.0.2-validation-matrix.md) for the tested layout.
+
 Keep the private `.ava-restore-*` directories in the installation’s parent directory while their remapped volumes are in use. A fresh backup checks the completed transaction, result, source revision, Docker daemon, project and effective Compose mounts. An `ava.recovery` label alone cannot establish ownership. A different checkout or a change of source revision can invalidate the evidence.
 
 Retain the original backup and matching images until you verify a new copy with the later data. If verification fails, keep the installation intact and arrange a separate site backup. Never rewrite the journal or relabel volumes to get past a refusal. This check does not extend automatic recovery to installations split across Compose roots.
