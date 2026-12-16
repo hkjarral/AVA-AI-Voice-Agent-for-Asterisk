@@ -12,9 +12,10 @@ For a 7.x installation moving to 8.0, first update to v7.7.7, run Prepare for 8.
 Upgrade directly from 8.0.0 or 8.0.1. Keep your saved provider settings. Gemini 4 Live requires an explicit model selection and a Google Developer API key. Preserve private restore records if recovery has remapped your volumes. The 7.7.7 preparation and account transition apply only when entering 8.0 from 7.x.
 
 1. Wait for the [published release and assets](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases). Review [changes and limitations](releases/v8.0.2.md). Obtain an [installation-specific recovery plan](BACKUP_8.md) before making changes. Full 8.0 recovery remains unqualified. Include configuration, credentials, accounts, databases, named volumes and matching source and images. The 7.7.7 recovery-copy steps apply only before the major upgrade.
-2. Pause new calls and drain active calls. Review `agent update --plan --ref v8.0.2` from the installation directory. On lxcfs, use the host CLI because Admin 8.0.0 can misread available RAM.
-3. Review local edits, disk requirements, image rebuilds and service restarts before running `agent update --ref v8.0.2`. Rebuild the affected components, including Local AI when installed, so updated libraries take effect.
-4. Confirm versions, Admin sign-in, agent settings, call history and a two-turn test call before reopening routes. If recovery is required, restore a coherent known-good installation. A source checkout alone cannot restore data.
+2. Pause new calls and drain active calls. In the installation directory, run `git status --short --branch` and `git rev-parse --abbrev-ref HEAD`. If the latter prints `HEAD`, check that the installed commit matches the expected source tag and preserve any local changes. Create a branch at that same commit with `git checkout -b ava-patch-802 HEAD` (choose an unused name). Stop on any error or unexpected revision. A preview can succeed on a detached checkout even though applying a tag requires a branch. If already on a branch, stay on it.
+3. Review `agent update --plan --ref v8.0.2` from the installation directory. On lxcfs, use the host CLI because Admin 8.0.0 can misread available RAM.
+4. Review local edits, disk requirements, image rebuilds and service restarts before running `agent update --ref v8.0.2`. Rebuild the affected components, including Local AI when installed, so updated libraries take effect.
+5. Confirm versions, Admin sign-in, agent settings, call history and a two-turn test call before reopening routes. If recovery is required, restore a coherent known-good installation. A source checkout alone cannot restore data.
 
 <a id="v777-to-v801"></a>
 
