@@ -151,8 +151,9 @@ exit "$code"
     monkeypatch.setattr(system.docker, "from_env", lambda: Docker())
     result = await system.updates_status(check_remote=False, build_updater=True, force=True)
     if change == "corrupt-index":
-        assert result.error == "Local status unavailable (updater image not ready)"
-        assert result.local["describe"] == "unknown"
+        assert "could not read the local checkout" in result.error
+        assert result.local["head_sha"] == _git(root, "rev-parse", "HEAD")
+        assert not result.local_status_available
         assert len(calls) == 1
         assert _index_state(root) == before
         return

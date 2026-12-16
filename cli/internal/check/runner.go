@@ -15,9 +15,10 @@ import (
 )
 
 type Runner struct {
-	Verbose   bool
-	Version   string
-	BuildTime string
+	Verbose      bool
+	Version      string
+	BuildTime    string
+	ProbeUpdater bool
 }
 
 func NewRunner(verbose bool, version, buildTime string) *Runner {
@@ -45,6 +46,9 @@ func (r *Runner) Run() (*Report, error) {
 	}
 	rep.Items = append(rep.Items, r.checkDockerDaemon())
 	rep.Items = append(rep.Items, r.checkCompose())
+	if r.ProbeUpdater {
+		rep.Items = append(rep.Items, r.checkWebUpdater())
+	}
 	rep.Items = append(rep.Items, r.checkAdminState(), r.checkEnginePairing(), r.checkKnowledgeImport())
 
 	// Container must exist for docker-exec probes.

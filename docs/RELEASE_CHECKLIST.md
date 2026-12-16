@@ -2,6 +2,21 @@
 
 CI is the hard gate for code quality (unit tests + lint/compile checks). Real-call “golden baselines” are the hard gate for **behavior**.
 
+## Check the authenticated Updates page
+
+Run both checks on an approved test installation. Use the candidate before
+tagging and repeat after deploying the published tag. Record the exact build,
+checkout, result and any unavailable observations in the validation matrix.
+
+- [ ] Before tagging, sign in as an administrator and open **Updates**. Select **Check updates** and wait for the status and preview to settle.
+- [ ] After deployment, repeat in a fresh authenticated session. Use **Force refresh** to bypass the previous status cache.
+- [ ] At both stages compare the packaged Admin version and commit with the deployed build. Check the installation separately with `git rev-parse HEAD` and `git describe --tags --exact-match HEAD`. A checkout between tags has no exact release tag.
+- [ ] Compare release discovery and preview with `agent update --plan` for the same target. Confirm a failed lookup identifies the failed step and disables unsafe actions. Record a failed lookup as an open qualification gap. Image readiness alone does not prove a successful helper start.
+- [ ] Compare **Jobs** with actual CLI and web outcomes. Check that a private backup alone cannot offer UI rollback and that a confirmed 8.x patch installation has no 7.x preparation prompt. Check `agent doctor` for the separate temporary container result.
+
+Do not select **Proceed**, retry a build or start a rollback during these checks.
+Keep credentials, raw screenshots and installation paths private.
+
 ## Rehearse before preparing a tag
 
 In a clean, trusted checkout with local release tags, Python 3.11 and GitHub CLI

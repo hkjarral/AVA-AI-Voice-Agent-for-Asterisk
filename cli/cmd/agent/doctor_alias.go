@@ -10,9 +10,9 @@ var (
 
 var doctorCmd = &cobra.Command{
 	Use:    "doctor",
-	Short:  "Alias of `agent check`",
+	Short:  "Host diagnostics including web updater startup",
 	Hidden: true,
-	Long:   "Alias of `agent check` retained for backwards compatibility.",
+	Long:   "Run host diagnostics and test an installed web updater image on the Docker bridge. Creates a temporary container without mounts or image pulls.",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		checkJSON = doctorJSON
 		return checkCmd.RunE(cmd, args)

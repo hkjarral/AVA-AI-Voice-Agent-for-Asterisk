@@ -1,6 +1,6 @@
 from services.principal import Principal, get_principal
 from services.route_policy import ADMIN, cap, policy
-from services import update_job_control
+from services import update_job_control, update_observations
 from fastapi import APIRouter, Depends, HTTPException
 from services.private_inputs import PrivateInputRoute
 from api import call_export
@@ -7064,6 +7064,8 @@ def _remote_query_failure(code, output):
 
 class UpdateStatusResponse(BaseModel):
     local: dict
+    running: Optional[dict] = None
+    local_status_available: bool = True
     remote: Optional[dict] = None
     update_available: Optional[bool] = None
     changelog_latest: Optional[str] = None
@@ -7111,51 +7113,16 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
     - By default, this endpoint does NOT build the updater image and does NOT contact the remote.
     - The Updates page opts in by setting `check_remote=true` (and optionally `build_updater=true`).
     """
+    running = await asyncio.to_thread(update_observations.admin_build)
+    project_root = os.getenv("PROJECT_ROOT", "/app/project")
+
+    async def unavailable(reason):
+        head = await asyncio.to_thread(_current_project_head_sha)
+        local = await asyncio.to_thread(update_observations.checkout, project_root, head)
+        return UpdateStatusResponse(local=local, running=running, error=reason, local_status_available=False)
+
     if not build_updater and not check_remote:
-        project_root = os.getenv("PROJECT_ROOT", "/app/project")
-
-        def _read_text(p: str) -> Optional[str]:
-            try:
-                with open(p, "r", encoding="utf-8") as f:
-                    return f.read()
-            except Exception:
-                return None
-
-        def _current_branch(root: str) -> Optional[str]:
-            gitpath = os.path.join(root, ".git")
-            gitdir = gitpath
-            if os.path.isfile(gitpath):
-                raw = (_read_text(gitpath) or "").strip()
-                if raw.startswith("gitdir:"):
-                    gd = raw.split(":", 1)[1].strip()
-                    if not gd:
-                        return None
-                    if not os.path.isabs(gd):
-                        gd = os.path.normpath(os.path.join(root, gd))
-                    gitdir = gd
-                else:
-                    return None
-
-            head = (_read_text(os.path.join(gitdir, "HEAD")) or "").strip()
-            if not head:
-                return None
-            if head.startswith("ref:"):
-                ref = head.split(":", 1)[1].strip()
-                if ref.startswith("refs/heads/"):
-                    return ref[len("refs/heads/") :]
-                return ref
-            return "detached"
-
-        branch = _current_branch(project_root) or "unknown"
-        head_sha = _current_project_head_sha() or "unknown"
-        describe = head_sha[:12] if isinstance(head_sha, str) and head_sha not in ("", "unknown") else "unknown"
-        return UpdateStatusResponse(
-            local={"branch": branch, "head_sha": head_sha, "describe": describe},
-            remote=None,
-            update_available=None,
-            changelog_latest=None,
-            error="Not checked",
-        )
+        return await unavailable("Not checked")
 
     # Cache (best-effort)
     try:
@@ -7168,13 +7135,17 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
             cached_remote = bool(_UPDATES_STATUS_CACHE.get("checked_remote"))
         if not force and cached and (now - checked_at) < _UPDATES_STATUS_CACHE_TTL_SEC:
             if not check_remote or cached_remote:
-                return UpdateStatusResponse(**cached)
+                head = await asyncio.to_thread(_current_project_head_sha)
+                if head and head == cached["local"]["head_sha"]:
+                    return UpdateStatusResponse(running=running, **cached)
     except Exception:
         logger.debug("Failed to read updates status cache", exc_info=True)
 
-    host_root = _project_host_root_from_admin_ui_container()
+    try:
+        host_root = await asyncio.to_thread(_project_host_root_from_admin_ui_container)
+    except Exception:
+        return await unavailable("Cannot locate the installation mount. Check Admin container access.")
 
-    # Local info (via updater container; admin_ui may not include git)
     try:
         code, out = await asyncio.to_thread(
             _run_updater_ephemeral,
@@ -7204,41 +7175,20 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
             prefer_pull_ref="latest",
             allow_build=bool(build_updater),
         )
-    except HTTPException as e:
-        return UpdateStatusResponse(
-            local={"branch": "unknown", "head_sha": "unknown", "describe": "unknown"},
-            remote=None,
-            update_available=None,
-            changelog_latest=None,
-            error=(str(getattr(e, "detail", None) or "Local status unavailable"))[:400],
-        )
-    except Exception:
-        return UpdateStatusResponse(
-            local={"branch": "unknown", "head_sha": "unknown", "describe": "unknown"},
-            remote=None,
-            update_available=None,
-            changelog_latest=None,
-            error="Local status unavailable",
-        )
+    except HTTPException:
+        return await unavailable("Updater helper unavailable. Check the updater image and Docker access.")
+    except Exception as exc:
+        # Docker errors may include credentials, filesystem paths or registry URLs.
+        if "bridge" in str(exc).lower() or "docker0" in str(exc).lower():
+            return await unavailable("Updater container could not start on the Docker bridge. Run agent doctor.")
+        return await unavailable("Could not run the updater status container. Check Docker access and run agent doctor.")
 
     if code != 0:
-        return UpdateStatusResponse(
-            local={"branch": "unknown", "head_sha": "unknown", "describe": "unknown"},
-            remote=None,
-            update_available=None,
-            changelog_latest=None,
-            error="Local status unavailable (updater image not ready)",
-        )
+        return await unavailable("Updater could not read the local checkout. Check Git access and index integrity.")
 
     lines = [l.strip() for l in (out or "").splitlines() if l.strip()]
     if len(lines) < 3:
-        return UpdateStatusResponse(
-            local={"branch": "unknown", "head_sha": "unknown", "describe": "unknown"},
-            remote=None,
-            update_available=None,
-            changelog_latest=None,
-            error="Local status unavailable (unexpected git output)",
-        )
+        return await unavailable("Updater returned an invalid Git status.")
 
     branch = lines[0]
     head_sha = lines[1]
@@ -7264,7 +7214,7 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
                 _UPDATES_STATUS_CACHE["checked_remote"] = False
         except Exception:
             logger.debug("Failed to write updates status cache", exc_info=True)
-        return UpdateStatusResponse(**payload)
+        return UpdateStatusResponse(running=running, **payload)
 
     # Remote v* tags
     try:
@@ -7304,7 +7254,7 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
                 _UPDATES_STATUS_CACHE["checked_remote"] = True
         except Exception:
             logger.debug("Failed to write updates status cache", exc_info=True)
-        return UpdateStatusResponse(**payload)
+        return UpdateStatusResponse(running=running, **payload)
 
     latest = _select_latest_v_tag(out2 or "")
     if not latest:
@@ -7324,7 +7274,7 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
                 _UPDATES_STATUS_CACHE["checked_remote"] = True
         except Exception:
             logger.debug("Failed to write updates status cache", exc_info=True)
-        return UpdateStatusResponse(**payload)
+        return UpdateStatusResponse(running=running, **payload)
 
     tag = latest["tag"]
     tag_sha = latest["sha"]
@@ -7341,7 +7291,7 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
             prefer_pull_ref="latest",
             allow_build=bool(build_updater),
         )
-    except HTTPException:
+    except (HTTPException, docker.errors.DockerException, OSError):
         code3, out3 = 1, ""
     relation = (out3 or "").strip().splitlines()[-1].strip() if code3 == 0 and (out3 or "").strip() else "unknown"
 
@@ -7394,7 +7344,7 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
             _UPDATES_STATUS_CACHE["checked_remote"] = True
     except Exception:
         logger.debug("Failed to write updates status cache", exc_info=True)
-    return UpdateStatusResponse(**payload)
+    return UpdateStatusResponse(running=running, **payload)
 
 
 class UpdatePlanResponse(BaseModel):
@@ -8325,8 +8275,6 @@ async def updates_history(limit: int = 10):
 
     project_root = os.getenv("PROJECT_ROOT", "/app/project")
     jobs_dir = os.path.join(project_root, ".agent", "updates", "jobs")
-    if not os.path.isdir(jobs_dir):
-        return UpdateHistoryResponse(jobs=[])
 
     import glob
     import json
@@ -8355,11 +8303,20 @@ async def updates_history(limit: int = 10):
         items.append((ts, job))
 
     items.sort(key=lambda x: x[0], reverse=True)
-    selected = [j for _, j in items[:limit]]
     from services.rollback_guidance import newest_update
     newest = newest_update(jobs=[job for _, job in items[:25]])
+    items.extend(await asyncio.to_thread(update_observations.cli_history, project_root))
+    items.sort(key=lambda x: x[0], reverse=True)
+    selected = [j for _, j in items[:limit]]
     branch_cache = {}
     for job in selected:
+        if job.get("origin") == "cli" and str(job.get("job_id")).startswith("cli-"):
+            continue
+        if job.get("origin") == "host_cli":
+            job["origin"] = "cli"
+            job["private_backup"] = job.get("backup_state") == "verified"
+        else:
+            job["origin"] = "web"
         job["rollback_source"] = await asyncio.to_thread(_rollback_source_for_read, job, branch_cache, newest)
         if isinstance(job.get("build_failure"), dict):
             from services.update_build_retry import availability
