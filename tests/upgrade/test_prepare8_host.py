@@ -888,13 +888,13 @@ def test_requirement_source_failure_matches_admin_unchecked_result(monkeypatch,t
     assert cli['observations']['config_agents']['reason']==expected
 
 
-@pytest.mark.parametrize('manifest,state',[('8.0.1','pass'),('8.0.0','unknown')])
+@pytest.mark.parametrize('manifest,state',[('8.0.2','pass'),('8.0.0','unknown')])
 def test_cli_checks_manifest_against_patch_tree(monkeypatch,tmp_path,manifest,state):
     _,_,tool = real_collect_project(monkeypatch,tmp_path)
-    monkeypatch.setattr(host,'tree_version',lambda root,sha:'7.7.7' if sha==SOURCE else '8.0.1')
+    monkeypatch.setattr(host,'tree_version',lambda root,sha:'7.7.7' if sha==SOURCE else '8.0.2')
     evidence = json.loads(host.read_tree())
     evidence['target_version'] = manifest
     monkeypatch.setattr(host,'read_tree',lambda *a,**kw:json.dumps(evidence).encode())
-    result = host.collect(tmp_path,target_ref='main',target_commit=TARGET,cli_version='8.0.1',
+    result = host.collect(tmp_path,target_ref='main',target_commit=TARGET,cli_version='8.0.2',
         selection=dict(schema_version=1,mode='main',ref='main'),tool_identity=tool)
     assert result['readiness']['state'] == state

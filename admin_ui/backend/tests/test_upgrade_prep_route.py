@@ -416,7 +416,7 @@ def _prepare(ready, *, own=False, request_id='1'*32):
     return body,response.json()
 
 
-@pytest.mark.parametrize('release',['8.0.0','8.0.1'])
+@pytest.mark.parametrize('release',['8.0.0','8.0.1','8.0.2'])
 def test_included_account_notice_is_projected_from_compatible_manifest(ready_installation, monkeypatch, release):
     from services import upgrade_prep_gate as gate
     evidence = json.dumps(dict(schema_version=1,target_version=release,min_source_version='7.7.7',

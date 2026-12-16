@@ -417,7 +417,7 @@ func TestEightPatchUpdateSkipsOnlySevenPreparation(t *testing.T) {
 		t.Fatal(err)
 	}
 	runLocalGit(t, "add", "Dockerfile")
-	os.WriteFile(filepath.Join(root, "src", "__init__.py"), []byte("__version__ = \"8.0.1\"\n"), 0600)
+	os.WriteFile(filepath.Join(root, "src", "__init__.py"), []byte("__version__ = \"8.0.2\"\n"), 0600)
 	runLocalGit(t, "add", "src/__init__.py")
 	runLocalGit(t, "commit", "-m", "patch eight")
 	target, _ := gitRevParse("HEAD")

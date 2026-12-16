@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [8.0.2] - 2026-12-16
+
 ### Added
 
 - Offer Gemini 4 Live fast mode on the Google Developer API with audio-only replies, full-duplex interruption and scheduled tool calls. Existing model choices and defaults stay in place. Thanks to @phloya for the call measurements and migration report (#979).
