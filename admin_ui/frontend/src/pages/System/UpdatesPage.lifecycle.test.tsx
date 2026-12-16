@@ -1538,3 +1538,41 @@ it('runs an ordinary verified 8.x update without 7.x preparation', async () => {
   await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/system/updates/run',expect.objectContaining({ref:'v8.0.1'})));
   expect(vi.mocked(axios.post).mock.calls.map(([url]) => url)).toEqual(['/api/system/updates/run']);
 });
+
+
+it('shows and records backend-required preparation with an 8.x Admin over a 7.x checkout', async () => {
+  loadStatus = async () => ({ data: { running: { version: 'v8.0.2', head_sha: 'b'.repeat(40) },
+    local: { describe: 'v7.7.7', head_sha: 'a'.repeat(40), branch: 'release/7.7' }, remote: { latest_tag: 'v8.0.2' } } });
+  loadPlan = async () => ({ data: { plan: { ...(plan('v8.0.2').data as {plan: object}).plan,
+    preparation_required: true, target_version: '8.0.2', target_commit: 'b'.repeat(40) } } });
+  vi.mocked(axios.post).mockImplementation(async url => url === '/api/upgrade-prep/8/record'
+    ? { data: { id: 'c'.repeat(32), state: 'valid', expires_at: '2026-12-03T12:15:00Z' } } : { data: { job_id: 'new-job' } });
+  render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
+  await waitFor(() => expect(proceed()).toBeEnabled());
+  expect(screen.getByRole('region', { name: 'Prepare for 8.0' })).toBeVisible();
+  fireEvent.click(proceed());
+  await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/system/updates/run', expect.objectContaining({ ref: 'v8.0.2' })));
+  expect(vi.mocked(axios.post).mock.calls.map(([url]) => url)).toEqual(['/api/upgrade-prep/8/record', '/api/system/updates/run']);
+});
+
+it('retains a failed web build retry behind ten newer CLI receipts', async () => {
+  const receipts = Array.from({ length: 10 }, (_, n) => ({ job_id: 'cli-' + n.toString(16).padStart(32, '0'),
+    origin: 'cli', status: 'success', finished_at: new Date(Date.now() - n * 60000).toISOString() }));
+  loadHistory = async () => ({ data: { jobs: [{ ...retryJob, finished_at: '2020-01-01T00:00:00Z' }], cli_receipts: receipts } });
+  loadPlan = async config => config?.params.retry_job_id ? { data: { plan: retryPlan() } } : plan(config?.params.ref || 'v-fixture');
+  render(<MemoryRouter><UpdatesPage /></MemoryRouter>); await check();
+  fireEvent.click(await (onJobs(), screen.findByRole('button', { name: 'Retry the build' })));
+  await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/system/updates/run', expect.objectContaining({ retry: retryBinding })));
+});
+
+it('discovers an active web job after an uncertain submission despite ten newer CLI receipts', async () => {
+  const receipts = Array.from({ length: 10 }, (_, n) => ({ job_id: 'cli-' + n.toString(16).padStart(32, '0'), origin: 'cli', status: 'success' }));
+  let recovering = false;
+  loadHistory = async () => ({ data: { jobs: recovering ? [{ job_id: 'active-web', status: 'running' }] : [], cli_receipts: receipts } });
+  vi.mocked(axios.post).mockImplementation(async () => { recovering = true; throw new Error('Synthetic lost response'); });
+  render(<MemoryRouter><UpdatesPage /></MemoryRouter>); await check();
+  fireEvent.click(proceed());
+  await waitFor(() => expect(localStorage.getItem('aava_update_job_id')).toBe('active-web'));
+  expect(axios.post).toHaveBeenCalledTimes(1);
+});

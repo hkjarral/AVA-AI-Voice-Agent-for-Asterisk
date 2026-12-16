@@ -19,16 +19,20 @@ const successJob = { job_id: 'good-job', status: 'success', ref: 'v8.0.1', finis
 const failedJob = { ...successJob, job_id: 'bad-job', status: 'failed', exit_code: 2, finished_at: new Date(Date.now() - 3600e3).toISOString() };
 
 let history: unknown[] = [];
+let cliReceipts: unknown[] = [];
 let rollbackPoint: unknown = { available: false, job_id: null, restores_version: null, restores_ref: null, taken_at: null, covers: null, excludes_note: null };
 let impactCalls: number | null = 0;
 let followedStatus = 'running';
 let optionalImpact: string | undefined;
+let statusOverride: Record<string, unknown> | null = null;
 
 function mockApi() {
     vi.mocked(axios.get).mockImplementation(async (url: string, config?: AxiosRequestConfig) => {
-        if (url === '/api/system/updates/status') return { data: { local: { branch: 'main', head_sha: '05cf7d6' + '0'.repeat(33), describe: 'v8.0.0', deployed_tag: 'v8.0.0' },
+        if (url === '/api/system/updates/status' && !config?.params?.check_remote) return { data: { running: { version: 'v8.0.0', head_sha: sha }, local: { describe: 'v8.0.0' }, error: 'Not checked', local_status_available: false } };
+        if (url === '/api/system/updates/status' && statusOverride) return { data: statusOverride };
+        if (url === '/api/system/updates/status') return { data: { running: { version: 'v8.0.0', head_sha: sha }, local: { branch: 'main', head_sha: '05cf7d6' + '0'.repeat(33), describe: 'v8.0.0', deployed_tag: 'v8.0.0' },
             remote: { latest_tag: 'v8.0.1', latest_tag_sha: 'b'.repeat(40) }, update_available: true, changelog_latest: '## 8.0.1\n- fixes' } };
-        if (url === '/api/system/updates/history') return { data: { jobs: history } };
+        if (url === '/api/system/updates/history') return { data: { jobs: history, cli_receipts: cliReceipts } };
         if (url === '/api/system/updates/plan') return { data: { plan: { ref: config?.params?.ref, preparation_required: false, relation: 'behind', dirty: false, active_calls: impactCalls ?? 0, active_calls_reachable: true,
             services_rebuild: ['ai_engine'], services_restart: ['admin_ui'], changed_file_count: 12 } } };
         if (url === '/api/system/updates/updater-image/status') return { data: { status: { status: 'idle' } } };
@@ -49,7 +53,7 @@ const card = (label: string) => screen.getByRole('region', { name: label });
 const check = async () => { fireEvent.click(screen.getByRole('button', { name: 'Check updates' })); await screen.findByText('v8.0.1 available'); };
 
 beforeEach(() => {
-    vi.clearAllMocks(); localStorage.clear(); history = []; optionalImpact = undefined; impactCalls = 0; followedStatus = 'running';
+    vi.clearAllMocks(); localStorage.clear(); statusOverride = null; history = []; cliReceipts = []; optionalImpact = undefined; impactCalls = 0; followedStatus = 'running';
     rollbackPoint = { available: false, job_id: null, restores_version: null, restores_ref: null, taken_at: null, covers: null, excludes_note: null };
     mockApi();
 });
@@ -57,12 +61,12 @@ afterEach(() => { vi.restoreAllMocks(); });
 
 it('shows not-checked cards, header facts and the Check & target tab by default', async () => {
     mount();
-    expect(await screen.findByText('Running unknown version')).toBeVisible();
+    expect(await screen.findByText('Running v8.0.0')).toBeVisible();
     expect(screen.getByText('Not checked yet')).toBeVisible();
-    expect(screen.getByText('Web updates need Docker 23+')).toBeVisible();
+    expect(screen.getByText('Minimum Docker version for web updates is 23')).toBeVisible();
     expect(within(card('Available')).getByText('Not checked')).toBeVisible();
     expect(within(card('Last job')).getByText('Check updates to load jobs.')).toBeVisible();
-    expect(within(card('Rollback point')).getByText('No successful update has saved a backup yet.')).toBeVisible();
+    expect(within(card('Rollback point')).getByText('No eligible UI rollback point is verified. Private or CLI backups may exist.')).toBeVisible();
     expect(screen.getByRole('tab', { name: 'Check & target' })).toHaveAttribute('aria-selected', 'true');
     for (const name of ['Check updates', 'Force refresh', 'Refresh preview', 'Proceed']) expect(screen.getByRole('button', { name })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Force refresh' })).toHaveAttribute('title', 'Force refresh (ignore cached status)');
@@ -80,7 +84,7 @@ it('shows not-checked cards, header facts and the Check & target tab by default'
 
 it('has no help glyphs on the summary cards and keeps target captions (R3)', async () => {
     mount();
-    await screen.findByText('Running unknown version');
+    await screen.findByText('Running v8.0.0');
     for (const name of ['Running', 'Available', 'Last job', 'Rollback point']) expect(within(card(name)).queryAllByRole('button', { name: / help$|^About / })).toEqual([]);
     expect(screen.getByText('unknown until checked')).toBeVisible();
     expect(screen.getByText('Allow admin_ui rebuild/restart')).toBeVisible();
@@ -94,8 +98,8 @@ it('fills the cards after a check: running, available with notes link, failed la
     mount();
     await check();
     expect(within(card('Running')).getByText('v8.0.0')).toBeVisible();
-    expect(within(card('Running')).getByText('main · 05cf7d6')).toBeVisible();
-    expect(within(card('Running')).getByText('Updated 2 d ago')).toBeVisible();
+    expect(within(card('Running')).getByText('Checkout v8.0.0 · main · 05cf7d6')).toBeVisible();
+    expect(within(card('Running')).getByText('Verified packaged Admin build. Deployment time is not inferred from job history.')).toBeVisible();
     expect(within(card('Available')).getByRole('link', { name: 'Release notes' })).toHaveAttribute('href', expect.stringContaining('/releases/tag/v8.0.1'));
     expect(within(card('Last job')).getByText('Failed')).toBeVisible();
     expect(within(card('Last job')).getByText('exit 2')).toBeVisible();
@@ -168,7 +172,7 @@ it('Jobs tab holds the run history controls', async () => {
     expect(screen.getByRole('button', { name: 'Refresh history' })).toBeVisible();
     const job = within(screen.getByRole('list', { name: 'Update jobs' })).getAllByRole('listitem')[0];
     expect(within(job).getByText('Failed')).toBeVisible();
-    expect(within(job).getByText(/^\d{1,2} [A-Z][a-z]{2} \d{4} · 1 h ago · exit 2 · UI no · Rebuild ai_engine · Restart admin_ui · Files —$/)).toBeVisible();
+    expect(within(job).getByText(/^Web updater · \d{1,2} [A-Z][a-z]{2} \d{4} · 1 h ago · exit 2 · UI no · Rebuild ai_engine · Restart admin_ui · Files —$/)).toBeVisible();
     expect(within(job).getByRole('button', { name: "Rollback using this job's backup" })).toBeVisible();
     expect(within(job).getByRole('button', { name: 'Copy guarded rollback commands' })).toHaveAttribute('title', 'Copy guarded rollback commands');
     expect(screen.queryByRole('button', { name: 'Proceed' })).toBeNull();
@@ -224,4 +228,158 @@ it('retains server-provided optional-service impact guidance in the confirmation
     fireEvent.click(screen.getByRole('button', {name:'Proceed'}));
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog).toHaveTextContent(optionalImpact);
+});
+
+
+it('retains packaged identity when a ready updater image cannot start and blocks fresh previews', async () => {
+    localStorage.setItem('aava_update_status', JSON.stringify({ local_version: 'v7.7.1' }));
+    statusOverride = { running: { version: 'v8.0.2', head_sha: sha },
+        local: { describe: 'v8.0.3', head_sha: 'b'.repeat(40), branch: 'main' }, local_status_available: false,
+        remote: null, update_available: null, error: 'Local status unavailable: updater container could not start' };
+    const original = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => url === '/api/system/updates/updater-image/status'
+        ? { data: { status: { status: 'ready', message: 'Image is ready' } } } : original(url, config));
+    mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
+    await screen.findByText('Release check unavailable');
+    expect(screen.getByText('Running v8.0.2')).toBeVisible();
+    expect(within(card('Running')).getByText('Checkout v8.0.3 · main · bbbbbbb')).toBeVisible();
+    expect(within(card('Available')).getByText('Unavailable')).toBeVisible();
+    expect(screen.queryByText('No release found')).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Prepare for 8.0' })).not.toBeInTheDocument();
+    for (const name of ['Proceed', 'Refresh preview']) expect(screen.getByRole('button', { name })).toBeDisabled();
+    expect(vi.mocked(axios.get).mock.calls.some(([url]) => url === '/api/system/updates/plan')).toBe(false);
+    expect(axios.post).not.toHaveBeenCalled();
+});
+
+it('shows failed remote lookup separately from an empty successful release lookup', async () => {
+    statusOverride = { local: { describe: 'v8.0.2' }, running: { version: 'v8.0.2', head_sha: sha },
+        local_status_available: true, remote: null, error: 'Remote release lookup timed out' };
+    mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
+    await screen.findByText('Release check unavailable');
+    expect(screen.getByRole('button', { name: 'Proceed' })).toBeDisabled();
+    statusOverride = { ...statusOverride, error: 'No v* tags found on remote' };
+    fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
+    await screen.findByText('No release found');
+    expect(within(card('Available')).getByText('None')).toBeVisible();
+    expect(screen.queryByText('Up to date')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Proceed' })).toBeDisabled();
+});
+
+it('keeps a CLI outcome and private backup visible without inventing a deployment time or UI recovery', async () => {
+    cliReceipts = [{ ...successJob, job_id: 'cli-' + 'c'.repeat(32), origin: 'cli', private_backup: true }];
+    mount(); await check();
+    expect(within(card('Last job')).getByText('Host CLI · v8.0.1')).toBeVisible();
+    expect(within(card('Last job')).queryByRole('link')).not.toBeInTheDocument();
+    expect(within(card('Running')).queryByText(/Updated/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Jobs' }));
+    const entry = within(screen.getByRole('list', { name: 'Update jobs' })).getAllByRole('listitem')[0];
+    expect(within(entry).getByText(/Private backup recorded/)).toBeVisible();
+    expect(within(entry).queryByRole('link')).not.toBeInTheDocument();
+    expect(within(entry).queryByRole('button')).not.toBeInTheDocument();
+    expect(vi.mocked(axios.get).mock.calls.some(([url]) => url.includes('/jobs/cli-'))).toBe(false);
+});
+
+it('reports an unavailable refresh instead of reusing the last successful release check', async () => {
+    mount(); await check();
+    const original = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+        if (url === '/api/system/updates/status') throw new Error('Synthetic transport failure');
+        return original(url, config);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
+    await screen.findByText('Release check unavailable');
+    expect(screen.queryByText('v8.0.1 available')).not.toBeInTheDocument();
+    expect(within(card('Available')).queryByRole('link')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Proceed' })).toBeDisabled();
+});
+
+
+it('preserves legacy CLI recovery jobs that have a normal web job identity', async () => {
+    history = [{ ...failedJob, origin: 'cli' }];
+    mount(); await check();
+    fireEvent.click(screen.getByRole('tab', { name: 'Jobs' }));
+    const entry = within(screen.getByRole('list', { name: 'Update jobs' })).getAllByRole('listitem')[0];
+    expect(within(entry).getByRole('link', { name: 'Open log' })).toBeVisible();
+    expect(within(entry).getByRole('button', { name: "Rollback using this job's backup" })).toBeEnabled();
+});
+
+it('does not describe cached or checkout identity as the running build', async () => {
+    localStorage.setItem('aava_update_status', JSON.stringify({ local_version: 'v8.0.1' }));
+    statusOverride = { local: { describe: 'v8.0.2-1-gaaaaaaa', deployed_tag: 'v8.0.2', head_sha: sha }, running: null,
+        remote: { latest_tag: 'v8.0.2' }, update_available: false };
+    mount(); fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
+    await screen.findByText('Up to date (v8.0.2)');
+    expect(screen.getByText('Running build unverified')).toBeVisible();
+    expect(within(card('Running')).getByText('Checkout v8.0.2-1-gaaaaaaa · aaaaaaa')).toBeVisible();
+    expect(screen.queryByText('Running v8.0.1')).not.toBeInTheDocument();
+});
+
+
+it('previews Main and Advanced after a successful empty tag query while Stable stays disabled', async () => {
+    statusOverride = { local: { describe: 'v8.0.2', branch: 'main', head_sha: sha }, running: { version: 'v8.0.2', head_sha: sha },
+        local_status_available: true, remote: null, error: 'No v* tags found on remote' };
+    const original = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => url === '/api/system/updates/branches'
+        ? { data: { branches: ['main', 'feature-test'] } } : original(url, config));
+    mount(); fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
+    await screen.findByText('No release found');
+    expect(screen.getByRole('button', { name: 'Proceed' })).toBeDisabled();
+    expect(vi.mocked(axios.get).mock.calls.some(([url]) => url === '/api/system/updates/plan')).toBe(false);
+    fireEvent.click(screen.getByRole('radio', { name: /Main \(hotfixes\)/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Proceed' })).toBeEnabled());
+    expect(axios.get).toHaveBeenCalledWith('/api/system/updates/plan', expect.objectContaining({ params: expect.objectContaining({ ref: 'main' }) }));
+    fireEvent.click(screen.getByRole('radio', { name: /Advanced/ }));
+    const branch = await screen.findByRole('combobox', { name: 'Target branch' });
+    await waitFor(() => expect(branch).toBeEnabled());
+    fireEvent.change(branch, { target: { value: 'feature-test' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Proceed' })).toBeEnabled());
+    expect(axios.get).toHaveBeenCalledWith('/api/system/updates/plan', expect.objectContaining({ params: expect.objectContaining({ ref: 'feature-test' }) }));
+    fireEvent.click(screen.getByRole('radio', { name: /Stable/ }));
+    expect(screen.getByRole('button', { name: 'Proceed' })).toBeDisabled();
+});
+
+it('retains an eligible web rollback point when ten newer CLI receipts lead the display', async () => {
+    history = [successJob];
+    cliReceipts = Array.from({ length: 10 }, (_, n) => ({ job_id: 'cli-' + n.toString(16).padStart(32, '0'),
+        origin: 'cli', status: 'success', ref: 'v8.0.1', finished_at: new Date(Date.now() - n * 60000).toISOString() }));
+    rollbackPoint = { available: true, job_id: successJob.job_id, restores_version: '8.0.0', restores_ref: successJob.pre_update_branch,
+        taken_at: successJob.finished_at, covers: [], excludes_note: null };
+    mount(); await check();
+    await waitFor(() => expect(within(card('Rollback point')).getByRole('button', { name: 'Roll back →' })).toBeEnabled());
+    expect(within(card('Last job')).getByText('Host CLI · v8.0.1')).toBeVisible();
+    fireEvent.click(within(card('Rollback point')).getByRole('button', { name: 'Roll back →' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText('Roll back to 8.0.0?')).toBeVisible();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Roll back' }));
+    const guard = await screen.findByText('Active-Call Safety');
+    fireEvent.click(within(guard.closest('[role="alertdialog"]') as HTMLElement).getByRole('button', { name: 'Keep Guard' }));
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/system/updates/rollback', { from_job_id: successJob.job_id, force_active_calls: false }));
+});
+
+it('requires an independent branch preview after a diverged stable comparison', async () => {
+    statusOverride = { local: { describe: 'v8.0.2', branch: 'main', head_sha: sha },
+        local_status_available: true, stable_diverged: true, remote: { latest_tag: 'v8.0.3' },
+        error: 'Local branch diverged from latest release (run plan for details)' };
+    mount(); fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
+    await screen.findByText('Checkout diverged from v8.0.3');
+    expect(screen.getByRole('button', { name: 'Proceed' })).toBeDisabled();
+    expect(vi.mocked(axios.get).mock.calls.some(([url]) => url === '/api/system/updates/plan')).toBe(false);
+    fireEvent.click(screen.getByRole('radio', { name: /Main \(hotfixes\)/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Proceed' })).toBeEnabled());
+    expect(axios.get).toHaveBeenCalledWith('/api/system/updates/plan', expect.objectContaining({ params: expect.objectContaining({ ref: 'main' }) }));
+    expect(axios.post).not.toHaveBeenCalled();
+});
+
+it('keeps verified web recovery independent of an unavailable release helper', async () => {
+    history = [successJob];
+    rollbackPoint = { available: true, job_id: successJob.job_id, restores_version: '8.0.0', restores_ref: successJob.pre_update_branch,
+        taken_at: successJob.finished_at, covers: [], excludes_note: null };
+    statusOverride = { local: { describe: 'v8.0.2', head_sha: sha }, local_status_available: false, error: 'Updater unavailable' };
+    mount(); fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
+    await screen.findByText('Release check unavailable');
+    expect(screen.getByRole('button', { name: 'Proceed' })).toBeDisabled();
+    await waitFor(() => expect(within(card('Rollback point')).getByRole('button', { name: 'Roll back →' })).toBeEnabled());
+    expect(axios.post).not.toHaveBeenCalled();
 });

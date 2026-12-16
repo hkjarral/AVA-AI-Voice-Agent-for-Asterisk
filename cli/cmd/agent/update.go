@@ -355,6 +355,21 @@ func runUpdate() (retErr error) {
 		}
 	}
 	defer releaseLock()
+
+	// CLI records are informational history, separate from web jobs and major
+	// upgrade admission. Record only after the private backup has completed.
+	historyStarted := time.Now().UTC()
+	historyBackedUp := false
+	defer func() {
+		if interrupted := recover(); interrupted != nil {
+			panic(interrupted)
+		}
+		if historyBackedUp && admission == nil && os.Getenv("AAVA_UPDATE_JOB_ID") == "" && !updatePlan {
+			if err := writeCLIUpdateHistory(ctx.repoRoot, updateRef, ctx.oldSHA, ctx.newSHA, historyStarted, retErr, updateSkipCheck); err != nil {
+				printUpdateInfo("CLI update history could not be saved; the update result is unchanged.")
+			}
+		}
+	}()
 	defer func() {
 		if retErr != nil {
 			retErr = describeInterruptedUpdate(ctx, retErr)
@@ -467,6 +482,7 @@ func runUpdate() (retErr error) {
 		if err := createUpdateBackups(ctx); err != nil {
 			return err
 		}
+		historyBackedUp = true
 	}
 
 	if ctx.pairingTransition {
@@ -509,6 +525,7 @@ func runUpdate() (retErr error) {
 		if err := createUpdateBackups(ctx); err != nil {
 			return err
 		}
+		historyBackedUp = true
 	}
 	if dirty {
 		switch localPolicy {

@@ -50,11 +50,11 @@ Offline probe exit codes:
   2 - FAIL (critical issues)`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// --local or --remote: check local_ai_server components
-		if checkLocal || checkRemote != "" {
+		if cmd.Name() != "doctor" && (checkLocal || checkRemote != "") {
 			return runCheckLocalServer(cmd)
 		}
 
-		if checkFix {
+		if cmd.Name() != "doctor" && checkFix {
 			if checkJSON {
 				return errors.New("--fix cannot be combined with --json")
 			}
@@ -68,17 +68,20 @@ Offline probe exit codes:
 			return nil
 		}
 
-		var client connectionClient
-		if admin, err := adminapi.FromEnvironment(); err == nil {
-			client = admin
-		}
-		if code, ok := printConnectionReport(cmd.Context(), client, os.Stdout, checkJSON); ok {
-			if code != 0 {
-				os.Exit(code)
+		if cmd.Name() != "doctor" {
+			var client connectionClient
+			if admin, err := adminapi.FromEnvironment(); err == nil {
+				client = admin
 			}
-			return nil
+			if code, ok := printConnectionReport(cmd.Context(), client, os.Stdout, checkJSON); ok {
+				if code != 0 {
+					os.Exit(code)
+				}
+				return nil
+			}
 		}
 		runner := check.NewRunner(verbose, version, buildTime)
+		runner.ProbeUpdater = cmd.Name() == "doctor"
 		report, err := runner.Run()
 
 		if report == nil {
