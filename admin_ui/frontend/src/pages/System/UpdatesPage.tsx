@@ -95,8 +95,18 @@ interface UpdateJobResponse {
   log_tail?: string | null;
 }
 
+interface CliReceipt {
+  job_id: string;
+  origin: 'cli';
+  status: string;
+  ref?: string;
+  finished_at?: string;
+  started_at?: string;
+  private_backup?: boolean;
+}
 interface UpdateHistoryResponse {
   jobs: any[];
+  cli_receipts?: CliReceipt[];
 }
 
 interface UpdaterImageStatus {
@@ -248,6 +258,10 @@ const UpdatesPage = () => {
   const [updaterImageStatus, setUpdaterImageStatus] = useState<UpdaterImageStatus | null>(null);
 
   const [history, setHistory] = useState<any[]>([]);
+  const [cliReceipts, setCliReceipts] = useState<CliReceipt[]>([]);
+  // Recovery always uses the complete web window. Receipts only join the display.
+  const displayedHistory = useMemo(() => [...history, ...cliReceipts].sort((a, b) =>
+    (Date.parse(b.finished_at || b.started_at || '') || 0) - (Date.parse(a.finished_at || a.started_at || '') || 0)), [history, cliReceipts]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [rollbackPoint, setRollbackPoint] = useState<RollbackPoint | null>(null);
@@ -307,7 +321,7 @@ const UpdatesPage = () => {
   }) : null, [initialized, targetRef, includeUI, targetCheckout, localChangesPolicy, checkVersion]);
   const activePlanQuery = useRef<PlanQuery | null>(null);
   const plan = planResult?.query === planQuery ? planResult.value : null;
-  const majorUpdate = plan?.preparation_required !== false && Number((plan?.target_version || targetRef).replace(/^v/, '').split('.')[0]) >= 8;
+  const majorUpdate = plan?.preparation_required === true || plan?.preparation_required !== false && Number((plan?.target_version || targetRef).replace(/^v/, '').split('.')[0]) >= 8;
   const planUnavailable = plan?.planning_status === 'unavailable';
   const preparationRequired = planUnavailable || majorUpdate && (preparation.status !== 'available' || !preparation.report?.can_record);
   const planError = planFailure?.query === planQuery ? planFailure.message : null;
@@ -389,11 +403,15 @@ const UpdatesPage = () => {
       const response = await axios.get<UpdateHistoryResponse>('/api/system/updates/history', {
         params: { limit: 10 }, signal: request.signal, timeout: 15000,
       });
-      if (request.isCurrent()) setHistory(response.data.jobs || []);
+      if (request.isCurrent()) {
+        setHistory(response.data.jobs || []);
+        setCliReceipts(response.data.cli_receipts || []);
+      }
     } catch (error) {
       if (request.isCurrent()) {
         setHistoryError(apiErrorMessage(error, 'Failed to load update history'));
         setHistory([]);
+        setCliReceipts([]);
       }
     } finally {
       if (request.isCurrent()) setHistoryLoading(false);
@@ -445,7 +463,7 @@ const UpdatesPage = () => {
       setStatus(response.data);
       const localBranch = response.data.local?.branch || 'main';
       setSelectedBranch(localBranch === 'detached' ? 'main' : localBranch);
-      setInitialized(!response.data.error && response.data.local_status_available !== false);
+      setInitialized((!response.data.error || response.data.error === 'No v* tags found on remote') && response.data.local_status_available !== false);
       try {
         localStorage.setItem('aava_update_status', JSON.stringify({
           checked_at: new Date().toISOString(), update_available: response.data.update_available ?? null,
@@ -1030,7 +1048,7 @@ const UpdatesPage = () => {
   const releaseError = Boolean(statusError || status?.error && status.error !== 'Not checked' && status.error !== 'No v* tags found on remote');
   const releaseChecked = Boolean(status && status.error !== 'Not checked');
   const statusDetail = releaseChecked && !statusError ? status?.error : null;
-  const lastJob = history[0] ?? job;
+  const lastJob = displayedHistory[0] ?? job;
   const lastJobStatus = lastJob ? String(lastJob.status || 'unknown').toLowerCase().replace(/_/g, ' ') : null;
   const lastJobFailed = ['failed', 'validation failed'].includes(lastJobStatus || '');
   const pointJob = rollbackPoint?.job_id ? history.find(item => item.job_id === rollbackPoint.job_id && !isCliReceipt(item)) : undefined;
@@ -1039,8 +1057,8 @@ const UpdatesPage = () => {
   const availableFact = releaseError ? 'Release check unavailable' : !releaseChecked ? 'Not checked yet' : latestTag ? (status?.update_available === true ? `${latestTag} available` : status?.update_available === false ? `Up to date (${latestTag})` : `${latestTag} found; comparison unavailable`) : 'No release found';
   const headerFacts = [availableFact, ...(lastJobStatus ? [`Last job ${lastJobStatus}`] : []), 'Minimum Docker version for web updates is 23'];
   const branchSha = status ? [status.local?.branch, status.local?.head_sha?.slice(0, 7)].filter(Boolean).join(' · ') : '';
-  const currentMajor = /^v?(\d+)\.\d+\.\d+/.exec(runningVersion || checkoutVersion || '');
-  const showPreparation = !currentMajor || Number(currentMajor[1]) < 8;
+  const currentMajor = /^v?(\d+)\.\d+\.\d+/.exec(checkoutVersion || runningVersion || '');
+  const showPreparation = plan?.preparation_required === true || !currentMajor || Number(currentMajor[1]) < 8;
 
   // The followed job's live tail shows only while it runs; finished jobs open from the Last job card (D96 round 2).
   const jobStatus = String(job?.status || '').toLowerCase();
@@ -1107,7 +1125,7 @@ const UpdatesPage = () => {
     </div> : submissionError}
   </div>;
   // Jobs tab: the entry named by ?job= is expanded; the followed job is listed even before history loads.
-  const runs = openJobId && job?.job_id === openJobId && !history.some(h => h.job_id === openJobId) ? [job, ...history] : history;
+  const runs = openJobId && job?.job_id === openJobId && !displayedHistory.some(h => h.job_id === openJobId) ? [job, ...displayedHistory] : displayedHistory;
   const openRunDetails = (id: string) => id === jobId
     ? (jobLive ? <p className="text-xs text-muted-foreground">Live output is pinned above.</p> : <div className="space-y-3">{interruptedEvidence}{ownershipNotice}{failureEvidence}{jobOutput}</div>)
     : <><InterruptedFinishEvidence job={openJobDetails?.id === id ? openJobDetails.job : null}/><pre className="max-h-[340px] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-card/30 p-3 font-mono text-xs">

@@ -52,7 +52,10 @@ agent check --json
 agent check --fix
 ```
 
-For a web updater startup problem, run `agent doctor` on the installation host.
+For a web updater startup problem, run `agent doctor` from the installation
+checkout on the host. The startup probe checks the local Docker socket, the
+Admin Compose service and its mounted checkout. An unverified target or
+remote Docker context skips the probe.
 This runs local diagnostics even with an Admin session. It also starts a temporary
 resource-limited container on the default Docker bridge using an installed updater
 image and `/bin/true`. It pulls no image, mounts no installation files or Docker
@@ -63,9 +66,11 @@ checks do not run this startup probe.
 
 **Updates → Jobs** combines web jobs and host CLI results. Starting with the
 updated CLI, direct patch runs that finish after creating a backup write a small
-result to `.agent/updates/cli-*.json`. A failed post-update check stays failed
+result to `.ava-update-history/cli-*.json`. A failed post-update check stays failed
 even after manual repair. Skipped checks are marked separately. Older or
-interrupted runs may lack a result. These records provide no rollback authority.
+interrupted runs may lack a result. The directory contains only non-secret job
+metadata. These records provide no rollback authority and have a separate
+display limit so older web recovery actions stay visible.
 Private backups must be verified separately. An older job date does not date the
 running build.
 

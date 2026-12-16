@@ -78,7 +78,7 @@ async def test_remote_failure_does_not_erase_git_status_or_expose_errors(checkou
 @pytest.mark.asyncio
 async def test_cli_receipts_are_history_only(tmp_path, monkeypatch):
     monkeypatch.setenv("PROJECT_ROOT", str(tmp_path))
-    directory = tmp_path / ".agent" / "updates"
+    directory = tmp_path / ".ava-update-history"
     directory.mkdir(parents=True)
     cli = dict(job_id="cli-"+"a"*32, origin="cli", type="update", status="failed", ref="v8.0.2",
                from_sha="b"*40, to_sha="c"*40, private_backup=True,
@@ -87,15 +87,22 @@ async def test_cli_receipts_are_history_only(tmp_path, monkeypatch):
     path.write_text(json.dumps(dict(cli, backup_dir_rel="must-not-leak", rollback_source={"available": True})))
     (directory / ("cli-"+"d"*32+".json")).symlink_to(path)
     (directory / ("cli-"+"e"*32+".json")).write_text("invalid")
-    assert (await system.updates_history()).jobs == [cli]
-    jobs = directory / "jobs"
-    jobs.mkdir()
+    response = await system.updates_history()
+    assert response.jobs == [] and response.cli_receipts == [cli]
+    jobs = tmp_path / ".agent" / "updates" / "jobs"
+    jobs.mkdir(parents=True)
     for key, origin in (("f", "host_cli"), ("b", "web")):
         job = dict(job_id=key*32, origin=origin, status="success", ref="v8.0.0-rc4",
                    started_at="2026-12-07T10:00:00Z", finished_at="2026-12-07T10:01:00Z")
         (jobs / (job["job_id"]+".json")).write_text(json.dumps(job))
-    assert (await system.updates_history(limit=1)).jobs == [cli]
-    history = (await system.updates_history()).jobs
-    assert history[0] == cli and {item["origin"] for item in history[1:]} == {"web", "cli"}
+    # Receipts cannot consume a slot needed to find a recovery or retry job.
+    for n in range(12):
+        receipt = dict(cli, job_id=f"cli-{n:032x}", finished_at=f"2026-12-16T10:02:{n:02d}Z")
+        (directory / (receipt["job_id"] + ".json")).write_text(json.dumps(receipt))
+    latest = await system.updates_history(limit=1)
+    assert len(latest.jobs) == 1 and latest.cli_receipts == [receipt]
+    history = await system.updates_history()
+    assert len(history.cli_receipts) == 10
+    assert {item["origin"] for item in history.jobs} == {"web", "cli"}
     assert not system._rollback_point()["available"]
     assert not system._find_active_update_job()

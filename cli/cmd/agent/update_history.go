@@ -54,18 +54,30 @@ func writeCLIUpdateHistory(root, ref, from, to string, started time.Time, result
 	if err != nil {
 		return err
 	}
-	dir := root
-	for _, component := range []string{".agent", "updates"} {
-		dir = filepath.Join(dir, component)
-		if err := os.Mkdir(dir, 0755); err != nil && !os.IsExist(err) {
-			return err
-		}
-		info, err := os.Lstat(dir)
+	// Keep this non-secret projection outside the private .agent tree.
+	// A first update under umask 077 must not lock Admin out of its history.
+	dir := filepath.Join(root, ".ava-update-history")
+	createErr := os.Mkdir(dir, 0755)
+	if createErr != nil && !os.IsExist(createErr) {
+		return createErr
+	}
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return errors.New("update history directory is not a real directory")
+	}
+	if createErr == nil {
+		// Only change a directory created here. Never relax operator permissions.
+		directory, err := os.Open(dir)
 		if err != nil {
 			return err
 		}
-		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return errors.New("update history directory is not a real directory")
+		defer directory.Close()
+		opened, err := directory.Stat()
+		if err != nil || !os.SameFile(info, opened) {
+			return errors.New("update history directory changed")
+		}
+		if err := directory.Chmod(0755); err != nil {
+			return err
 		}
 	}
 	temporary, err := os.CreateTemp(dir, ".cli-history-")

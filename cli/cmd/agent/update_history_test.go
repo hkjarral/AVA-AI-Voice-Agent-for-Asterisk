@@ -31,7 +31,7 @@ func TestCLIUpdateHistoryReceipts(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			dir := filepath.Join(root, ".agent", "updates")
+			dir := filepath.Join(root, ".ava-update-history")
 			files, err := os.ReadDir(dir)
 			if err != nil || len(files) != 2 {
 				t.Fatalf("receipts: %v %v", files, err)
@@ -67,7 +67,7 @@ func TestCLIUpdateHistoryReceipts(t *testing.T) {
 }
 
 func TestCLIUpdateHistoryRejectsUnsafeDirectories(t *testing.T) {
-	for _, component := range []string{".agent", ".agent/updates"} {
+	for _, component := range []string{".ava-update-history"} {
 		t.Run(component, func(t *testing.T) {
 			root, outside := t.TempDir(), t.TempDir()
 			path := filepath.Join(root, component)
@@ -93,7 +93,7 @@ func TestCLIUpdateHistoryRejectsUnboundedIdentity(t *testing.T) {
 	if err := writeCLIUpdateHistory(root, "main", "secret-path", strings.Repeat("b", 40), time.Now(), nil, false); err == nil {
 		t.Fatal("accepted invalid identity")
 	}
-	if _, err := os.Stat(filepath.Join(root, ".agent")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, ".ava-update-history")); !os.IsNotExist(err) {
 		t.Fatal("created history before validating")
 	}
 }

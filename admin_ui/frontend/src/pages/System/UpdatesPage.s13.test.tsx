@@ -19,6 +19,7 @@ const successJob = { job_id: 'good-job', status: 'success', ref: 'v8.0.1', finis
 const failedJob = { ...successJob, job_id: 'bad-job', status: 'failed', exit_code: 2, finished_at: new Date(Date.now() - 3600e3).toISOString() };
 
 let history: unknown[] = [];
+let cliReceipts: unknown[] = [];
 let rollbackPoint: unknown = { available: false, job_id: null, restores_version: null, restores_ref: null, taken_at: null, covers: null, excludes_note: null };
 let impactCalls: number | null = 0;
 let followedStatus = 'running';
@@ -31,7 +32,7 @@ function mockApi() {
         if (url === '/api/system/updates/status' && statusOverride) return { data: statusOverride };
         if (url === '/api/system/updates/status') return { data: { running: { version: 'v8.0.0', head_sha: sha }, local: { branch: 'main', head_sha: '05cf7d6' + '0'.repeat(33), describe: 'v8.0.0', deployed_tag: 'v8.0.0' },
             remote: { latest_tag: 'v8.0.1', latest_tag_sha: 'b'.repeat(40) }, update_available: true, changelog_latest: '## 8.0.1\n- fixes' } };
-        if (url === '/api/system/updates/history') return { data: { jobs: history } };
+        if (url === '/api/system/updates/history') return { data: { jobs: history, cli_receipts: cliReceipts } };
         if (url === '/api/system/updates/plan') return { data: { plan: { ref: config?.params?.ref, preparation_required: false, relation: 'behind', dirty: false, active_calls: impactCalls ?? 0, active_calls_reachable: true,
             services_rebuild: ['ai_engine'], services_restart: ['admin_ui'], changed_file_count: 12 } } };
         if (url === '/api/system/updates/updater-image/status') return { data: { status: { status: 'idle' } } };
@@ -52,7 +53,7 @@ const card = (label: string) => screen.getByRole('region', { name: label });
 const check = async () => { fireEvent.click(screen.getByRole('button', { name: 'Check updates' })); await screen.findByText('v8.0.1 available'); };
 
 beforeEach(() => {
-    vi.clearAllMocks(); localStorage.clear(); statusOverride = null; history = []; optionalImpact = undefined; impactCalls = 0; followedStatus = 'running';
+    vi.clearAllMocks(); localStorage.clear(); statusOverride = null; history = []; cliReceipts = []; optionalImpact = undefined; impactCalls = 0; followedStatus = 'running';
     rollbackPoint = { available: false, job_id: null, restores_version: null, restores_ref: null, taken_at: null, covers: null, excludes_note: null };
     mockApi();
 });
@@ -267,7 +268,7 @@ it('shows failed remote lookup separately from an empty successful release looku
 });
 
 it('keeps a CLI outcome and private backup visible without inventing a deployment time or UI recovery', async () => {
-    history = [{ ...successJob, job_id: 'cli-' + 'c'.repeat(32), origin: 'cli', private_backup: true }];
+    cliReceipts = [{ ...successJob, job_id: 'cli-' + 'c'.repeat(32), origin: 'cli', private_backup: true }];
     mount(); await check();
     expect(within(card('Last job')).getByText('Host CLI · v8.0.1')).toBeVisible();
     expect(within(card('Last job')).queryByRole('link')).not.toBeInTheDocument();
@@ -313,4 +314,46 @@ it('does not describe cached or checkout identity as the running build', async (
     expect(screen.getByText('Running build unverified')).toBeVisible();
     expect(within(card('Running')).getByText('Checkout v8.0.2-1-gaaaaaaa · aaaaaaa')).toBeVisible();
     expect(screen.queryByText('Running v8.0.1')).not.toBeInTheDocument();
+});
+
+
+it('previews Main and Advanced after a successful empty tag query while Stable stays disabled', async () => {
+    statusOverride = { local: { describe: 'v8.0.2', branch: 'main', head_sha: sha }, running: { version: 'v8.0.2', head_sha: sha },
+        local_status_available: true, remote: null, error: 'No v* tags found on remote' };
+    const original = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => url === '/api/system/updates/branches'
+        ? { data: { branches: ['main', 'feature-test'] } } : original(url, config));
+    mount(); fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
+    await screen.findByText('No release found');
+    expect(screen.getByRole('button', { name: 'Proceed' })).toBeDisabled();
+    expect(vi.mocked(axios.get).mock.calls.some(([url]) => url === '/api/system/updates/plan')).toBe(false);
+    fireEvent.click(screen.getByRole('radio', { name: /Main \(hotfixes\)/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Proceed' })).toBeEnabled());
+    expect(axios.get).toHaveBeenCalledWith('/api/system/updates/plan', expect.objectContaining({ params: expect.objectContaining({ ref: 'main' }) }));
+    fireEvent.click(screen.getByRole('radio', { name: /Advanced/ }));
+    const branch = await screen.findByRole('combobox', { name: 'Target branch' });
+    await waitFor(() => expect(branch).toBeEnabled());
+    fireEvent.change(branch, { target: { value: 'feature-test' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Proceed' })).toBeEnabled());
+    expect(axios.get).toHaveBeenCalledWith('/api/system/updates/plan', expect.objectContaining({ params: expect.objectContaining({ ref: 'feature-test' }) }));
+    fireEvent.click(screen.getByRole('radio', { name: /Stable/ }));
+    expect(screen.getByRole('button', { name: 'Proceed' })).toBeDisabled();
+});
+
+it('retains an eligible web rollback point when ten newer CLI receipts lead the display', async () => {
+    history = [successJob];
+    cliReceipts = Array.from({ length: 10 }, (_, n) => ({ job_id: 'cli-' + n.toString(16).padStart(32, '0'),
+        origin: 'cli', status: 'success', ref: 'v8.0.1', finished_at: new Date(Date.now() - n * 60000).toISOString() }));
+    rollbackPoint = { available: true, job_id: successJob.job_id, restores_version: '8.0.0', restores_ref: successJob.pre_update_branch,
+        taken_at: successJob.finished_at, covers: [], excludes_note: null };
+    mount(); await check();
+    await waitFor(() => expect(within(card('Rollback point')).getByRole('button', { name: 'Roll back →' })).toBeEnabled());
+    expect(within(card('Last job')).getByText('Host CLI · v8.0.1')).toBeVisible();
+    fireEvent.click(within(card('Rollback point')).getByRole('button', { name: 'Roll back →' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText('Roll back to 8.0.0?')).toBeVisible();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Roll back' }));
+    const guard = await screen.findByText('Active-Call Safety');
+    fireEvent.click(within(guard.closest('[role="alertdialog"]') as HTMLElement).getByRole('button', { name: 'Keep Guard' }));
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/system/updates/rollback', { from_job_id: successJob.job_id, force_active_calls: false }));
 });

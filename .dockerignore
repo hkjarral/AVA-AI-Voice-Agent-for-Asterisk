@@ -73,6 +73,7 @@ dev-debug.log
 .env
 .env.*
 .agent/
+.ava-update-history/
 data/
 secrets/
 .venv

@@ -8254,6 +8254,7 @@ class UpdateHistoryItem(BaseModel):
 
 class UpdateHistoryResponse(BaseModel):
     jobs: list[dict]
+    cli_receipts: list[dict]
 
 
 @router.get("/updates/updater-image/status", response_model=UpdateImageStatusResponse)
@@ -8266,7 +8267,7 @@ async def updates_history(limit: int = 10):
     """
     Return the most recent update jobs (summary).
 
-    Data source: `.agent/updates/jobs/*.json` persisted on the project volume.
+    Independently limit the web control spool and the display-only CLI results.
     """
     if limit < 1:
         limit = 1
@@ -8305,13 +8306,9 @@ async def updates_history(limit: int = 10):
     items.sort(key=lambda x: x[0], reverse=True)
     from services.rollback_guidance import newest_update
     newest = newest_update(jobs=[job for _, job in items[:25]])
-    items.extend(await asyncio.to_thread(update_observations.cli_history, project_root))
-    items.sort(key=lambda x: x[0], reverse=True)
     selected = [j for _, j in items[:limit]]
     branch_cache = {}
     for job in selected:
-        if job.get("origin") == "cli" and str(job.get("job_id")).startswith("cli-"):
-            continue
         if job.get("origin") == "host_cli":
             job["origin"] = "cli"
             job["private_backup"] = job.get("backup_state") == "verified"
@@ -8321,7 +8318,8 @@ async def updates_history(limit: int = 10):
         if isinstance(job.get("build_failure"), dict):
             from services.update_build_retry import availability
             job["build_retry"] = await asyncio.to_thread(availability, project_root, job.get("job_id", ""), _current_project_head_sha())
-    return UpdateHistoryResponse(jobs=selected)
+    receipts = await asyncio.to_thread(update_observations.cli_history, project_root, limit)
+    return UpdateHistoryResponse(jobs=selected, cli_receipts=receipts)
 
 
 _ROLLBACK_POINT_COVERS = ["config", "compose"]

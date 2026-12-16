@@ -49,10 +49,12 @@ def checkout(root, head):
     return local
 
 
-def cli_history(root):
+def cli_history(root, limit):
     """Read CLI results outside the web job spool. Never return arbitrary file fields."""
     items = []
-    folder = Path(root) / ".agent" / "updates"
+    folder = Path(root) / ".ava-update-history"
+    if folder.is_symlink():
+        return []
     for path in folder.glob("cli-*.json"):
         if not re.fullmatch(r"cli-[0-9a-f]{32}", path.stem):
             continue
@@ -82,4 +84,5 @@ def cli_history(root):
             items.append((times[-1].timestamp(), item))
         except (KeyError, TypeError, ValueError, OSError, AttributeError, OverflowError, RecursionError):
             continue
-    return items
+    items.sort(key=lambda entry: entry[0], reverse=True)
+    return [item for _, item in items[:limit]]

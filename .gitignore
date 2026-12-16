@@ -304,6 +304,7 @@ docs/linear-issues-community-features.md
 
 # Development artifacts (not for main branch)
 .agent/
+.ava-update-history/
 .claude/
 .pm-triage/
 local_dev/
