@@ -6,7 +6,7 @@
   <img alt="AVA Core — AI Voice Agent for Asterisk" src="assets/banner_light_mode.png?v=9" width="100%">
 </picture>
 
-[![Version](https://img.shields.io/badge/version-8.0.1-blue.svg)](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases)
+[![Version](https://img.shields.io/badge/version-8.0.2-blue.svg)](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases)
 [![CI](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Discord](https://dcbadge.limes.pink/api/server/ysg8fphxUe?style=plastic)](https://discord.gg/ysg8fphxUe)
@@ -17,9 +17,9 @@ AVA Core is an open-source AI voice agent for Asterisk and FreePBX. Build phone
 agents using realtime voice providers or modular speech-to-text, language-model,
 and text-to-speech pipelines, managed through a self-hosted Admin UI.
 
-AVA 8.0.1 fixes upgrade checks, call handling and Admin dependencies. From 8.0.0, follow the [patch upgrade steps](docs/MIGRATION.md#v800-to-v801). From 7.x, reach **v7.7.7** first and follow the [8.0 upgrade guide](docs/UPGRADE_8.md).
-Use the published `v8.0.1` tag only after its artifacts are available. See the
-[release notes](docs/releases/v8.0.1.md) and [validation matrix](docs/baselines/golden/v8.0.1-validation-matrix.md) for actual qualification and known limits.
+AVA 8.0.2 adds optional Gemini 4 Live and improves OpenAI compatibility, speech filtering and repeat backups. From 8.0.0 or 8.0.1, follow the [patch upgrade steps](docs/MIGRATION.md#v800-to-v802). From 7.x, reach **v7.7.7** first and follow the [8.0 upgrade guide](docs/UPGRADE_8.md).
+Use the published `v8.0.2` tag only after its artifacts are available. See the
+[release notes](docs/releases/v8.0.2.md) and [validation matrix](docs/baselines/golden/v8.0.2-validation-matrix.md) for actual qualification and known limits.
 
 > **Managing multiple PBXs or customer installations?** [Explore AVA Operator](https://operator.agent6789.com/?utm_source=github&utm_medium=readme&utm_campaign=ava_operator_preview&utm_content=core_readme) — the commercial multi-installation management layer built around AVA Core, currently available as an early-access preview. AVA Core remains MIT-licensed, free, and fully functional on its own.
 
@@ -43,17 +43,17 @@ Docker 23 or later. On older Docker, use the guarded host CLI only when
 transports require newer Asterisk versions or additional modules.
 
 **Already running AVA?** Follow the
-[v8.0.1 upgrade guide](docs/INSTALLATION.md#upgrade-to-v801-existing-checkout)
+[v8.0.2 upgrade guide](docs/INSTALLATION.md#upgrade-to-v802-existing-checkout)
 instead of cloning another installation. Coming from 7.x? Update to 7.7.7 first, then run [Prepare for 8.0](docs/PREPARE_FOR_8.md).
 
 On the AVA host:
 
-Use the commands below once v8.0.1 appears in GitHub Releases. Until then, use
+Use the commands below once v8.0.2 appears in GitHub Releases. Until then, use
 the guide from the latest published release. v7.7.1 and earlier checkouts use
 the [older-checkout recovery](docs/CLI_TOOLS_GUIDE.md#standalone-compose-and-older-helpers).
 
 ```bash
-git clone --branch v8.0.1 https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git
+git clone --branch v8.0.2 https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git
 cd AVA-AI-Voice-Agent-for-Asterisk
 sudo ./preflight.sh --apply-fixes
 ./install.sh --ui
@@ -120,7 +120,7 @@ supported backends, limits and live-call priority.
 
 Model availability, tools, latency, and transport support vary by configuration.
 Use the [compatibility matrix](docs/Transport-Mode-Compatibility.md) and
-[release validation evidence](docs/baselines/golden/v8.0.1-validation-matrix.md)
+[release validation evidence](docs/baselines/golden/v8.0.2-validation-matrix.md)
 rather than assuming every provider/transport combination is qualified.
 
 AudioSocket and ExternalMedia RTP are configuration-dependent; Media WebSocket
@@ -179,6 +179,13 @@ The core services are `ai_engine` and `admin_ui`; `local_ai_server` and
 [Ask DeepWiki](https://deepwiki.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk)
 
 <a id="-whats-new"></a>
+
+### v8.0.2 highlights
+
+- Try Gemini 4 Live fast mode with a Google Developer API key. Saved providers keep their models.
+- New OpenAI wizard entries use GPT-Realtime-2.1 and GPT-6 Luna. Native summaries and CLI diagnosis use GPT-6 Luna.
+- Streamed speech and call history filter hidden model text. A retry gets its own playback queue.
+- The vault tolerates a device change when identity checks pass. Repeat backups can recognize verified remapped volumes. See the [recovery limits](docs/BACKUP_8.md).
 
 ### v8.0.1 highlights
 

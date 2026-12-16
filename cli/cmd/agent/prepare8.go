@@ -555,7 +555,7 @@ sys.exit(0 if ok else 1)'`)
 		}
 		return nil
 	}}
-	command.Flags().StringVar(&ref, "ref", "v8.0.1", "Exact update source to check")
+	command.Flags().StringVar(&ref, "ref", "v8.0.2", "Exact update source to check")
 	command.Flags().BoolVar(&jsonOutput, "json", false, "Print the bounded preparation report as JSON")
 	rootCmd.AddCommand(command)
 }

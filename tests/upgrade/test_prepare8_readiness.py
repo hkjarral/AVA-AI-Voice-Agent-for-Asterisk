@@ -80,7 +80,8 @@ def test_observed_source_prerelease_remains_unknown():
 @pytest.mark.parametrize('tree,manifest,state',[
     ('8.0.0','8.0.0','pass'), ('8.0.1','8.0.1','pass'),
     ('8.0.1','8.0.0','unknown'), ('8.0.0','8.0.1','unknown'),
-    ('8.0.2','8.0.2','unknown'), (None,'8.0.1','unknown')])
+    ('8.0.2','8.0.2','pass'), ('8.0.2','8.0.1','unknown'), ('8.0.1','8.0.2','unknown'),
+    ('8.0.3','8.0.3','unknown'), (None,'8.0.1','unknown')])
 def test_readiness_matches_the_selected_release_tree(tree,manifest,state):
     raw = json.dumps(dict(evidence(),target_version=manifest)).encode()
     result = readiness.parse_readiness(raw, target_commit='a'*40, target_version=tree,

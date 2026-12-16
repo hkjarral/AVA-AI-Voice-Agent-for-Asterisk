@@ -4,18 +4,24 @@ This guide covers upgrading between releases of Asterisk AI Voice Agent.
 
 For a 7.x installation moving to 8.0, first update to v7.7.7, run Prepare for 8.0 and verify the existing phone route, then follow [Upgrading from 7.x to 8.0](#upgrading-from-7x-to-80). The credential and response changes in [Admin API changes](#upcoming-admin-api-changes) apply from v7.7.5.
 
-## v8.0.0 to v8.0.1
+<a id="v800-to-v801"></a>
+<a id="v801-to-v802"></a>
 
-Stay on the existing 8.0 installation. The 7.7.7 preparation and account transition apply only when entering 8.0 from 7.x.
+## v8.0.0 to v8.0.2
 
-1. Wait for the [published release and assets](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases). Review [changes and limitations](releases/v8.0.1.md). Obtain an [installation-specific recovery plan](BACKUP_8.md) before making changes. Full 8.0 recovery remains unqualified. Include configuration, credentials, accounts, databases, named volumes and matching source and images. The 7.7.7 recovery-copy steps apply only before the major upgrade.
-2. Pause new calls and drain active calls. Review `agent update --plan --ref v8.0.1` from the installation directory. On lxcfs, use the host CLI because Admin 8.0.0 can misread available RAM.
-3. Review local edits, disk requirements, image rebuilds and service restarts before running `agent update --ref v8.0.1`. Rebuild the affected components, including Local AI when installed, so updated libraries take effect.
-4. Confirm versions, Admin sign-in, agent settings, call history and a two-turn test call before reopening routes. If recovery is required, restore a coherent known-good installation. A source checkout alone cannot restore data.
+Upgrade directly from 8.0.0 or 8.0.1. Keep your saved provider settings. Gemini 4 Live requires an explicit model selection and a Google Developer API key. Preserve private restore records if recovery has remapped your volumes. The 7.7.7 preparation and account transition apply only when entering 8.0 from 7.x.
 
-## v7.7.7 to v8.0.1
+1. Wait for the [published release and assets](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases). Review [changes and limitations](releases/v8.0.2.md). Obtain an [installation-specific recovery plan](BACKUP_8.md) before making changes. Full 8.0 recovery remains unqualified. Include configuration, credentials, accounts, databases, named volumes and matching source and images. The 7.7.7 recovery-copy steps apply only before the major upgrade.
+2. Pause new calls and drain active calls. In the installation directory, run `git status --short --branch` and `git rev-parse --abbrev-ref HEAD`. If the latter prints `HEAD`, check that the installed commit matches the expected source tag and preserve any local changes. Create a branch at that same commit with `git checkout -b ava-patch-802 HEAD` (choose an unused name). Stop on any error or unexpected revision. A preview can succeed on a detached checkout even though applying a tag requires a branch. If already on a branch, stay on it.
+3. Review `agent update --plan --ref v8.0.2` from the installation directory. On lxcfs, use the host CLI because Admin 8.0.0 can misread available RAM.
+4. Review local edits, disk requirements, image rebuilds and service restarts before running `agent update --ref v8.0.2`. Rebuild the affected components, including Local AI when installed, so updated libraries take effect.
+5. Confirm versions, Admin sign-in, agent settings, call history and a two-turn test call before reopening routes. If recovery is required, restore a coherent known-good installation. A source checkout alone cannot restore data.
 
-Use the [installation procedure](INSTALLATION.md#upgrade-to-v801-existing-checkout) and the [verified host CLI](UPGRADE_8.md#route-2-host-cli). Older releases must reach 7.7.7 first. The major migration introduces named administrator accounts and explicit Agent text ownership. Preserve configured data paths, credentials, coherent database backups and Compose overrides. Keep deliberate empty Agent text unchanged. Restore the complete matching recovery copy if an upgrade fails.
+<a id="v777-to-v801"></a>
+
+## v7.7.7 to v8.0.2
+
+Use the [installation procedure](INSTALLATION.md#upgrade-to-v802-existing-checkout) and the [verified host CLI](UPGRADE_8.md#route-2-host-cli). Older releases must reach 7.7.7 first. The major migration introduces named administrator accounts and explicit Agent text ownership. Preserve configured data paths, credentials, coherent database backups and Compose overrides. Keep deliberate empty Agent text unchanged. Restore the complete matching recovery copy if an upgrade fails.
 
 <a id="v777-to-v800"></a>
 
@@ -267,7 +273,7 @@ cautions below describe historical jobs and do not authorize skipping this step.
 
 Start with [Upgrade to AVA 8.0](UPGRADE_8.md) for the numbered operator procedure. The sections below retain version-specific migration and recovery details.
 
-**Agents and settings remains advisory in 8.0.1.** The updated CLI checks inline credential references and local endpoints using the running engine and configuration. Review unresolved settings before updating. The shipped 7.7.7 Admin page retains its older settings check. Use the [verified target CLI](UPGRADE_8.md#install-and-verify-the-selected-80-cli-before-preparation) for this hop. Run `agent prepare-8 --ref v8.0.1` and, after backup and preview, `agent update --ref v8.0.1`. Use one exact published tag throughout.
+**Agents and settings remains advisory in 8.0.2.** The updated CLI checks inline credential references and local endpoints using the running engine and configuration. Review unresolved settings before updating. The shipped 7.7.7 Admin page retains its older settings check. Use the [verified target CLI](UPGRADE_8.md#install-and-verify-the-selected-80-cli-before-preparation) for this hop. Run `agent prepare-8 --ref v8.0.2` and, after backup and preview, `agent update --ref v8.0.2`. Use one exact published tag throughout.
 
 On 7.7.7, select **Check updates** once before opening **Prepare for 8.0**. This builds the source updater helper image; without it Prepare can say **“AVA 8.0 is not available yet.”** A host upgraded to 7.7.7 only through the CLI does not already have this helper. This makes target information available; it does not remove the 7.7.7 settings-check limitation or make the browser major-upgrade route supported.
 
@@ -286,7 +292,7 @@ On Docker hosts with a separate containerd image store (Docker 28 and later, inc
 2. Download the probe from that ref and run it as root from the AVA installation directory:
 
    ```bash
-   AAVA_RECOVERY_REF='v8.0.1'
+   AAVA_RECOVERY_REF='v8.0.2'
    AAVA_REPO='/REPLACE_WITH_CONFIRMED_INSTALLATION_PATH'
    (
      set -e
@@ -338,16 +344,16 @@ Allow about 10–30 minutes for a small backup, longer for large recordings, mod
    git -c safe.directory="$INSTALL" config --get remote.origin.url
    ```
 
-   The official origin is `https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git` (SSH form: `git@github.com:hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git`). Confirm that the printed URL is this project or an explicitly reviewed release mirror; stop on an unfamiliar origin rather than silently replacing it. Do not share a URL containing a credential. Find the exact published 8.0 tag and commit on the [release page](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases). The following example uses `v8.0.1`; replace it throughout if the published tag differs. Until it is published, stay on v7.7.7.
+   The official origin is `https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git` (SSH form: `git@github.com:hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git`). Confirm that the printed URL is this project or an explicitly reviewed release mirror; stop on an unfamiliar origin rather than silently replacing it. Do not share a URL containing a credential. Find the exact published 8.0 tag and commit on the [release page](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases). The following example uses `v8.0.2`; replace it throughout if the published tag differs. Until it is published, stay on v7.7.7.
 
    ```bash
-   git -c safe.directory="$INSTALL" fetch origin tag v8.0.1 &&
-   git -c safe.directory="$INSTALL" rev-parse --verify 'refs/tags/v8.0.1^{commit}'
+   git -c safe.directory="$INSTALL" fetch origin tag v8.0.2 &&
+   git -c safe.directory="$INSTALL" rev-parse --verify 'refs/tags/v8.0.2^{commit}'
    ```
 
    Keep the extracted tools with the backup. New recovery copies use format 2, which records optional service images even when a service has never started. Use this version of the tools to restore them. For an older format 1 copy, the tool checks that every image named by its saved configuration was recorded. If it cannot prove that, keep the copy and contact support before changing the installation.
 
-   Compare the printed commit with that release. These commands do not switch the installed source. Download the release asset `ava-recovery-tools-v8.0.1.tar.gz` and verify its `.sha256` before extracting the complete tool bundle into its own private directory, outside both the installation and backup:
+   Compare the printed commit with that release. These commands do not switch the installed source. Download the release asset `ava-recovery-tools-v8.0.2.tar.gz` and verify its `.sha256` before extracting the complete tool bundle into its own private directory, outside both the installation and backup:
 
    ```bash
    TOOLS=$(mktemp -d /var/tmp/ava-recovery-tools.XXXXXXXX) &&
@@ -355,10 +361,10 @@ Allow about 10–30 minutes for a small backup, longer for large recordings, mod
      set -e
      umask 077
      cd "${TOOLS:?}"
-     curl -fL --proto '=https' --tlsv1.2 -O https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases/download/v8.0.1/ava-recovery-tools-v8.0.1.tar.gz
-     curl -fL --proto '=https' --tlsv1.2 -O https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases/download/v8.0.1/ava-recovery-tools-v8.0.1.tar.gz.sha256
-     sha256sum -c ava-recovery-tools-v8.0.1.tar.gz.sha256
-     tar -xzf ava-recovery-tools-v8.0.1.tar.gz
+     curl -fL --proto '=https' --tlsv1.2 -O https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases/download/v8.0.2/ava-recovery-tools-v8.0.2.tar.gz
+     curl -fL --proto '=https' --tlsv1.2 -O https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases/download/v8.0.2/ava-recovery-tools-v8.0.2.tar.gz.sha256
+     sha256sum -c ava-recovery-tools-v8.0.2.tar.gz.sha256
+     tar -xzf ava-recovery-tools-v8.0.2.tar.gz
    ) && printf 'Recovery tools: %s\n' "$TOOLS"
    ```
 
@@ -372,7 +378,7 @@ Allow about 10–30 minutes for a small backup, longer for large recordings, mod
 
    ```bash
    umask 0022
-   cd "$INSTALL" && agent prepare-8 --ref v8.0.1
+   cd "$INSTALL" && agent prepare-8 --ref v8.0.2
    ```
 
    Review the report; resolve required items and keep calls paused. The settings check remains advisory as described above. The 7.7.7 Admin cannot show **Recovery backup: Verified** for a backup made with the 8.0 tools because their tool identities differ; this is expected and advisory. Retain the actual backup verification and restore dry-run results.
@@ -383,7 +389,7 @@ With the 8.0 CLI, `agent prepare-8` shows **Recovery backup: Ready** only when t
 
 Keep the actual backup verification and successful restore dry-run output; do not fabricate or replay a receipt.
 
-   **Starting a new backup after a restore that remapped volumes?** The original v8.0.1 tools cannot verify the remapped volumes. Keep that bundle with the original backup for restoring that copy. For a new recovery point, first confirm that the [published target release](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases) includes the repeat-backup fix (#1027). Until a fixed bundle is published, protect newer data with an independent site backup and defer the upgrade.
+   **Starting a new backup after a restore that remapped volumes?** The v8.0.1 tools cannot verify those volumes. Keep those tools with the original backup for restoring that copy. Use the published v8.0.2 bundle for a fresh backup with verified remappings (#1027). Keep the private restore records in place. If verification fails, protect newer data with an independent site backup and defer the upgrade.
 
    For the new operation, repeat step 1 with that exact published tag throughout. Verify the release commit, download the matching recovery archive and checksum, verify the checksum and extract into a **new** private directory. Set `TOOLS` to that directory only after verification succeeds. Use the matching CLI and preparation command for this target. Keep the new tools with the new backup for its restore preview and any later recovery.
 
