@@ -266,7 +266,7 @@ context. All contributions still require appropriate testing and review.
 <td align="center"><a href="https://github.com/alceops"><img src="https://github.com/alceops.png" width="60" alt="alceops"><br><sub><b>Alce</b></sub></a><br>OpenAI Streaming Timeouts</td>
 <td align="center"><a href="https://github.com/Genmin"><img src="https://github.com/Genmin.png" width="60" alt="Genmin"><br><sub><b>Joey Roth</b></sub></a><br>OpenAI Tool-call Tests</td>
 <td align="center"><a href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/3053c616"><img src="https://img.shields.io/badge/contributor-Ivan%20Garcia-blue" alt="Ivan Garcia contributor badge"><br><sub><b>Ivan Garcia</b></sub></a><br>Azure STT/TTS, OpenAI GA Tools</td>
-<td align="center"><a href="https://github.com/pcbeingused333"><img src="https://github.com/pcbeingused333.png" width="60" alt="pcbeingused333"><br><sub><b>alexcastgonz</b></sub></a><br>Pipeline Tool Calls, Google/Ollama, CLI</td>
+<td align="center"><a href="https://github.com/pcbeingused33"><img src="https://github.com/pcbeingused33.png" width="60" alt="pcbeingused33"><br><sub><b>alexcastgonz</b></sub></a><br>Pipeline Tool Calls, Google/Ollama, CLI, Repeat Backups</td>
 <td align="center"><a href="https://github.com/lucamancusodev"><img src="https://github.com/lucamancusodev.png" width="60" alt="lucamancusodev"><br><sub><b>lucamancusodev</b></sub></a><br>Transfer Reports, Notification Requirements</td>
 </tr>
 <tr>
@@ -286,13 +286,15 @@ context. All contributions still require appropriate testing and review.
 <tr>
 <td align="center"><a href="https://github.com/comedianhhh"><img src="https://github.com/comedianhhh.png" width="60" alt="comedianhhh"><br><sub><b>comedianhhh</b></sub></a><br>SenseVoice STT</td>
 <td align="center"><a href="https://github.com/LauraGPT"><img src="https://github.com/LauraGPT.png" width="60" alt="LauraGPT"><br><sub><b>LauraGPT</b></sub></a><br>SenseVoice Proposal</td>
-<td align="center"><a href="https://github.com/olliemaller"><img src="https://github.com/olliemaller.png" width="60" alt="olliemaller"><br><sub><b>olliemaller</b></sub></a><br>Local AI Audio Filtering and Kokoro GPU</td>
+<td align="center"><a href="https://github.com/olliemaller"><img src="https://github.com/olliemaller.png" width="60" alt="olliemaller"><br><sub><b>olliemaller</b></sub></a><br>Local AI Audio, Kokoro GPU, Vault and Speech Filtering</td>
 <td align="center"><a href="https://github.com/Max-SVC"><img src="https://github.com/Max-SVC.png" width="60" alt="Max-SVC"><br><sub><b>Max-SVC</b></sub></a><br>Completion Destinations Proposal</td>
 <td align="center"><a href="https://github.com/mgmarino54-afk"><img src="https://github.com/mgmarino54-afk.png" width="60" alt="mgmarino54-afk"><br><sub><b>mgmarino54-afk</b></sub></a><br>Semantic VAD Proposal</td>
 </tr>
 <tr>
 <td align="center"><a href="https://github.com/stickytick"><img src="https://github.com/stickytick.png" width="60" alt="stickytick"><br><sub><b>stickytick</b></sub></a><br>Google Live MCP Schema Report</td>
 <td align="center"><a href="https://github.com/abhisheksharma001"><img src="https://github.com/abhisheksharma001.png" width="60" alt="abhisheksharma001"><br><sub><b>Abhishek Sharma</b></sub></a><br>Transcript Search, Setup Transport, .env Quoting</td>
+<td align="center"><a href="https://github.com/Anandb71"><img src="https://github.com/Anandb71.png" width="60" alt="Anandb71"><br><sub><b>Anand Biju</b></sub></a><br>OpenAI Webhook Summaries</td>
+<td align="center"><a href="https://github.com/phloya"><img src="https://github.com/phloya.png" width="60" alt="phloya"><br><sub><b>phloya</b></sub></a><br>Gemini 4 Live Report</td>
 </tr>
 </table>
 

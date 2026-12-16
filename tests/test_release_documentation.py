@@ -37,10 +37,15 @@ def test_new_release_guides_have_resolvable_local_links(relative):
 def test_new_contributors_have_matching_profile_badges_and_credit():
     readme = (ROOT / "README.md").read_text()
     credits = (ROOT / "CONTRIBUTORS.md").read_text()
-    for login in ("pcbeingused333", "lucamancusodev", "abaichuan1017", "Andrew-Engelbrecht", "jjaroztegi", "ibewackofreak", "lucivan212", "comedianhhh", "LauraGPT"):
+    for login in ("pcbeingused33", "Anandb71", "phloya", "olliemaller", "lucamancusodev", "abaichuan1017", "Andrew-Engelbrecht", "jjaroztegi", "ibewackofreak", "lucivan212", "comedianhhh", "LauraGPT"):
         assert f'href="https://github.com/{login}"' in readme
         assert f'src="https://github.com/{login}.png"' in readme
         assert f"(https://github.com/{login})" in credits
+    for login, refs in {"Anandb71": ("pull/1005", "pull/1040"), "phloya": ("issues/979",),
+                        "olliemaller": ("pull/1029", "pull/1038"), "pcbeingused33": ("pull/1039",)}.items():
+        entries = [line for line in credits.splitlines() if f'alt="{login}"' in line]
+        assert len(entries) == 1
+        assert all(f"/{ref})" in entries[0] for ref in refs)
     rows = re.findall(r'<td\b', readme)
     credited_rows = re.findall(r'^\| <img ', credits, flags=re.MULTILINE)
     assert len(rows) == len(credited_rows)

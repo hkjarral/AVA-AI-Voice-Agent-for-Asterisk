@@ -26,6 +26,12 @@ the tested tree, reviewed head and exact-candidate matrix before deciding on
 publication. Use the [maintainer workflow](contributing/PULL_REQUEST_WORKFLOW.md#local-maintainer-reports)
 to record security decisions. Repeat the checks below on the final revision.
 
+## Contributor credit before tagging
+
+- Compare the previous tag with the release commit. Check PR authors, co-authors, linked reports and original PRs integrated through another branch. Include code, tests, documentation and reported findings. Verify GitHub identities against the original submissions.
+- For each contributor, check the **README Contributors badge** and the matching **CONTRIBUTORS.md** row. Add missing badges and update existing rows with the work and original PR or issue links. Use a commit link for an unverified profile. Preserve prior credits and co-author trailers.
+- Thank contributors in the changelog and release notes. Check the public release text against this list. Run `python -m pytest tests/test_readme_documentation.py tests/test_release_documentation.py` and verify the rendered links on the exact main commit before tagging.
+
 ## CI Gate (Must Pass)
 
 Select and record an exact release candidate on the reviewed release branch. Verify that commit's
