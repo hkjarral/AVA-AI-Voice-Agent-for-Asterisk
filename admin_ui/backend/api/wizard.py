@@ -3070,6 +3070,15 @@ def _save_setup_config_locked(config: SetupConfig, selected_google_live_model: s
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         from services.onboarding import write_state, effective_config
         yaml_config = effective_config()
+        google_model_pinned = False
+        if config.provider == "google_live" and os.path.isfile(LOCAL_CONFIG_PATH):
+            # The effective model alone cannot distinguish a shipped default
+            # from an operator explicitly pinning that same model.
+            from api.config import _safe_load_no_duplicates
+            with open(LOCAL_CONFIG_PATH, "r", encoding="utf-8") as stream:
+                local = _safe_load_no_duplicates(stream.read()) or {}
+            local_google = (local.get("providers") or {}).get("google_live") or {}
+            google_model_pinned = bool(local_google.get("llm_model"))
         # 1. Update .env
         env_updates = {
             "ASTERISK_HOST": config.asterisk_host,
@@ -3314,8 +3323,11 @@ def _save_setup_config_locked(config: SetupConfig, selected_google_live_model: s
                 # Discovery uses the Developer key. Do not replace a saved model
                 # (especially a Vertex selection) when setup is run again.
                 google = providers["google_live"]
-                if not google.get("llm_model"):
-                    google["llm_model"] = GOOGLE_LIVE_DEFAULT_MODEL if google.get("use_vertex_ai") else selected_google_live_model
+                if google.get("use_vertex_ai"):
+                    if not google.get("llm_model"):
+                        google["llm_model"] = GOOGLE_LIVE_DEFAULT_MODEL
+                elif not google_model_pinned and google.get("llm_model") in (None, "", GOOGLE_LIVE_DEFAULT_MODEL):
+                    google["llm_model"] = selected_google_live_model
 
             elif config.provider == "elevenlabs_agent":
                 providers.setdefault("elevenlabs_agent", {})["enabled"] = True
@@ -3506,6 +3518,11 @@ def _save_setup_config_locked(config: SetupConfig, selected_google_live_model: s
                     )
                     local_override = {}
 
+            if google_model_pinned:
+                # Minimal diffs otherwise erase explicit pins equal to the base.
+                local_override.setdefault("providers", {}).setdefault("google_live", {})["llm_model"] = (
+                    providers["google_live"]["llm_model"]
+                )
             local_content = yaml.dump(local_override, default_flow_style=False, sort_keys=False)
             from services.config_actor import current_actor
             from services.config_writers import write_yaml

@@ -477,7 +477,7 @@ async def test_gemini_4_turn_and_idle_timeout_racing_playback_drain(watchdog_fir
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("boundary", ["generation", "turn", "interrupted"])
+@pytest.mark.parametrize("boundary", ["generation", "turn", "interrupted", "interrupted_turn", "replacement"])
 async def test_google_4_hangup_retains_farewell_during_tool_execution(monkeypatch, boundary):
     events = AsyncMock()
     p = GoogleLiveProvider(config=GoogleProviderConfig(
@@ -499,8 +499,13 @@ async def test_google_4_hangup_retains_farewell_during_tool_execution(monkeypatc
         await p._handle_server_content({"serverContent": {"generationComplete": True}})
         if boundary == "turn":
             await p._handle_server_content({"serverContent": {"turnComplete": True}})
-        elif boundary == "interrupted":
+        elif boundary in ("interrupted", "interrupted_turn", "replacement"):
             await p._handle_server_content({"serverContent": {"interrupted": True}})
+            if boundary != "interrupted":
+                await p._handle_server_content({"serverContent": {"turnComplete": True}})
+            if boundary == "replacement":
+                await p._handle_audio_output(base64.b64encode(bytes(4800)).decode())
+                assert p._audio_response_id == 2
         return {"status": "success", "will_hangup": True, "message": "Goodbye."}
 
     monkeypatch.setattr(p._tool_adapter, "execute_tool", execute)
@@ -509,7 +514,7 @@ async def test_google_4_hangup_retains_farewell_during_tool_execution(monkeypatc
     ]}})
     sent = [c.args[0] for c in p._send_message.await_args_list]
     assert "toolResponse" in sent[0]
-    assert any("clientContent" in msg for msg in sent) == (boundary == "interrupted")
+    assert any("clientContent" in msg for msg in sent) == (boundary not in ("generation", "turn"))
     if boundary == "generation":
         await p._handle_server_content({"serverContent": {"turnComplete": True}})
         assert [c.args[0]["type"] for c in events.await_args_list].count("HangupReady") == 1

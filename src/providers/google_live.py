@@ -2435,7 +2435,8 @@ class GoogleLiveProvider(AIProviderInterface):
                 self._stage_audio.start_audio()
                 self._in_audio_burst = True
                 self._output_prefill_ready = not self.config.playback_prefill_ms
-                if self.long_audio_playback_enabled:
+                if (self.long_audio_playback_enabled
+                        or self._normalize_model_name(self.config.llm_model) == self.GEMINI_4_LIVE_MODEL):
                     self._audio_response_id += 1
                 response_id = self._audio_response_id
             
@@ -2646,7 +2647,14 @@ class GoogleLiveProvider(AIProviderInterface):
             # Stop the watchdog from double-firing.
             self._hangup_fallback_emitted = True
 
-    async def _handle_tool_call(self, data: Dict[str, Any]) -> None:
+    def _audio_origin(self) -> Tuple[int, int, bool]:
+        # Local and server interruptions invalidate prefill even when a
+        # subsequent turnComplete has already consumed the queued generation.
+        return self._audio_response_id, self._output_prefill_epoch, self._in_audio_burst
+
+    async def _handle_tool_call(
+        self, data: Dict[str, Any], *, audio_origin: Optional[Tuple[int, int, bool]] = None,
+    ) -> None:
         """Handle toolCall message."""
         owner_call_id = self._call_id
         if self._closing or self._closed or self._long_audio_transport_failed or not owner_call_id:
@@ -2655,8 +2663,7 @@ class GoogleLiveProvider(AIProviderInterface):
         # Tool execution and result recording yield to the receive loop.
         # Match any retained generation by its original response, never by
         # the mere presence of earlier audio in the queue.
-        origin_response_id = self._audio_response_id
-        origin_had_audio = self._in_audio_burst
+        origin_response_id, origin_epoch, origin_had_audio = audio_origin or self._audio_origin()
         func_name = None
         func_args: Dict[str, Any] = {}
         call_id = None
@@ -2790,20 +2797,23 @@ class GoogleLiveProvider(AIProviderInterface):
                 use_vertex = getattr(self, '_vertex_active', getattr(self.config, 'use_vertex_ai', False))
                 model = self._normalize_model_name(self.config.llm_model)
                 duplex_protocol = model in self.DUPLEX_LIVE_MODELS
-                retained_farewell = bool(
-                    model == self.GEMINI_4_LIVE_MODEL and self.long_audio_playback_enabled
-                    and origin_response_id and origin_response_id == self._audio_response_id
-                    and (any(
-                        turn["response_id"] == origin_response_id and not turn["interrupted"]
-                        for turn in self._generated_audio_turns
-                    ) or (origin_had_audio and origin_response_id == self._last_audio_turn_completed_id
-                          and origin_response_id != self._locally_interrupted_response_id))
-                )
+                spoken_farewell = self._in_audio_burst
+                if func_name == "hangup_call" and model == self.GEMINI_4_LIVE_MODEL:
+                    # A later burst may belong to the caller's replacement turn.
+                    # Only retain the initiating burst while its epoch survives.
+                    spoken_farewell = (
+                        origin_epoch == self._output_prefill_epoch
+                        and origin_response_id == self._audio_response_id
+                        and (origin_had_audio or any(
+                            turn["response_id"] == origin_response_id and not turn["interrupted"]
+                            for turn in self._generated_audio_turns
+                        ))
+                    )
                 terminal_after_spoken_farewell = bool(
                     func_name == "hangup_call"
                     and result.get("will_hangup")
                     and duplex_protocol
-                    and (self._in_audio_burst or retained_farewell)
+                    and spoken_farewell
                 )
                 if duplex_protocol:
                     if not safe_result:
@@ -3018,7 +3028,7 @@ class GoogleLiveProvider(AIProviderInterface):
                 continue
             self._seen_tool_call_ids.add(tool_call_id)
 
-            async def run_tool(call: Dict[str, Any]) -> None:
+            async def run_tool(call: Dict[str, Any], origin=self._audio_origin()) -> None:
                 behavior, _ = self._tool_policy(call.get("name") or "")
                 if behavior == ToolExecutionBehavior.NON_BLOCKING:
                     if self._closing or self._closed:
@@ -3028,7 +3038,11 @@ class GoogleLiveProvider(AIProviderInterface):
                     async with self._tool_call_lock:
                         if self._closing or self._closed:
                             return
-                        await self._handle_tool_call({"toolCall": {"functionCalls": [call]}})
+                        message = {"toolCall": {"functionCalls": [call]}}
+                        if call.get("name") == "hangup_call":
+                            await self._handle_tool_call(message, audio_origin=origin)
+                        else:
+                            await self._handle_tool_call(message)
 
             task = asyncio.create_task(run_tool(function_call))
             self._tool_call_tasks[tool_call_id] = task

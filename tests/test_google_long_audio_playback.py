@@ -831,13 +831,17 @@ async def test_duplex_caller_transcript_interrupts_only_the_current_buffered_rep
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["stale", "generating", "drained", "transfer", "farewell", "cleanup", "legacy"])
+@pytest.mark.parametrize("case", ["stale", "generating", "drained", "transfer", "farewell", "cleanup", "legacy", "cooldown"])
 async def test_duplex_late_transcript_preserves_unrelated_or_terminal_playback(case):
     p = provider()
     p.config.llm_model = "gemini-4-live"
     e, s = bare_engine(p)
     e.no_input_watchdog = None
     s.media_rx_confirmed = True
+    e.config.barge_in = SimpleNamespace(enabled=True, cooldown_ms=500)
+    if case == "cooldown":
+        import time
+        s.last_barge_in_ts = time.time()
     s.google_drain_speech_response_id = 1 if case == "stale" else 2
     p._audio_response_id = p._playback_response_id = p._playback_completed_response_id = 2
     drain = asyncio.get_running_loop().create_future()

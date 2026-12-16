@@ -275,7 +275,7 @@ Use the same `GOOGLE_API_KEY` from pipeline setup:
 GOOGLE_API_KEY=your_api_key_here
 ```
 
-The setup wizard validates the key with Google's `models.list` endpoint. If that endpoint succeeds but does not advertise any `bidiGenerateContent` models, the wizard now treats Live model discovery as inconclusive instead of blocking setup. It will warn and continue with `gemini-2.5-flash-native-audio-latest`; if runtime calls fail, verify Live API access, billing/quota, and the currently available models in AI Studio.
+The setup wizard validates the key with Google's `models.list` endpoint. If that endpoint succeeds but does not advertise any `bidiGenerateContent` models, the wizard now treats Live model discovery as inconclusive instead of blocking setup. With no saved model, setup falls back to the catalog default, `gemini-3.8-live`. On the Developer API a discovered compatible model takes precedence over the inherited default. An explicit local model pin, a custom base model or a Vertex selection takes precedence over discovery. Select Gemini 4 explicitly in the Google Live provider form. If calls fail, verify Live API access, billing and quota in AI Studio.
 
 ### 3. Update Dialplan
 
@@ -382,7 +382,7 @@ Google publishes Gemini Live models on two surfaces with different lifecycles. P
 - **Before switching** → keep the previous settings for rollback. Listen to the greeting with the saved voice, especially if it uses a custom library name. Check two replies, an interruption and farewell playback at normal speed. The `full_duplex_barge_in_3_8` switch applies to 4 Live as well. To reverse the change, restore the prior API selection, model and credentials and restart the engine.
 - **Evaluating Gemini 3.8 Live** → select `gemini-3.8-live` with either API mode. It is [GA on Vertex AI](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/live-api) and [available on the Developer API](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-live). The Admin UI locks Response Modalities to Audio Only for this model; enable output transcription separately if text is needed. Google defaults its function calls to non-blocking; AAVA keeps call-control tools blocking and allows only read-only extension status checks to run asynchronously. Test greeting, transcription, interruption, tools, transfer, and farewell before production use; explicit saved models are unchanged.
 
-- **Developer API evaluation / non-prod** → test the shipped `gemini-2.5-flash-native-audio-latest` with the local interruption path described below. Validate complete long responses, intentional interruptions and follow-up input on your transport before production rollout.
+- **Developer API evaluation / non-prod** → test the legacy `gemini-2.5-flash-native-audio-latest` with the local interruption path described below. Validate complete long responses, intentional interruptions and follow-up input on your transport before production rollout.
 - **Pinned snapshot for reproducibility** → use `gemini-2.5-flash-native-audio-preview-12-2025` (or dated `-09-2025`) instead of the floating `-latest` alias.
 - **Evaluating Gemini 3.1** → swap to `gemini-3.1-flash-live-preview` in a non-prod context first; tool-calling and barge-in parity not yet validated for AAVA — report back via Discord/issues.
 

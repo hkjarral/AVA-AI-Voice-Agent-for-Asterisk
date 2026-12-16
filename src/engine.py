@@ -13332,11 +13332,6 @@ class Engine:
             # corroborate a caller transcript. Text from an older turn can
             # arrive after generationComplete even in silence.
             session.google_drain_speech_response_id = 0
-            google = self._google_long_audio_provider(session)
-            drain = getattr(self, "_provider_output_drain_tasks", {}).get(call_id)
-            if google and google.uses_full_duplex_barge_in() and drain and not drain.done():
-                session.google_drain_speech_response_id = google._playback_completed_response_id
-
             # Asterisk can emit a trailing ChannelTalkingStarted a few milliseconds
             # after streaming playback clears its gating token.  Treating that echo
             # tail as sustained caller speech leaves the inactivity watchdog paused
@@ -13410,6 +13405,10 @@ class Engine:
             if last_barge_in_ts and (now - last_barge_in_ts) * 1000 < cooldown_ms:
                 return
 
+            google = self._google_long_audio_provider(session)
+            drain = getattr(self, "_provider_output_drain_tasks", {}).get(call_id)
+            if google and google.uses_full_duplex_barge_in() and drain and not drain.done():
+                session.google_drain_speech_response_id = google._playback_completed_response_id
             await self._no_input_note_activity(call_id, "asterisk:talk_detect_barge_in")
 
             # The inactivity watchdog still needs the qualified TALK_DETECT
@@ -16567,6 +16566,12 @@ class Engine:
                 # fragment must never stop a new reply, transfer or farewell.
                 drain = getattr(self, "_provider_output_drain_tasks", {}).get(call_id)
                 google = self._google_long_audio_provider(session)
+                cfg = getattr(self.config, "barge_in", None)
+                if not cfg or not getattr(cfg, "enabled", True):
+                    return
+                cooldown_ms = int(getattr(cfg, "cooldown_ms", 500))
+                if session.last_barge_in_ts and (time.time() - session.last_barge_in_ts) * 1000 < cooldown_ms:
+                    return
                 if (not google or not drain or drain.done() or session.cleanup_in_progress
                         or session.google_drain_speech_response_id != google_drain_response_id
                         or session.cleanup_after_tts or session.pending_deferred_transfer is not None
