@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Keep hidden reasoning and tool-call markup out of streamed speech and call history. Give a retry its own playback queue when the first reply contains only hidden text. Thanks to @olliemaller (#1038).
 - Keep the knowledge vault available after a device number change when the directory inode and private marker still match. Interrupted first use without a marker still requires the original device. Thanks to @olliemaller (#1029).
 - Allow a fresh backup after restoring remapped local volumes when the completed recovery records and installed Compose mounts agree. Keep the private restore records alongside the installation (#1027, #1039). Thanks to @pcbeingused33.
 

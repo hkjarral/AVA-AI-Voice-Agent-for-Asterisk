@@ -147,6 +147,45 @@ def _extract_json_object(text: str, start_index: int) -> Optional[Tuple[str, int
     return None
 
 
+def _strip_streamed_calls(text: str, tool_names: Iterable[str]) -> str:
+    """Inspect each outer object once. A quoted example inside data is never a call prefix."""
+    known = {str(n).lower() for n in tool_names}
+    decoder = json.JSONDecoder()
+    kept = []
+    pos = 0
+    while (brace := text.find("{", pos)) != -1:
+        # Limit both prefix searches to the text leading up to this opening brace.
+        md = MARKDOWN_TOOL_CALL_PREFIX_PATTERN.search(text, pos, brace + 1)
+        bare = BARE_TOOL_CALL_PREFIX_PATTERN.search(text, pos, brace + 1) if not md else None
+        if md and md.group("tool").lower() in known:
+            obj = _extract_json_object(text, brace)
+            if obj:
+                end = obj[1]
+            else:
+                # As in the legacy parser, suppress a partial markdown call through end of line.
+                nl = text.find("\n", brace)
+                end = nl if nl >= 0 else len(text)
+            kept.append(text[pos:md.start()])
+        else:
+            try:
+                data, end = decoder.raw_decode(text, brace)
+            except (ValueError, RecursionError):
+                # An ordinary placeholder need not be JSON. Continue looking for later calls.
+                data, end = {}, brace + 1
+                bare = None
+            name = data.get("name")
+            named_call = isinstance(name, str) and (
+                name.lower() in known or "arguments" in data or "parameters" in data
+            )
+            if bare and (bare.group("tool").lower() in known or named_call):
+                kept.append(text[pos:bare.start()])
+            else:
+                kept.append(text[pos:end])
+        pos = end
+    kept.append(text[pos:])
+    return "".join(kept)
+
+
 def _strip_control_tokens(text: str) -> str:
     """
     Remove common chat-template control tokens that occasionally leak into outputs.
@@ -402,41 +441,7 @@ def parse_tool_calls(response: str) -> List[Dict[str, Any]]:
     return tool_calls
 
 
-def extract_text_without_tools(response: str) -> str:
-    """
-    Remove tool call markers from response and return clean text.
-    
-    Args:
-        response: Raw LLM response with potential tool calls
-        
-    Returns:
-        Clean text suitable for TTS
-    """
-    # Remove <tool_call>...</tool_call> blocks
-    clean = TOOL_CALL_PATTERN.sub('', response)
-
-    # Remove <tool_name>...</tool_name> blocks with embedded JSON
-    clean = NAMED_TOOL_CALL_PATTERN.sub('', clean)
-
-    # Remove stray tool_call tags and any adjacent JSON object.
-    try:
-        while True:
-            m = TOOL_CALL_TAG_PATTERN.search(clean)
-            if not m:
-                break
-            # Remove tag itself.
-            start = m.start()
-            end = m.end()
-            # Also remove an immediate JSON object if present.
-            extracted = _extract_json_object(clean, end)
-            if extracted:
-                _json_str, json_end = extracted
-                clean = clean[:start] + clean[json_end:]
-            else:
-                clean = clean[:start] + clean[end:]
-    except Exception:
-        pass
-
+def _strip_legacy_calls(clean: str) -> str:
     # Remove bare "toolname {json}" blocks (best-effort).
     try:
         while True:
@@ -470,7 +475,54 @@ def extract_text_without_tools(response: str) -> str:
             clean = clean[: m.start()] + clean[end:]
     except Exception:
         pass
+    return clean
+
+
+def extract_text_without_tools(response: str, *, strict_bare: bool = False, tool_names: Iterable[str] = ()) -> str:
+    """
+    Remove tool call markers from response and return clean text.
     
+    Args:
+        response: Raw LLM response with potential tool calls
+        strict_bare: Strip a bare "name {...}" only when the braces hold a JSON object that has the call shape
+            (a string "name" plus "arguments" or "parameters") or names a tool in tool_names (by the word before
+            it or its "name"), and a markdown "*name* {" only when name is in tool_names. Ordinary text such as
+            "the {name} placeholder" or "*really* {" is kept (used for streamed speech).
+        tool_names: Tool names the model may call; only used with strict_bare.
+        
+    Returns:
+        Clean text suitable for TTS
+    """
+    # Remove <tool_call>...</tool_call> blocks
+    clean = TOOL_CALL_PATTERN.sub('', response)
+
+    # Remove <tool_name>...</tool_name> blocks with embedded JSON
+    clean = NAMED_TOOL_CALL_PATTERN.sub('', clean)
+
+    # Remove stray tool_call tags and any adjacent JSON object.
+    try:
+        while True:
+            m = TOOL_CALL_TAG_PATTERN.search(clean)
+            if not m:
+                break
+            # Remove tag itself.
+            start = m.start()
+            end = m.end()
+            # Also remove an immediate JSON object if present.
+            extracted = _extract_json_object(clean, end)
+            if extracted:
+                _json_str, json_end = extracted
+                clean = clean[:start] + clean[json_end:]
+            else:
+                clean = clean[:start] + clean[end:]
+    except Exception:
+        pass
+
+    if strict_bare:
+        clean = _strip_streamed_calls(clean, tool_names)
+    else:
+        clean = _strip_legacy_calls(clean)
+
     # Remove functools[...] blocks
     clean = FUNCTOOLS_PATTERN.sub('', clean)
     
@@ -528,3 +580,174 @@ def validate_tool_call(tool_call: Dict[str, Any], available_tools: List[str]) ->
         )
         return False
     return True
+
+
+# Markup a model can leak into streamed text; each block is dropped from speech with everything inside it.
+_STREAM_BLOCKS = (("<tool_call>", "</tool_call>"), ("<think>", "</think>"))
+_STREAM_TAGS = tuple(tag for pair in _STREAM_BLOCKS for tag in pair)
+_SCAN_START = (0, 0, False, False, None)  # position, depth, in string, after backslash, end of last value
+# ASCII-only lowercasing keeps indexes aligned with the original text ("İ".lower() is two characters).
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+class StreamingSentenceBuffer:
+    """Split on sentence punctuation outside brace blocks, including across token boundaries."""
+
+    def __init__(self) -> None:
+        self._chars: List[str] = []
+        self._depth = 0
+        self._quoted = False
+        self._escape = False
+
+    def feed(self, text: str) -> Iterable[str]:
+        for ch in text:
+            if self._quoted:
+                if self._escape:
+                    self._escape = False
+                elif ch == "\\":
+                    self._escape = True
+                elif ch == '"':
+                    self._quoted = False
+            elif ch == "{":
+                self._depth += 1
+            elif self._depth:
+                if ch == '"':
+                    self._quoted = True
+                elif ch == "}":
+                    self._depth -= 1
+            elif ch.isspace() and self._chars and self._chars[-1] in ".!?":
+                yield self.flush()
+                continue
+            self._chars.append(ch)
+
+    def flush(self) -> str:
+        text = "".join(self._chars)
+        self._chars.clear()
+        self._depth = 0
+        self._quoted = self._escape = False
+        return text
+
+
+class StreamingMarkupFilter:
+    """Drop <tool_call>/<think> blocks from streamed LLM text before TTS, even when a tag is split across chunks.
+
+    Text without "<" passes straight through; a "<" that could still start one of these tags is held only until
+    the next chunk shows whether it does. A <tool_call> whose JSON object is complete ends there even if the
+    model never writes </tool_call>, so speech after it is kept. Any other block still open when the stream
+    ends is dropped, never spoken, with one exception: if a JSON <tool_call> ends inside a string right after a
+    finished value and a "</tool_call>", an unescaped quote hid that closing tag, so flush() speaks what follows it.
+    """
+
+    def __init__(self) -> None:
+        self._buf = ""
+        self._close: Optional[str] = None  # inside a block: the tag that ends it
+        self._json: Optional[bool] = None  # inside <tool_call>: does its body start with "{" or "[{"? (decided once)
+        self._scan: Tuple[int, int, bool, bool, Optional[int]] = _SCAN_START  # resumable JSON scan state
+
+    def _tool_json_end(self) -> int:
+        """JSON-bodied <tool_call>: index where the block ends, or -1 to wait for more text.
+
+        Scans with string and escape tracking, so a "</tool_call>" inside a JSON string never ends the block.
+        It ends at a closing tag outside strings (even after malformed JSON), or right after a complete value
+        when what follows is speech rather than more JSON ({ } [ ] ,) or the closing tag (models do omit it).
+        The scan resumes where the previous chunk stopped, so a long call costs linear time."""
+        buf, close = self._buf, self._close
+        i, depth, in_string, escape, value_end = self._scan
+        result = -1
+        while i < len(buf):
+            ch = buf[i]
+            if in_string:
+                if escape:
+                    escape = False
+                elif ch == "\\":
+                    escape = True
+                elif ch == '"':
+                    in_string = False
+            elif ch == '"' and (value_end is None or buf[value_end - 1] == ","):
+                # A quote after a complete value is speech; after a comma it is more JSON.
+                in_string, value_end = True, None
+            elif ch == "<" and close.startswith(buf[i:i + len(close)].translate(_ASCII_LOWER)):
+                if len(buf) - i >= len(close):
+                    result = i + len(close)
+                break  # complete closing tag, or one that may still be arriving: resume here
+            elif ch in "{[":
+                depth += 1
+                value_end = None
+            elif ch in "}]":
+                depth -= 1
+                if depth <= 0:
+                    value_end = i + 1
+            elif value_end is not None and not ch.isspace():
+                if ch != ",":
+                    result = value_end  # speech after a complete value
+                    break
+                value_end = i + 1  # another value may follow; if speech does, the comma goes with the call
+            i += 1
+        self._scan = (i, depth, in_string, escape, value_end)
+        return result
+
+    def feed(self, chunk: str) -> str:
+        """Add the next streamed chunk; return the text that is safe to speak now (possibly empty)."""
+        self._buf += chunk or ""
+        out: List[str] = []
+        while self._buf:
+            if self._close:
+                if self._close == "</tool_call>" and self._json is not False:
+                    if self._json is None:
+                        head = "".join(self._buf.split())[:2]  # first two non-space characters
+                        if head in ("", "["):
+                            break  # not enough text yet: decide once the body shows "{", "[{" or anything else
+                        self._json = head[0] == "{" or head == "[{"
+                    if self._json:
+                        end = self._tool_json_end()
+                        if end == -1:
+                            break
+                        self._buf, self._close, self._json, self._scan = self._buf[end:], None, None, _SCAN_START
+                        continue
+                low = self._buf.translate(_ASCII_LOWER)
+                end = low.find(self._close)
+                if end == -1:
+                    # Keep only a tail that could be the start of the closing tag.
+                    keep = next((k for k in range(len(self._close) - 1, 0, -1) if low.endswith(self._close[:k])), 0)
+                    self._buf = self._buf[len(self._buf) - keep:] if keep else ""
+                    break
+                self._buf, self._close, self._json = self._buf[end + len(self._close):], None, None
+                continue
+            low = self._buf.translate(_ASCII_LOWER)
+            lt = low.find("<")
+            if lt == -1:
+                out.append(self._buf)
+                self._buf = ""
+                break
+            out.append(self._buf[:lt])
+            self._buf, low = self._buf[lt:], low[lt:]
+            for open_tag, close_tag in _STREAM_BLOCKS:
+                if low.startswith(open_tag):
+                    self._buf, self._close, self._json, self._scan = self._buf[len(open_tag):], close_tag, None, _SCAN_START
+                    break
+                if low.startswith(close_tag):  # stray closing tag
+                    self._buf = self._buf[len(close_tag):]
+                    break
+            else:
+                if any(tag.startswith(low) for tag in _STREAM_TAGS):
+                    break  # could still become a tag: wait for the next chunk
+                out.append("<")
+                self._buf = self._buf[1:]
+        return "".join(out)
+
+    def flush(self) -> str:
+        """End of stream: an open block or a partial tag name is dropped; a lone "<" or "</" is just text.
+
+        Exception: a JSON <tool_call> still inside a string at the end, whose last "</tool_call>" follows a
+        finished value ("}" or "]"), had an unescaped quote that hid that closing tag; the text after it is
+        speech and is returned (filtered). A body cut off inside a string stays silent."""
+        held = "" if self._close else self._buf
+        rescue = ""
+        if self._close == "</tool_call>" and self._json and self._scan[2]:
+            cut = self._buf.translate(_ASCII_LOWER).rfind(self._close)
+            # Only a finished value before the tag means an unescaped quote hid it; a cut-off string does not.
+            if cut != -1 and self._buf[:cut].rstrip().endswith(("}", "]")):
+                rest = StreamingMarkupFilter()
+                rescue = rest.feed(self._buf[cut + len(self._close):]) + rest.flush()
+        self._buf, self._close, self._json, self._scan = "", None, None, _SCAN_START
+        return rescue or (held if held in ("<", "</") else "")
