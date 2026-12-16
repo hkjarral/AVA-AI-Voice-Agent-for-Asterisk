@@ -5,6 +5,46 @@ Verified against the official sources recorded in
 2026-11-23. The catalog describes implemented choices, not account entitlement
 or proof of telephone-call quality.
 
+## Lifecycle review on December 16, 2026
+
+The Vertex model `gemini-live-2.5-flash-native-audio` retires on **March 31,
+2027**, with `gemini-3.8-live` as its replacement, according to Google's
+[model lifecycle table](https://docs.cloud.google.com/gemini/platform/models/model-versions).
+The catalog previously showed December 13, 2026. This correction applies to the
+Vertex model. Developer API previews have their own model IDs and lifecycle.
+
+Review saved native OpenAI provider settings against the exact IDs and snapshots
+in the [official shutdown table](https://developers.openai.com/api/docs/deprecations):
+
+| Shutdown | Saved settings to inspect | Migration |
+| --- | --- | --- |
+| January 6, 2027 | Modular TTS `tts-1`, `tts-1-hd`, `gpt-4o-mini-tts` and listed snapshots | Select a tested Realtime TTS model and compatible transport as described below. |
+| January 14, 2027 | Modular LLM and summary models in the listed GPT-4o and GPT-4.1 families | Qualify `gpt-6-luna` with the Agent's tools and summary workflow. |
+| January 20, 2027 | Older Realtime models and their listed snapshots | Qualify `gpt-realtime-2.1` or `gpt-realtime-2.1-mini` as appropriate. Audio and transcription snapshots have individual replacements in the table. |
+| February 26, 2027 | `whisper-1` and listed GPT-4o transcription models | Use `gpt-transcribe` for AVA Realtime input and modular STT. |
+
+OpenAI also lists `gpt-live-transcribe` for dedicated streaming transcription.
+Its [session requirements](https://developers.openai.com/api/docs/guides/realtime-transcription)
+exclude server and semantic voice activity detection. Keep it out of AVA’s
+Realtime agent settings, which use server-side turn detection.
+
+Inspect provider fields, pipeline overrides, Agent selection and webhook summary
+settings before making an operator-approved migration. Dates for native OpenAI
+models do not establish retirement of a gateway's or another provider's managed
+model with the same name. Saved pins and custom endpoints remain intact.
+
+Fish Audio documents that `s1` retires on **December 31, 2026**, after which it
+[serves S1 requests with S3 Pro](https://docs.fish.audio/developer-guide/models-pricing/models-overview).
+A saved S1 pin can therefore change behavior on the provider side. Test the
+existing voice and style with `s3-pro` on a separate Agent before migrating.
+The existing catalog already records this date and offers S3 Pro.
+
+Run `python scripts/generate_provider_catalog.py --check` and
+`python scripts/check_provider_models.py` after catalog edits. Cloud checks
+compare AVA's consumers with its catalog. The optional `--check-upstream` mode
+checks Kokoro, Piper and Vosk publishers. It does not verify cloud lifecycle
+dates, so review the linked official sources when preparing a release.
+
 ## Defaults and existing installations
 
 New-provider defaults now use OpenAI Realtime `gpt-realtime-2.1`, OpenAI modular
