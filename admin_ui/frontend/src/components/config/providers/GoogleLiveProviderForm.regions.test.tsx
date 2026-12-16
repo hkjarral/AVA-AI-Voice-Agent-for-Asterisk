@@ -16,6 +16,7 @@ function FormHarness({ initialConfig }: { initialConfig: Record<string, unknown>
     const [config, setConfig] = useState(initialConfig);
     return <>
         <GoogleLiveProviderForm providerKey="google_live" config={config} onChange={setConfig} />
+        <div data-testid="saved-thinking">{String(config.thinking_level ?? '')}</div>
         <div data-testid="saved-modalities">{String(config.response_modalities ?? '')}</div>
     </>;
 }
@@ -41,6 +42,21 @@ describe('GoogleLiveProviderForm model-aware Vertex regions', () => {
         expect(screen.getByLabelText('Response Modalities')).toBeDisabled();
         expect(screen.getByTestId('saved-modalities')).toHaveTextContent('audio');
         expect(screen.getByText(/Fast mode uses the Developer API/)).toBeInTheDocument();
+        await waitFor(() => expect(axios.get).toHaveBeenCalled());
+    });
+
+    it('normalizes a reopened Gemini 4 model without retaining a hidden thinking level', async () => {
+        render(<FormHarness initialConfig={{ llm_model: 'models/gemini-4-live', thinking_level: 'high', response_modalities: 'text' }} />);
+        expect(screen.getByLabelText('LLM Model')).toHaveValue('gemini-4-live');
+        expect(screen.getByTestId('saved-modalities')).toHaveTextContent('audio');
+        expect(screen.getByTestId('saved-thinking')).toBeEmptyDOMElement();
+        await waitFor(() => expect(axios.get).toHaveBeenCalled());
+    });
+
+    it('flags an unsupported saved Vertex combination without switching credentials', async () => {
+        render(<FormHarness initialConfig={{ use_vertex_ai: true, llm_model: 'gemini-4-live' }} />);
+        expect(screen.getByRole('option', { name: /Gemini 4 Live/ })).toBeDisabled();
+        expect(screen.getByText(/Gemini 4 Live requires the Developer API/)).toBeInTheDocument();
         await waitFor(() => expect(axios.get).toHaveBeenCalled());
     });
 

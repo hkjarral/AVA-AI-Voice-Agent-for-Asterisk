@@ -394,10 +394,12 @@ async def test_fast_live_teardown_cancels_tool_before_mutation_starts(monkeypatc
     ({"thinking_level": "high"}, "fast mode"),
 ])
 async def test_gemini_4_rejects_unqualified_modes_before_sending(settings, reason):
-    provider = GoogleLiveProvider(
-        config=GoogleProviderConfig(llm_model="models/gemini-4-live", **settings),
-        on_event=lambda event: None,
-    )
+    with pytest.raises(ValueError, match=reason):
+        GoogleProviderConfig(llm_model="models/gemini-4-live", **settings)
+    config = GoogleProviderConfig(llm_model="models/gemini-4-live")
+    provider = GoogleLiveProvider(config=config, on_event=lambda event: None)
+    for key, value in settings.items():
+        setattr(config, key, value)
     provider._send_message = AsyncMock()
     with pytest.raises(ValueError, match=reason):
         await provider._send_setup({})

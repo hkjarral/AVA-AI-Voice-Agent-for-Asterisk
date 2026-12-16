@@ -713,6 +713,17 @@ class GoogleProviderConfig(CloudConnectionConfig, ProviderSettingsModel):
     vertex_project: Optional[str] = None  # GCP project ID (GOOGLE_CLOUD_PROJECT)
     vertex_location: str = Field(default="us-central1")  # GCP region (GOOGLE_CLOUD_LOCATION)
 
+    @model_validator(mode="after")
+    def validate_google_live_mode(self):
+        # Validate at Admin save and engine load, before a call needs this provider.
+        if self.llm_model.strip().removeprefix("models/") == "gemini-4-live":
+            if self.use_vertex_ai:
+                raise ValueError("Gemini 4 Live is qualified only for the Developer API")
+            if self.thinking_level:
+                raise ValueError("Gemini 4 Live supports fast mode only in AVA. Omit thinking_level.")
+            self.response_modalities = "audio"
+        return self
+
 
 class GroqSTTProviderConfig(ProviderSettingsModel):
     """Groq Speech-to-Text (OpenAI-compatible audio/transcriptions + audio/translations)."""

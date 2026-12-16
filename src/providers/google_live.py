@@ -1123,10 +1123,8 @@ class GoogleLiveProvider(AIProviderInterface):
     def _validate_live_mode(self, tool_names) -> None:
         model = self._normalize_model_name(self.config.llm_model)
         if model == self.GEMINI_4_LIVE_MODEL:
-            if self.config.use_vertex_ai:
-                raise ValueError("Gemini 4 Live is qualified only for the Developer API")
-            if self.config.thinking_level:
-                raise ValueError("Gemini 4 Live supports fast mode only in AVA. Omit thinking_level.")
+            # Recheck mutable settings immediately before opening or sending setup.
+            self.config.validate_google_live_mode()
         if model != self.GEMINI_3_8_THINKING_MODEL:
             return
         if self.config.use_vertex_ai:

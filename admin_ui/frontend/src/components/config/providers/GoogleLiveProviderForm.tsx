@@ -113,11 +113,12 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
     // Match the saved form value to the AUDIO-only setup sent for duplex Live models.
     // This also corrects older configurations opened directly on that model.
     useEffect(() => {
-        if (requiresAudioOnly(normalizeGoogleLiveModelForUi(config.llm_model))
-            && config.response_modalities !== 'audio') {
-            onChange({ ...config, response_modalities: 'audio' });
+        const model = normalizeGoogleLiveModelForUi(config.llm_model);
+        const clearThinking = model === 'gemini-4-live' && Boolean(config.thinking_level);
+        if (requiresAudioOnly(model) && (config.response_modalities !== 'audio' || clearThinking)) {
+            onChange({ ...config, response_modalities: 'audio', ...(clearThinking ? { thinking_level: null } : {}) });
         }
-    }, [config.llm_model, config.response_modalities]); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [config.llm_model, config.response_modalities, config.thinking_level]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // Auto-switch model when API mode changes so Vertex ↔ Developer models stay in sync.
     // This useEffect is the authoritative guard — it fires whenever use_vertex_ai flips
@@ -625,7 +626,12 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                 : 'Showing Developer API models. Vertex AI models are disabled.'}
                             <a href="https://ai.google.dev/gemini-api/docs/live-guide" target="_blank" rel="noopener noreferrer" className="ml-1 text-blue-500 hover:underline">API Docs ↗</a>
                         </p>
-                        {selectedModel === 'gemini-4-live' && (
+                        {selectedModel === 'gemini-4-live' && config.use_vertex_ai && (
+                            <p role="alert" className="text-sm text-destructive">
+                                Gemini 4 Live requires the Developer API. Turn off Vertex AI or select a Vertex model.
+                            </p>
+                        )}
+                        {selectedModel === 'gemini-4-live' && !config.use_vertex_ai && (
                             <p className="text-xs text-muted-foreground">
                                 Fast mode uses the Developer API. Test the greeting after switching models.
                                 A saved custom voice name may now select a different voice.

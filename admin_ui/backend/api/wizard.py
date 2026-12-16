@@ -3309,7 +3309,11 @@ def _save_setup_config_locked(config: SetupConfig, selected_google_live_model: s
                         "type": "full",
                         "capabilities": ["stt", "llm", "tts"]
                     })
-                providers["google_live"]["llm_model"] = selected_google_live_model
+                # Discovery uses the Developer key. Do not replace a saved model
+                # (especially a Vertex selection) when setup is run again.
+                google = providers["google_live"]
+                if not google.get("llm_model"):
+                    google["llm_model"] = GOOGLE_LIVE_DEFAULT_MODEL if google.get("use_vertex_ai") else selected_google_live_model
 
             elif config.provider == "elevenlabs_agent":
                 providers.setdefault("elevenlabs_agent", {})["enabled"] = True
