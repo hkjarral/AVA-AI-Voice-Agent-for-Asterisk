@@ -1856,9 +1856,25 @@ class GoogleLiveProvider(AIProviderInterface):
             self._last_audio_out_monotonic = None
             self._hangup_fallback_wait_logged = False
 
+    def claim_buffered_interruption(self, response_id: int) -> bool:
+        """Accept caller speech once, for the generated response still draining."""
+        if (not self.long_audio_playback_enabled or not self.uses_full_duplex_barge_in()
+                or self._closing or self._closed or self._long_audio_failed
+                or self._in_audio_burst or self._hangup_after_response
+                or self._terminal_audio_cutoff_after_tool
+                or not response_id or response_id == self._locally_interrupted_response_id
+                or not (response_id == self._audio_response_id == self._playback_response_id
+                        == self._playback_completed_response_id)):
+            return False
+        self._mark_local_interruption()
+        return True
+
     async def handle_local_barge_in(self):
         if not self.long_audio_playback_enabled or self.uses_full_duplex_barge_in():
             return
+        self._mark_local_interruption()
+
+    def _mark_local_interruption(self):
         # Acknowledgment can arrive after the local flush. An old protocol
         # boundary must not commit terminal intent during that interval.
         self._locally_interrupted_response_id = self._audio_response_id
@@ -1980,13 +1996,18 @@ class GoogleLiveProvider(AIProviderInterface):
             if text:
                 try:
                     if self.on_event:
-                        await self.on_event(
-                            {
-                                "type": "CallerSpeechStarted",
-                                "call_id": self._call_id,
-                                "provider": self.provider_event_name(),
-                            }
-                        )
+                        activity = {
+                            "type": "CallerSpeechStarted",
+                            "call_id": self._call_id,
+                            "provider": self.provider_event_name(),
+                        }
+                        # Google may finish generating before local playback ends.
+                        # Bind speech evidence to this response before yielding.
+                        if (self.long_audio_playback_enabled and self.uses_full_duplex_barge_in()
+                                and not self._in_audio_burst and not content.get("interrupted")
+                                and any(ch.isalnum() for ch in text)):
+                            activity["google_drain_response_id"] = self._audio_response_id
+                        await self.on_event(activity)
                 except Exception:
                     logger.debug("Failed to emit caller speech activity", call_id=self._call_id, exc_info=True)
                 # If we armed a heuristic cleanup_after_tts fallback (no toolCall), cancel it when the
