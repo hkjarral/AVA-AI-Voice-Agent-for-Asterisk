@@ -407,10 +407,14 @@ End-to-end testing on 2026-05-09 with `llm_model: gemini-3.1-flash-live-preview`
 
 Investigation logs and timeline are captured in the [#350 / #356 verification discussion on PR #384](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/384).
 
+### Gemini 4 farewell playback
+
+Gemini 4 can request `hangup_call` while it is still sending the farewell. AVA acknowledges the tool and keeps receiving the current turn without prompting for a second goodbye. After `turnComplete`, AVA drains queued audio before disconnecting. The existing audio-idle watchdog handles a missing turn boundary. If a test call sounds clipped, compare the time of the tool request with the end of playback and confirm that the caller heard the final words.
+
 ### Greeting and post-playback echo protection
 
 For Google sessions using engine-managed input gating (including Gemini 2.5 and
-Gemini 3.8 with native full-duplex disabled), greeting input remains silence-gated
+Gemini 3.8 or 4 with native full-duplex disabled), greeting input remains silence-gated
 until caller-facing playback drains. Generation completion alone does not prove
 that buffered audio has finished playing (#849). This applies to Vertex and
 Developer API without enabling long-response playback.
@@ -470,7 +474,7 @@ Zero disables this additional guard. Increasing it can discard the beginning of
 an early reply. Accepted mid-call barge-in resumes caller input without a new
 post-playback mute. Later turns retain the existing interruption ownership.
 
-Gemini 3.8 native full-duplex deliberately keeps real caller audio flowing during
+Native full duplex on Gemini 3.8 and 4 keeps real caller audio flowing during
 and after output. Neither engine input guard applies in that mode. Other native
 continuous-input providers are unchanged. Configure the post-playback guard in
 **Advanced → Barge-in → Post-TTS Protection (ms)**.
@@ -530,8 +534,8 @@ with the validation evidence.
 
 Google Live has two interruption paths in AAVA:
 
-- **Gemini 3.8 with `full_duplex_barge_in_3_8: true`** receives real caller audio during playback and uses Google's native `serverContent.interrupted` signal. The engine flushes pending playback when that signal arrives.
-- **Other Google Live models, or 3.8 with full duplex disabled**, retain silence substitution during TTS to limit self-echo. Local fallback detection inspects the original normalized caller audio before silence substitution, matching the ExternalMedia/RTP path. This applies to Developer API and Vertex instances, including named provider aliases.
+- **Gemini 3.8 or 4 with `full_duplex_barge_in_3_8: true`** receives real caller audio during playback and uses Google's native `serverContent.interrupted` signal. The engine flushes pending playback when that signal arrives. An Asterisk `ChannelTalkingStarted` event alone can be caused by speaker echo, so it no longer clears the greeting or reply in this mode.
+- **Other Google Live models, or 3.8 and 4 with full duplex disabled**, retain silence substitution during TTS to limit self-echo. Local fallback detection inspects the original normalized caller audio before silence substitution, matching the ExternalMedia/RTP path. This applies to Developer API and Vertex instances, including named provider aliases.
 
 The local fallback honors `barge_in.enabled`, `provider_fallback_enabled`, the provider allowlist, greeting/start protection, cooldown, and media isolation. With enhanced local VAD available, it uses the existing speech criteria. With local VAD disabled, it uses the existing energy threshold and sustained-frame requirement. The fallback can inspect caller energy while provider-managed VAD is active.
 
