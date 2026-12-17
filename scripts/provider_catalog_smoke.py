@@ -243,9 +243,18 @@ async def check_deepgram_think(model, key, call_id, timeout, state):
 
     greeting_done = asyncio.Event()
     reply_done = asyncio.Event()
+    incomplete = False
 
     async def on_event(event):
+        nonlocal incomplete
         kind = event.get("type")
+        # Receiver cleanup also emits AgentAudioDone on mid-burst disconnect.
+        # Wake the current waiter to fail immediately instead of timing out.
+        if kind == "AgentAudioDone" and event.get("_handoff_complete") is False:
+            incomplete = True
+            greeting_done.set()
+            reply_done.set()
+            return
         if kind == "AgentAudioDone" and not greeting_done.is_set():
             greeting_done.set()
         elif state.get("tool_called"):
@@ -268,12 +277,16 @@ async def check_deepgram_think(model, key, call_id, timeout, state):
     try:
         await provider.start_session(call_id, {"tools": ["get_demo_code"]})
         await greeting_done.wait()
+        if incomplete:
+            raise RuntimeError("incomplete_greeting")
         if not provider._settings_acked:
             raise RuntimeError("settings_not_applied")
         await provider.websocket.send(json.dumps({
             "type": "InjectUserMessage", "content": "Use get_demo_code to tell me the demo code.",
         }))
         await reply_done.wait()
+        if incomplete:
+            raise RuntimeError("incomplete_reply")
     finally:
         await provider.stop_session()
 

@@ -295,10 +295,12 @@ async def test_new_conversation_presets_are_opt_in(smoke, monkeypatch, preset, r
 
 
 @pytest.mark.asyncio
-async def test_deepgram_think_probe_rejects_greeting_only_and_closes(smoke, monkeypatch):
+@pytest.mark.parametrize("stage", ["greeting_only", "partial_greeting", "partial_reply"])
+async def test_deepgram_think_probe_rejects_incomplete_turn_and_closes(smoke, monkeypatch, stage):
     stopped = []
+    injected = []
 
-    class GreetingOnly:
+    class IncompleteProvider:
         def __init__(self, config, llm, emit):
             self.emit = emit
             self._settings_acked = True
@@ -306,16 +308,25 @@ async def test_deepgram_think_probe_rejects_greeting_only_and_closes(smoke, monk
 
         async def start_session(self, call_id, context):
             await self.emit({"type": "AgentAudio", "data": b"hello"})
-            await self.emit({"type": "AgentAudioDone"})
+            await self.emit({"type": "AgentAudioDone", "streaming_done": True,
+                             "_handoff_complete": stage != "partial_greeting"})
 
         async def send(self, payload):
-            pass
+            injected.append(True)
+            if stage == "partial_reply":
+                reply = await self.tool_adapter.handle_tool_call_event(
+                    {"functions": [{"id": "test", "name": "get_demo_code"}]}, {}
+                )
+                await self.emit({"type": "ConversationText", "role": "assistant", "content": reply["message"]})
+                await self.emit({"type": "AgentAudio", "data": b"partial"})
+                await self.emit({"type": "AgentAudioDone", "streaming_done": True, "_handoff_complete": False})
 
         async def stop_session(self):
             stopped.append(True)
 
-    monkeypatch.setattr("src.providers.deepgram.DeepgramProvider", GreetingOnly)
+    monkeypatch.setattr("src.providers.deepgram.DeepgramProvider", IncompleteProvider)
     result = await smoke["run_one"]("deepgram_agent_luna", {"providers": {"deepgram": {"api_key": "test-key"}}}, 0.2, {})
     assert result["status"] == "FAIL"
-    assert result["error_type"] == "TimeoutError"
+    assert result["error_type"] == ("TimeoutError" if stage == "greeting_only" else "RuntimeError")
+    assert injected == ([] if stage == "partial_greeting" else [True])
     assert stopped == [True]
