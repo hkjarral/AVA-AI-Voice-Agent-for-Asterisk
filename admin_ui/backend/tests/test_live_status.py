@@ -219,11 +219,47 @@ def test_full_agent_default_reports_no_pipeline_llm_and_keeps_llm_required():
     assert local["state"] == "degraded"
 
 
-def test_pipeline_llm_tolerates_non_mapping_providers():
+def test_unresolved_pipeline_llm_provider_keeps_builtin_llm_required():
+    for providers in ([], {}, {"other_llm": {"type": "openai"}}):
+        results = _minimal_mode_results()
+        results["config"]["providers"] = providers
+        local = live_status.normalize_probe_results(results)["local_ai_server"]
+        assert local["details"]["pipeline_llm"] is None
+        assert local["state"] == "degraded"
+    # A valid external provider still drops the requirement.
+    assert live_status.normalize_probe_results(_minimal_mode_results())["local_ai_server"]["state"] == "ready"
+
+
+def _llm_for(provider_key, provider, options=None):
     results = _minimal_mode_results()
-    results["config"]["providers"] = []
-    llm = live_status.normalize_probe_results(results)["local_ai_server"]["details"]["pipeline_llm"]
-    assert (llm["provider"], llm["model"], llm["local"]) == ("native_llm", "big-model", False)
+    pipeline = results["config"]["pipelines"]["local_hybrid_ollama"]
+    pipeline["llm"] = provider_key
+    pipeline["options"] = {"llm": options or {}}
+    results["config"]["providers"] = {provider_key: provider}
+    return live_status.normalize_probe_results(results)["local_ai_server"]
+
+
+def test_untyped_local_llm_block_is_the_builtin_llm_and_types_are_normalized():
+    local = _llm_for("local_llm", {"enabled": True, "ws_url": "ws://127.0.0.1:8765"})
+    assert local["details"]["pipeline_llm"]["local"] is True
+    assert local["state"] == "degraded"
+    retyped = _llm_for("local_llm", {"type": " OpenAI ", "chat_model": "remote-model"})["details"]["pipeline_llm"]
+    assert (retyped["type"], retyped["local"], retyped["model"]) == ("openai", False, "remote-model")
+
+
+def test_pipeline_llm_limits_follow_the_selected_adapter():
+    ollama = _llm_for(
+        "ollama_llm", {"type": "ollama", "model": "llama-big", "max_tokens": 120, "num_ctx": 8192},
+        {"chat_model": "ignored", "max_completion_tokens": 999},
+    )["details"]["pipeline_llm"]
+    assert (ollama["model"], ollama["max_tokens"], ollama["context"]) == ("llama-big", 120, 8192)
+    assert _llm_for("ollama_llm", {"type": "ollama"})["details"]["pipeline_llm"]["max_tokens"] == 200
+    google = _llm_for("google_llm", {"type": "google", "llm_model": "gemini-x"}, {"max_output_tokens": 300})["details"]["pipeline_llm"]
+    assert (google["model"], google["max_tokens"], google["context"]) == ("gemini-x", 300, None)
+    minimax = _llm_for("minimax_llm", {"type": "minimax", "chat_model": "m3", "max_tokens": 90}, {"num_ctx": 4096})["details"]["pipeline_llm"]
+    assert (minimax["model"], minimax["max_tokens"], minimax["context"]) == ("m3", 90, None)
+    openai = _llm_for("openai_llm", {"type": "openai", "chat_model": "p", "max_completion_tokens": 50}, {"model": "o", "max_tokens": 70})["details"]["pipeline_llm"]
+    assert (openai["model"], openai["max_tokens"]) == ("o", 70)
 
 
 def test_platform_failed_checks_are_error_not_unreachable():
