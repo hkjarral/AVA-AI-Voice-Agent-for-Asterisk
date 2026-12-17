@@ -187,6 +187,19 @@ describe('ModelsPage Local AI status', () => {
         expect(screen.queryByText(/LOCAL_AI_MODE=full/)).not.toBeInTheDocument();
     });
 
+    it('keeps the normal LLM state and advice when another enabled pipeline needs the built-in LLM', async () => {
+        const pipeline_llm = { pipeline: 'local_hybrid', provider: 'native_llm', type: 'openai', local: false, model: 'big-model', max_tokens: 200, check: 'ok', builtin_llm_needed: true };
+        liveStatusState.current.snapshot = { ...liveStatusSnapshot(), components: { local_ai_server: {
+            ...localAIComponent, details: { ...localAIComponent.details, runtime_mode: 'minimal', pipeline_llm },
+        } } };
+        mockModelsPageApis();
+        render(<MemoryRouter><ModelsPage /></MemoryRouter>);
+
+        await waitFor(() => expect(screen.getByText('LOCAL_AI_MODE=full')).toBeInTheDocument());
+        expect(screen.queryByText('Not used')).not.toBeInTheDocument();
+        expect(screen.queryByText(/Calls use the/)).not.toBeInTheDocument();
+    });
+
     it('keeps the minimal-mode LLM advice when no pipeline LLM replaces the built-in one', async () => {
         liveStatusState.current.snapshot = liveStatusSnapshot();
         mockModelsPageApis();

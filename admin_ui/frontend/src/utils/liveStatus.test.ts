@@ -14,6 +14,7 @@ describe('pipelineLLMInUse', () => {
         expect(pipelineLLMInUse({ runtime_mode: 'minimal', pipeline_llm: null })).toBeNull();
         expect(pipelineLLMInUse({ runtime_mode: 'minimal', pipeline_llm: { ...llm, provider: 'local_llm', type: 'local', local: true } })).toBeNull();
         expect(pipelineLLMInUse(null)).toBeNull();
+        expect(pipelineLLMInUse({ runtime_mode: 'minimal', pipeline_llm: { ...llm, builtin_llm_needed: true } })).toBeNull();
     });
 });
 

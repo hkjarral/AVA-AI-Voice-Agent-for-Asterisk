@@ -143,6 +143,7 @@ def test_minimal_mode_unloaded_builtin_llm_is_not_degraded():
     assert local["details"]["pipeline_llm"] == {
         "pipeline": "local_hybrid_ollama", "provider": "native_llm", "type": "openai", "local": False,
         "model": "big-model", "max_tokens": 200, "temperature": 0.7, "context": None, "check": "ok", "error": None,
+        "builtin_llm_needed": False,
     }
 
 
@@ -217,6 +218,34 @@ def test_full_agent_default_reports_no_pipeline_llm_and_keeps_llm_required():
     local = live_status.normalize_probe_results(_example_shaped_results("openai_realtime"))["local_ai_server"]
     assert local["details"]["pipeline_llm"] is None
     assert local["state"] == "degraded"
+
+
+def _catalog(pipelines=(), agents=(), providers=()):
+    return {"state": "ready", "pipelines": list(pipelines), "agents": list(agents), "providers": list(providers)}
+
+
+def test_builtin_llm_stays_required_when_another_enabled_pipeline_or_local_agent_needs_it():
+    needs_llm = {"name": "local_only", "enabled": True, "local_components": ["stt", "llm", "tts"]}
+    local_agent = {"name": "local", "kind": "local", "full_agent": True}
+    for catalog in (
+        _catalog([needs_llm]),
+        _catalog(agents=[{"enabled": True, "route": {"kind": "provider", "provider_instance": "local"}}], providers=[local_agent]),
+    ):
+        results = _minimal_mode_results()
+        results["catalog"] = catalog
+        local = live_status.normalize_probe_results(results)["local_ai_server"]
+        assert local["details"]["pipeline_llm"]["builtin_llm_needed"] is True
+        assert local["state"] == "degraded"
+
+    # Disabled pipelines, inactive agents and an unavailable catalog do not count.
+    for catalog in (
+        _catalog([{**needs_llm, "enabled": False}]),
+        _catalog(agents=[{"enabled": False, "route": {"kind": "provider", "provider_instance": "local"}}], providers=[local_agent]),
+        {"state": "unavailable", "pipelines": [needs_llm]},
+    ):
+        results = _minimal_mode_results()
+        results["catalog"] = catalog
+        assert live_status.normalize_probe_results(results)["local_ai_server"]["state"] == "ready"
 
 
 def test_unresolved_pipeline_llm_provider_keeps_builtin_llm_required():
@@ -545,6 +574,7 @@ def test_live_status_publish_adds_pipeline_llm_to_local_ai_push(monkeypatch):
     monkeypatch.setattr(live_status.system_api, "_dotenv_value", lambda key: None)
     results = _minimal_mode_results()
     monkeypatch.setattr(live_status, "_read_pipeline_config", lambda: results["config"])
+    monkeypatch.setattr(live_status, "_read_topology_catalog", lambda: results.get("catalog"))
     hub = StatusHub()
     monkeypatch.setattr(live_status, "status_hub", hub)
     asyncio.run(hub.upsert_components({"ai_engine": component(
@@ -571,6 +601,7 @@ def _push_local(monkeypatch, results, *, details=None):
     monkeypatch.setenv("LIVE_STATUS_PUSH_TOKEN", "push-secret")
     monkeypatch.setattr(live_status.system_api, "_dotenv_value", lambda key: None)
     monkeypatch.setattr(live_status, "_read_pipeline_config", lambda: results["config"])
+    monkeypatch.setattr(live_status, "_read_topology_catalog", lambda: results.get("catalog"))
     hub = StatusHub()
     monkeypatch.setattr(live_status, "status_hub", hub)
     asyncio.run(hub.upsert_components({"ai_engine": component(
@@ -598,6 +629,14 @@ def test_live_status_publish_degrades_local_llm_pipeline_like_the_probe(monkeypa
     assert pushed["summary"] == "Local AI degraded, built-in LLM not loaded in minimal mode"
 
     assert _push_local(monkeypatch, _example_shaped_results("local_hybrid"))["state"] == "ready"
+
+
+def test_live_status_publish_keeps_llm_required_when_another_pipeline_needs_it(monkeypatch):
+    results = _minimal_mode_results()
+    results["catalog"] = _catalog([{"name": "local_only", "enabled": True, "local_components": ["llm"]}])
+    pushed = _push_local(monkeypatch, results)
+    assert pushed["details"]["pipeline_llm"]["builtin_llm_needed"] is True
+    assert pushed["state"] == "degraded"
 
 
 def test_live_status_publish_survives_pipeline_llm_failure(monkeypatch):

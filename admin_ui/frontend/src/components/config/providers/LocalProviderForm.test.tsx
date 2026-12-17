@@ -25,6 +25,12 @@ it('shows the pipeline LLM and its limits instead of the unused built-in LLM in 
   expect(screen.queryByText('phi-3-mini.gguf')).toBeNull();
 });
 
+it('keeps the built-in LLM row when another enabled pipeline needs it', async () => {
+  show({ runtime_mode: 'minimal', models, pipeline_llm: { pipeline: 'local_hybrid', provider: 'native_llm', local: false, check: 'ok', builtin_llm_needed: true } });
+  expect(await screen.findByText('phi-3-mini.gguf')).toBeTruthy();
+  expect(screen.queryByText('Pipeline: local_hybrid')).toBeNull();
+});
+
 it('keeps the built-in LLM row in full mode', async () => {
   show({ runtime_mode: 'full', models, pipeline_llm: { pipeline: 'local_hybrid', provider: 'native_llm', local: false, check: 'ok' } });
   expect(await screen.findByText('phi-3-mini.gguf')).toBeTruthy();
