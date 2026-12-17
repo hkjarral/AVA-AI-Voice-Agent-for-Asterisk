@@ -157,8 +157,11 @@ def _read_topology_catalog() -> dict | None:
 def _builtin_llm_needed(catalog: Any) -> bool:
     """Same rule as the Dashboard (localRuntimeHealth): an enabled pipeline or local full agent needs the built-in LLM."""
     if not isinstance(catalog, dict) or catalog.get("state") != "ready":
-        return False  # Usage unknown: judge by the default pipeline alone, as before.
-    rows = lambda field: [row for row in catalog.get(field) or [] if isinstance(row, dict)]  # noqa: E731
+        return True  # Usage unknown (e.g. agents DB unreadable): keep the built-in LLM required.
+
+    def rows(field):
+        return [row for row in catalog.get(field) or [] if isinstance(row, dict)]
+
     local_agents = {p.get("name") for p in rows("providers") if p.get("kind") == "local" and p.get("full_agent")}
     return any(
         p.get("enabled") is not False and "llm" in (p.get("local_components") or []) for p in rows("pipelines")
@@ -203,7 +206,7 @@ def _default_pipeline_llm(config: Any, engine_pipelines: Any, catalog: Any = Non
     context = None
     if kind == "ollama":
         model, max_tokens = first((options, provider), "model") or "llama3.2", first((options, provider), "max_tokens") or 200
-        context = first((options, provider), "num_ctx", "context_window", "context_length")
+        context = first(({**provider, **options},), "num_ctx", "context_window", "context_length")  # Adapter's merged-dict order.
     elif kind == "google":
         model, max_tokens = first((options,), "model") or provider.get("llm_model"), first((options,), "max_output_tokens")
     elif kind in {"telnyx", "telenyx", "minimax"}:
