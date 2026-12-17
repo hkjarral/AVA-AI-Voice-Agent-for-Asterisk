@@ -771,3 +771,97 @@ def test_faster_whisper_warns_once_when_a_hint_is_long_enough_to_be_trimmed(monk
     backend.transcribe_pcm16(b"\x00\x00" * 16000)
     trimmed = [r for r in caplog.records if "FASTER_WHISPER_INITIAL_PROMPT" in r.getMessage()]
     assert len(trimmed) == (1 if warns else 0)
+
+
+def test_faster_whisper_warms_up_cuda_and_preloads_a_cpu_copy(monkeypatch):
+    stt = _load("stt_backends")
+    gpu_model, cpu_model = Mock(), Mock()
+    gpu_model.transcribe.return_value = (iter([]), None)
+    whisper_model = Mock(side_effect=[gpu_model, cpu_model])
+    monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=whisper_model))
+    monkeypatch.setattr(stt, "os", SimpleNamespace(path=stt.os.path, makedirs=Mock(), getenv=stt.os.getenv))
+
+    backend = stt.FasterWhisperSTTBackend(model_size="tiny.en", device="cuda")
+
+    assert backend.initialize() is True
+    (audio,), kwargs = gpu_model.transcribe.call_args
+    assert len(audio) == 16000 and not audio.any() and kwargs["temperature"] == 0
+    cpu_kwargs = whisper_model.call_args_list[1].kwargs
+    assert (cpu_kwargs["device"], cpu_kwargs["compute_type"], cpu_kwargs["local_files_only"]) == ("cpu", "int8", True)
+    assert backend._cpu_model is cpu_model
+
+
+def test_faster_whisper_cpu_init_skips_warm_up(monkeypatch):
+    stt = _load("stt_backends")
+    whisper_model = Mock(return_value=Mock())
+    monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=whisper_model))
+    monkeypatch.setattr(stt, "os", SimpleNamespace(path=stt.os.path, makedirs=Mock(), getenv=stt.os.getenv))
+
+    backend = stt.FasterWhisperSTTBackend(model_size="tiny.en", device="cpu")
+
+    assert backend.initialize() is True
+    assert whisper_model.call_count == 1
+    backend.model.transcribe.assert_not_called()
+
+
+@pytest.mark.parametrize("error", [
+    "CUDA failed with error out of memory",
+    "cuDNN failed with status CUDNN_STATUS_ALLOC_FAILED",
+])
+def test_faster_whisper_retries_an_utterance_on_cpu_after_cuda_oom(error):
+    stt = _load("stt_backends")
+    backend = stt.FasterWhisperSTTBackend(model_size="tiny.en", device="cuda")
+    backend.model = Mock()
+    backend.model.transcribe.side_effect = RuntimeError(error)
+    backend._cpu_model = Mock()
+    backend._cpu_model.transcribe.return_value = (iter([SimpleNamespace(text=" Put me through to Priya")]), None)
+    backend._initialized, backend._device = True, "cuda"
+
+    assert backend.transcribe_pcm16(b"\x00\x00" * 16000) == "Put me through to Priya"
+    assert backend._cpu_model.transcribe.call_args.kwargs == backend.model.transcribe.call_args.kwargs
+
+
+def test_faster_whisper_oom_raised_while_reading_segments_also_falls_back():
+    stt = _load("stt_backends")
+
+    def failing_segments():
+        raise RuntimeError("CUDA failed with error out of memory")
+        yield  # pragma: no cover
+
+    backend = stt.FasterWhisperSTTBackend(model_size="tiny.en", device="cuda")
+    backend.model = Mock()
+    backend.model.transcribe.return_value = (failing_segments(), None)
+    backend._cpu_model = Mock()
+    backend._cpu_model.transcribe.return_value = ([SimpleNamespace(text="hello")], None)
+    backend._initialized, backend._device = True, "cuda"
+
+    assert backend.transcribe_pcm16(b"\x00\x00" * 16000) == "hello"
+
+
+def test_faster_whisper_loads_cpu_copy_on_demand_when_preload_failed(monkeypatch):
+    stt = _load("stt_backends")
+    cpu_model = Mock()
+    cpu_model.transcribe.return_value = ([SimpleNamespace(text="hello")], None)
+    whisper_model = Mock(return_value=cpu_model)
+    monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=whisper_model))
+    backend = stt.FasterWhisperSTTBackend(model_size="tiny.en", device="cuda")
+    backend.model = Mock()
+    backend.model.transcribe.side_effect = RuntimeError("CUDA failed with error out of memory")
+    backend._initialized, backend._device = True, "cuda"
+
+    assert backend.transcribe_pcm16(b"\x00\x00" * 16000) == "hello"
+    assert whisper_model.call_args.kwargs["device"] == "cpu"
+    assert whisper_model.call_args.kwargs["local_files_only"] is True
+
+
+@pytest.mark.parametrize("device, error", [("cuda", "some other CUDA failure"), ("cpu", "out of memory")])
+def test_faster_whisper_other_errors_do_not_fall_back(device, error):
+    stt = _load("stt_backends")
+    backend = stt.FasterWhisperSTTBackend(model_size="tiny.en", device=device)
+    backend.model = Mock()
+    backend.model.transcribe.side_effect = RuntimeError(error)
+    backend._cpu_model = Mock()
+    backend._initialized, backend._device = True, device
+
+    assert backend.transcribe_pcm16(b"\x00\x00" * 16000) == ""
+    backend._cpu_model.transcribe.assert_not_called()

@@ -1337,6 +1337,22 @@ class FasterWhisperSTTBackend:
                 self.model = WhisperModel(self.model_size, local_files_only=True, **model_options)
             
             self._initialized = True
+            self._device = device
+            if device == "cuda":
+                # Whisper pads every input to 30 s, so one pass reserves the encoder's working memory in CTranslate2's
+                # caching allocator (needs CT2_CUDA_CACHING_ALLOCATOR_CONFIG with bins big enough) before other GPU users take it.
+                try:
+                    list(self.model.transcribe(np.zeros(self.sample_rate, dtype=np.float32), beam_size=1, vad_filter=False, temperature=0)[0])
+                    logging.info("🔥 FASTER-WHISPER - CUDA warm-up done")
+                except Exception as exc:
+                    logging.warning("FASTER-WHISPER - CUDA warm-up failed: %s", exc)
+                try:
+                    # Loaded now so a mid-call CUDA out-of-memory falls back without a load delay.
+                    self._cpu_model = WhisperModel(
+                        self.model_size, device="cpu", compute_type="int8", download_root=cache_dir, local_files_only=True,
+                    )
+                except Exception as exc:
+                    logging.warning("FASTER-WHISPER - CPU fallback copy not loaded: %s", exc)
             logging.info("✅ FASTER-WHISPER - Model loaded successfully")
             return True
             
@@ -1378,7 +1394,7 @@ class FasterWhisperSTTBackend:
             
             # Transcribe the buffered audio
             # Disable VAD for telephony audio - it often filters out speech
-            segments, info = self.model.transcribe(
+            segments, info = self._transcribe(
                 self._audio_buffer,
                 language=self.language,
                 beam_size=1,  # Faster decoding
@@ -1418,7 +1434,7 @@ class FasterWhisperSTTBackend:
         
         try:
             # Transcribe remaining audio
-            segments, info = self.model.transcribe(
+            segments, info = self._transcribe(
                 self._audio_buffer,
                 language=self.language,
                 beam_size=5,  # Better quality for final
@@ -1446,6 +1462,27 @@ class FasterWhisperSTTBackend:
         self._audio_buffer = np.array([], dtype=np.float32)
         self._last_text = ""
 
+    def _transcribe(self, audio, **kwargs):
+        """Run transcribe and collect the segments; on CUDA out-of-memory retry this utterance on the CPU."""
+        try:
+            segments, info = self.model.transcribe(audio, **kwargs)
+            return list(segments), info
+        except RuntimeError as exc:
+            message = str(exc).lower()
+            if not ("out of memory" in message or "alloc_failed" in message) or getattr(self, "_device", None) != "cuda":
+                raise
+            if getattr(self, "_cpu_model", None) is None:
+                from faster_whisper import WhisperModel
+                logging.warning("⚠️ FASTER-WHISPER - CUDA out of memory, loading a CPU copy for fallback")
+                self._cpu_model = WhisperModel(
+                    self.model_size, device="cpu", compute_type="int8",
+                    download_root=os.path.join("/app", "models", "stt", "faster_whisper_cache"),
+                    local_files_only=True,
+                )
+            logging.warning("⚠️ FASTER-WHISPER - CUDA out of memory, transcribing this utterance on the CPU")
+            segments, info = self._cpu_model.transcribe(audio, **kwargs)
+            return list(segments), info
+
     def transcribe_pcm16(
         self, pcm16_audio: bytes, language: Optional[str] = None, *, raise_on_error: bool = False
     ) -> str:
@@ -1470,7 +1507,7 @@ class FasterWhisperSTTBackend:
             configured_language = (self.language or "").strip().lower()
             effective_language = requested_language or configured_language
             model_language = None if not effective_language or effective_language == "auto" else effective_language
-            segments, _info = self.model.transcribe(
+            segments, _info = self._transcribe(
                 float_samples,
                 language=model_language,
                 beam_size=1,

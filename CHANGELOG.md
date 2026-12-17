@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Stop Faster-Whisper on CUDA from returning empty transcripts when the GPU runs out of memory mid-call. After a CUDA load Local AI runs a short warm-up and keeps a CPU copy, and an utterance that hits CUDA out of memory (or a cuBLAS/cuDNN allocation failure) is transcribed on the CPU instead. `CT2_CUDA_CACHING_ALLOCATOR_CONFIG` is documented for keeping the encoder buffers on a shared GPU.
+
 - Show the packaged Admin build, checkout, release lookup failures and CLI update results separately. Add an isolated Docker startup check to `agent doctor` and disable unsafe update actions when status is unavailable (#1043).
 - Correct the Vertex Gemini 2.5 Live retirement date to March 31, 2027 in the shared catalog and Admin UI. Document upcoming OpenAI and Fish Audio migrations without changing saved models.
 
