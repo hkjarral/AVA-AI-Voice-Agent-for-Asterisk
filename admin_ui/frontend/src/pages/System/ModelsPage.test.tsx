@@ -172,6 +172,30 @@ describe('ModelsPage Local AI status', () => {
         expect(screen.getAllByText('en_US-lessac-medium.onnx').length).toBeGreaterThan(0);
     });
 
+    it('shows the pipeline LLM and its limits instead of a warning when minimal mode leaves the built-in LLM unloaded', async () => {
+        const loaded = { ...localAIComponent.details.models, stt: { ...localAIComponent.details.models.stt, loaded: true }, tts: { ...localAIComponent.details.models.tts, loaded: true } };
+        const pipeline_llm = { pipeline: 'local_hybrid', provider: 'native_llm', type: 'openai', local: false, model: 'big-model', max_tokens: 200, context: null, check: 'ok' };
+        liveStatusState.current.snapshot = { ...liveStatusSnapshot(), components: { local_ai_server: {
+            ...localAIComponent, state: 'ready', warnings: [], details: { ...localAIComponent.details, runtime_mode: 'minimal', config: { runtime_mode: 'minimal' }, models: loaded, pipeline_llm },
+        } } };
+        mockModelsPageApis();
+        render(<MemoryRouter><ModelsPage /></MemoryRouter>);
+
+        await waitFor(() => expect(screen.getByText(/Calls use the/)).toHaveTextContent('Calls use the native_llm LLM of pipeline local_hybrid: big-model · max 200 tokens · context is set on the LLM server. Passed the AI Engine pipeline check.'));
+        expect(screen.getAllByText('Not used').length).toBeGreaterThan(0);
+        expect(screen.queryByText(/Local AI Server is reachable but degraded/i)).not.toBeInTheDocument();
+        expect(screen.queryByText(/LOCAL_AI_MODE=full/)).not.toBeInTheDocument();
+    });
+
+    it('keeps the minimal-mode LLM advice when no pipeline LLM replaces the built-in one', async () => {
+        liveStatusState.current.snapshot = liveStatusSnapshot();
+        mockModelsPageApis();
+        render(<MemoryRouter><ModelsPage /></MemoryRouter>);
+
+        await waitFor(() => expect(screen.getByText('LOCAL_AI_MODE=full')).toBeInTheDocument());
+        expect(screen.queryByText('Not used')).not.toBeInTheDocument();
+    });
+
     it.each(['stale', 'expired'])('uses current health instead of a %s failure, including stream updates', async (freshness) => {
         const failed = { ...localAIComponent, state: 'unreachable', freshness };
         liveStatusState.current.snapshot = {
