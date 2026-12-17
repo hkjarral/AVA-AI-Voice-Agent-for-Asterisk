@@ -25,7 +25,7 @@ from urllib.parse import urlparse
 from src.utils.diagnostic_paths import DEFAULT_DIAGNOSTIC_TAP_DIR
 from src.media_transport_capabilities import supports_media_websocket, resolve_media_websocket_control
 from src.fish_audio_url import validate_fish_audio_base_url, validate_fish_audio_ws_url
-from src.utils.provider_catalog import provider_default, provider_voice_ids
+from src.utils.provider_catalog import GOOGLE_FAST_LIVE_MODELS, provider_default, provider_voice_ids
 
 # Import configuration helpers (AAVA-40 refactor)
 from src.config.loaders import resolve_config_path, load_yaml_with_env_expansion, load_yaml_with_local_override
@@ -646,7 +646,7 @@ class GoogleProviderConfig(CloudConnectionConfig, ProviderSettingsModel):
     vad_start_of_speech_sensitivity: Optional[str] = Field(default="START_SENSITIVITY_HIGH")
     vad_prefix_padding_ms: int = Field(default=20, ge=0)
     vad_silence_duration_ms: int = Field(default=500, ge=0)
-    # Gemini 3.8 and 4 Live share the original server-side VAD switch.
+    # Gemini 3.8 Live, Gemini 4 Live and Gemini Live 1 share this server-side VAD switch.
     # Disable to restore the legacy silence-gated behavior without changing 2.5.
     full_duplex_barge_in_3_8: bool = Field(default=True)
 
@@ -716,11 +716,12 @@ class GoogleProviderConfig(CloudConnectionConfig, ProviderSettingsModel):
     @model_validator(mode="after")
     def validate_google_live_mode(self):
         # Validate at Admin save and engine load, before a call needs this provider.
-        if self.llm_model.strip().removeprefix("models/") == "gemini-4-live":
+        fast_model = GOOGLE_FAST_LIVE_MODELS.get(self.llm_model.strip().removeprefix("models/"))
+        if fast_model:
             if self.use_vertex_ai:
-                raise ValueError("Gemini 4 Live is qualified only for the Developer API")
+                raise ValueError(f"{fast_model} is qualified only for the Developer API")
             if self.thinking_level:
-                raise ValueError("Gemini 4 Live supports fast mode only in AVA. Omit thinking_level.")
+                raise ValueError(f"{fast_model} supports fast mode only in AVA. Omit thinking_level.")
             self.response_modalities = "audio"
         return self
 

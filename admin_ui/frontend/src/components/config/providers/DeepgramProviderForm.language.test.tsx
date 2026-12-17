@@ -235,3 +235,27 @@ describe('Deepgram opt-in Flux TTS surface', () => {
         expect(onChange).not.toHaveBeenCalled();
     });
 });
+
+
+describe('Deepgram managed Think models', () => {
+    it('offers the new models with the published Deepgram pricing tiers', () => {
+        const onChange = vi.fn();
+        render(<DeepgramProviderForm config={{ think_model: 'gpt-5.6-luna' }} onChange={onChange} />);
+        const think = screen.getByLabelText('Managed Reasoning Model');
+        expect(think).toHaveValue('gpt-5.6-luna');
+        expect(screen.getByRole('option', { name: 'gpt-6-luna (Standard)' })).toBeEnabled();
+        expect(screen.getByRole('option', { name: 'gpt-6.1-terra (Advanced)' })).toBeEnabled();
+        expect(onChange).not.toHaveBeenCalled();
+        fireEvent.change(think, { target: { value: 'gpt-6-luna' } });
+        expect(onChange).toHaveBeenLastCalledWith({ think_model: 'gpt-6-luna' });
+        fireEvent.change(think, { target: { value: 'gpt-6.1-terra' } });
+        expect(onChange).toHaveBeenLastCalledWith({ think_model: 'gpt-6.1-terra' });
+    });
+
+    it.each(['gpt-4o-mini', 'customer-existing-think'])('preserves saved %s without migration', think_model => {
+        const onChange = vi.fn();
+        render(<DeepgramProviderForm config={{ think_model }} onChange={onChange} />);
+        expect(screen.getByLabelText('Managed Reasoning Model')).toHaveValue(think_model);
+        expect(onChange).not.toHaveBeenCalled();
+    });
+});

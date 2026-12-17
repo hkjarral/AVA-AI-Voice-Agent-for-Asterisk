@@ -234,3 +234,34 @@ def test_cli_component_override_reports_exact_prerequisites_without_requests(smo
     assert report["prerequisites"][0]["credential_source"] == "api_key_env"
     assert report["prerequisites"][0]["status"] == "READY"
     assert "private-component-key" not in output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preset,role,model", [
+    ("google_live_1", "google_live", "gemini-live-1"),
+    ("deepgram_agent_luna", "deepgram", "gpt-6-luna"),
+    ("deepgram_agent_terra", "deepgram", "gpt-6.1-terra"),
+])
+async def test_new_conversation_presets_are_opt_in(smoke, monkeypatch, preset, role, model):
+    assert preset in smoke["OPTIONAL_TESTS"] and preset not in smoke["TESTS"]
+    observed = []
+
+    class FakeProvider:
+        def __init__(self, config, *args):
+            observed.append((config.api_key, config.llm_model if role == "google_live" else config.think_model))
+            self.emit = args[-1]
+            self._setup_complete = self._settings_acked = True
+            self._ack_event = None
+
+        async def start_session(self, call_id, context):
+            await self.emit({"type": "AgentAudio", "data": b"hello"})
+
+        async def stop_session(self):
+            pass
+
+    monkeypatch.setattr("src.providers.deepgram.DeepgramProvider", FakeProvider)
+    monkeypatch.setattr("src.providers.google_live.GoogleLiveProvider", FakeProvider)
+    result = await smoke["run_one"](preset, {"providers": {role: {"api_key": "test-key"}}}, 2, {})
+    assert result["status"] == "PASS"
+    assert result["model"] == model
+    assert observed == [("test-key", model)]

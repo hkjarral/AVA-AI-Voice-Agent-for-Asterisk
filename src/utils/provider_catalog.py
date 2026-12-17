@@ -10,6 +10,13 @@ from typing import Any
 
 _CATALOG = json.loads(Path(__file__).with_suffix('.json').read_text(encoding='utf-8'))
 
+# Fast-mode conversational models share the Developer API tool and turn lifecycle.
+GOOGLE_FAST_LIVE_MODELS = {
+    "gemini-4-live": "Gemini 4 Live",
+    "gemini-live-1": "Gemini Live 1",
+}
+
+
 def provider_catalog() -> dict[str, Any]:
     return deepcopy(_CATALOG)
 

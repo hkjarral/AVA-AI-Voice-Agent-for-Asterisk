@@ -416,15 +416,16 @@ def test_wizard_openai_defaults_only_on_creation(install, options, key, field, e
         path.write_text(yaml.safe_dump(local))
 
 
-def test_google_live_4_wizard_requires_opt_in_and_preserves_saved_model(install, monkeypatch):
+@pytest.mark.parametrize("model", ["gemini-4-live", "gemini-live-1"])
+def test_google_live_wizard_requires_opt_in_and_preserves_saved_model(install, monkeypatch, model):
     from src.config import GoogleProviderConfig
     from src.utils.provider_catalog import provider_default
 
     client, root = install
     default = provider_default("google_live", "llm_model")
     assert wizard.GOOGLE_LIVE_DEFAULT_MODEL == default == "gemini-3.8-live"
-    monkeypatch.setattr(wizard, "_discover_google_live_model", AsyncMock(side_effect=["gemini-4-live", default]))
-    for expected in (default, "gemini-4-live"):
+    monkeypatch.setattr(wizard, "_discover_google_live_model", AsyncMock(side_effect=[model, default]))
+    for expected in (default, model):
         if expected != default:
             path = root / "config/ai-agent.local.yaml"
             local = yaml.safe_load(path.read_text())

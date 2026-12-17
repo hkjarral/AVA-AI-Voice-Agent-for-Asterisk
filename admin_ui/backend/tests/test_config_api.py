@@ -939,3 +939,41 @@ def test_saved_greeting_controls_round_trip_without_inserting_defaults(monkeypat
         config.persist_config_content(yaml.safe_dump(parsed, sort_keys=False))
         parsed = yaml.safe_load(writes[-1])
         assert {key: parsed["streaming"][key] for key in keys if key in parsed["streaming"]} == greeting
+
+
+@pytest.mark.parametrize("provider,field,model", [
+    ("deepgram", "think_model", "gpt-6-luna"),
+    ("deepgram", "think_model", "gpt-6.1-terra"),
+    ("google_live", "llm_model", "gemini-live-1"),
+    ("google_live", "llm_model", "models/gemini-live-1"),
+])
+def test_conversation_model_save_preserves_explicit_model_and_existing_pin(monkeypatch, provider, field, model):
+    parsed = yaml.safe_load(Path(config.settings.CONFIG_PATH).read_text())
+    parsed["providers"]["new_agent"] = {"type": provider, field: model}
+    parsed["providers"]["deepgram"]["think_model"] = "gpt-4o-mini"
+    original = deepcopy(parsed["providers"])
+    monkeypatch.setattr(config, "_migrate_inline_provider_secrets", lambda _cfg: False)
+    monkeypatch.setattr(config, "_assert_in_use_audio_profiles_unchanged", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(config, "_read_merged_config_dict", lambda: deepcopy(parsed))
+    monkeypatch.setattr(config, "_read_base_config_dict", lambda: {})
+    written = []
+    monkeypatch.setattr(config, "_write_local_config", lambda content, **kwargs: written.append(content))
+    config.persist_config_content(yaml.safe_dump(parsed, sort_keys=False))
+    saved = yaml.safe_load(written[0])
+    assert saved["providers"] == original
+    config._validate_ai_agent_config(yaml.safe_dump(saved))
+
+
+@pytest.mark.parametrize("options", [
+    {"use_vertex_ai": True},
+    {"thinking_level": "low"},
+])
+def test_google_live1_save_rejects_unqualified_api_or_mode(options):
+    parsed = yaml.safe_load(Path(config.settings.CONFIG_PATH).read_text())
+    parsed["providers"]["new_google"] = {
+        "type": "google_live", "llm_model": "models/gemini-live-1", **options,
+    }
+    with pytest.raises(HTTPException) as caught:
+        config._validate_ai_agent_config(yaml.safe_dump(parsed))
+    assert caught.value.status_code == 400
+    assert "providers.new_google" in str(caught.value.detail)

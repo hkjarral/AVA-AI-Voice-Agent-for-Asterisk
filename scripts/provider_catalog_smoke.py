@@ -52,6 +52,7 @@ TESTS = (
 )
 OPTIONAL_TESTS = (
     "openai_sol_llm", "openai_astra_llm", "google_llm", "google_live_4",
+    "google_live_1", "deepgram_agent_luna", "deepgram_agent_terra",
     "elevenlabs_v3_tts", "elevenlabs_v4_tts", "elevenlabs_v4_turbo_tts",
 )
 
@@ -104,7 +105,7 @@ def credential_spec(name):
         return ("google_live", "google_llm", "google"), ("GOOGLE_API_KEY", "GOOGLE_LIVE_API_KEY")
     if name.startswith("elevenlabs_"):
         return ("elevenlabs_tts", "elevenlabs"), ("ELEVENLABS_API_KEY",)
-    if name == "deepgram_agent":
+    if name.startswith("deepgram_agent"):
         return ("deepgram",), ("DEEPGRAM_API_KEY",)
     if name == "deepgram_flux_tts":
         return ("deepgram_tts", "deepgram"), ("DEEPGRAM_API_KEY",)
@@ -289,9 +290,14 @@ async def run_one(name, config, timeout, cache, component=None):
                 state.update(model="flux-haley-en", voice="flux-haley-en")
                 adapter = DeepgramTTSAdapter("deepgram_tts", None, DeepgramProviderConfig(api_key=key, tts_model=state["model"], tts_version="v2"), {"timeout_sec": timeout})
                 await collect_tts(adapter, call_id, state)
-            elif name == "deepgram_agent":
+            elif name.startswith("deepgram_agent"):
                 from src.providers.deepgram import DeepgramProvider
-                state.update(model=provider_default("deepgram", "think_model"), voice="flux-haley-en")
+                think_model = {
+                    "deepgram_agent": provider_default("deepgram", "think_model"),
+                    "deepgram_agent_luna": "gpt-6-luna",
+                    "deepgram_agent_terra": "gpt-6.1-terra",
+                }[name]
+                state.update(model=think_model, voice="flux-haley-en")
                 ready = asyncio.Event()
                 async def on_event(event):
                     if event.get("type") == "AgentAudio" and event.get("data"):
@@ -313,6 +319,7 @@ async def run_one(name, config, timeout, cache, component=None):
                     "google_live": "gemini-3.8-live",
                     "google_live_thinking": "gemini-3.8-live-extended-thinking",
                     "google_live_4": "gemini-4-live",
+                    "google_live_1": "gemini-live-1",
                 }[name]
                 state["voice"] = "Aoede"
                 async def on_event(event):

@@ -391,6 +391,7 @@
       "sources": [
         "https://aistudio.google.com/docs/live-api/capabilities",
         "https://aistudio.google.com/docs/models/gemini-4-live",
+        "https://aistudio.google.com/docs/changelog#12-16-2026",
         "https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-8-live",
         "https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/2-5-flash-live-api",
         "https://docs.cloud.google.com/gemini/platform/models/model-versions"
@@ -409,6 +410,11 @@
           {
             "id": "gemini-4-live",
             "label": "Gemini 4 Live (fast mode)",
+            "api": "developer"
+          },
+          {
+            "id": "gemini-live-1",
+            "label": "Gemini Live 1 (GA, fast mode)",
             "api": "developer"
           },
           {
@@ -746,7 +752,8 @@
         "https://developers.deepgram.com/docs/tts-models",
         "https://developers.deepgram.com/docs/voice-agent-tts-models",
         "https://developers.deepgram.com/docs/flux-tts/voices",
-        "https://developers.deepgram.com/docs/voice-agent-llm-models"
+        "https://developers.deepgram.com/docs/voice-agent-llm-models",
+        "https://developers.deepgram.com/changelog/2026/12/8"
       ],
       "defaults": {
         "model": "nova-3",
@@ -782,6 +789,16 @@
             "id": "gpt-5.6-luna",
             "label": "gpt-5.6-luna",
             "assistant_note": "Voice agent thinking model run by Deepgram."
+          },
+          {
+            "id": "gpt-6-luna",
+            "label": "gpt-6-luna (Standard)",
+            "assistant_note": "Deepgram-managed Voice Agent thinking model (Standard tier)."
+          },
+          {
+            "id": "gpt-6.1-terra",
+            "label": "gpt-6.1-terra (Advanced)",
+            "assistant_note": "Deepgram-managed Voice Agent thinking model (Advanced tier)."
           },
           {
             "id": "gpt-5.6-terra",
