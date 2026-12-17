@@ -131,6 +131,7 @@ def _minimal_mode_results(*, tts_loaded=True, runtime_mode="minimal"):
             },
         },
     }
+    results["catalog"] = {"state": "ready", "pipelines": [], "agents": [], "providers": []}
     return results
 
 
@@ -237,15 +238,22 @@ def test_builtin_llm_stays_required_when_another_enabled_pipeline_or_local_agent
         assert local["details"]["pipeline_llm"]["builtin_llm_needed"] is True
         assert local["state"] == "degraded"
 
-    # Disabled pipelines, inactive agents and an unavailable catalog do not count.
+    # Disabled pipelines and inactive agents do not count.
     for catalog in (
         _catalog([{**needs_llm, "enabled": False}]),
         _catalog(agents=[{"enabled": False, "route": {"kind": "provider", "provider_instance": "local"}}], providers=[local_agent]),
-        {"state": "unavailable", "pipelines": [needs_llm]},
     ):
         results = _minimal_mode_results()
         results["catalog"] = catalog
         assert live_status.normalize_probe_results(results)["local_ai_server"]["state"] == "ready"
+
+    # An unreadable catalog (e.g. a locked agents DB) keeps the built-in LLM required.
+    for catalog in ({"state": "unavailable", "pipelines": [], "agents": [], "providers": []}, None):
+        results = _minimal_mode_results()
+        results["catalog"] = catalog
+        local = live_status.normalize_probe_results(results)["local_ai_server"]
+        assert local["details"]["pipeline_llm"]["builtin_llm_needed"] is True
+        assert local["state"] == "degraded"
 
 
 def test_unresolved_pipeline_llm_provider_keeps_builtin_llm_required():
@@ -283,6 +291,9 @@ def test_pipeline_llm_limits_follow_the_selected_adapter():
     )["details"]["pipeline_llm"]
     assert (ollama["model"], ollama["max_tokens"], ollama["context"]) == ("llama-big", 120, 8192)
     assert _llm_for("ollama_llm", {"type": "ollama"})["details"]["pipeline_llm"]["max_tokens"] == 200
+    # The adapter reads num_ctx before context_window on the merged provider + options dict.
+    assert _llm_for("ollama_llm", {"type": "ollama", "num_ctx": 8192}, {"context_window": 2048})["details"]["pipeline_llm"]["context"] == 8192
+    assert _llm_for("ollama_llm", {"type": "ollama", "num_ctx": 8192}, {"num_ctx": 4096})["details"]["pipeline_llm"]["context"] == 4096
     google = _llm_for("google_llm", {"type": "google", "llm_model": "gemini-x"}, {"max_output_tokens": 300})["details"]["pipeline_llm"]
     assert (google["model"], google["max_tokens"], google["context"]) == ("gemini-x", 300, None)
     minimax = _llm_for("minimax_llm", {"type": "minimax", "chat_model": "m3", "max_tokens": 90}, {"num_ctx": 4096})["details"]["pipeline_llm"]

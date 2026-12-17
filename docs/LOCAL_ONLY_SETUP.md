@@ -728,7 +728,7 @@ The `local_ai_server` runtime mode controls which components are preloaded at st
 
 Set explicitly in `.env` to override: `LOCAL_AI_MODE=full`
 
-In `minimal` mode the Admin UI does not count the unloaded built-in LLM as a fault when the default pipeline uses another LLM; STT or TTS failures, or a default route that needs the built-in LLM, still show as degraded. If the default pipeline uses its own LLM (for example an OpenAI-compatible `llama-server` or Ollama), Models and Dashboard show that LLM with its model, reply limit and context, and mark the built-in LLM as not used. Keep `minimal` in that setup: `full` would load a second model that calls do not use.
+In `minimal` mode the Admin UI does not count the unloaded built-in LLM as a fault when the default pipeline uses another LLM; STT or TTS failures, or a default route that needs the built-in LLM, still show as degraded. If the default pipeline uses its own LLM (for example an OpenAI-compatible `llama-server` or Ollama), Models and Dashboard show that LLM with its model, reply limit and context, and mark the built-in LLM as not used. Keep `minimal` in that setup: `full` would load a second model that calls do not use. An enabled pipeline whose LLM is the built-in `local_llm` (such as the stock `local_only` example) keeps the built-in LLM required; remove that pipeline or set `enabled: false` if it is not used.
 
 ---
 
