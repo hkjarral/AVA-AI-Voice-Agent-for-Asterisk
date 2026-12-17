@@ -375,3 +375,60 @@ async def test_google_validate_key_route_separates_403_access_denied(monkeypatch
     )
     assert result["valid"] is False
     assert result["error"] == "API key not authorized for this project"
+
+def test_live1_is_discovered_without_replacing_default():
+    models = [
+        {"name": "models/gemini-live-1", "supportedGenerationMethods": ["bidiGenerateContent"]},
+    ]
+    result = build_google_key_validation_result(models)
+    assert result["available_models"] == ["gemini-live-1"]
+    assert result["selected_model"] == GOOGLE_LIVE_DEFAULT_MODEL
+    assert "explicit" in result["warning"]
+    assert select_google_live_model(["gemini-live-1", GOOGLE_LIVE_DEFAULT_MODEL]) == GOOGLE_LIVE_DEFAULT_MODEL
+
+
+@pytest.mark.parametrize("name", [
+    "gemini-live-duplex-1", "gemini-4-live-translate",
+    "gemini-transcribe-live-1", "unrecognized-future-live-model",
+])
+def test_discovery_rejects_other_live_workflows(name):
+    assert extract_google_live_models([
+        {"name": "models/" + name, "supportedGenerationMethods": ["bidiGenerateContent"]}
+    ]) == []
+    assert select_google_live_model([name]) is None
+
+
+def test_developer_api_discovery_excludes_vertex_models_and_keeps_extended_opt_in():
+    models = [
+        {"name": "models/" + model, "supportedGenerationMethods": ["bidiGenerateContent"]}
+        for model in ("gemini-live-2.5-flash-native-audio", "gemini-3.8-live-extended-thinking")
+    ]
+    result = build_google_key_validation_result(models)
+    assert result["available_models"] == ["gemini-3.8-live-extended-thinking"]
+    assert result["selected_model"] == GOOGLE_LIVE_DEFAULT_MODEL
+    assert "explicit" in result["warning"]
+
+
+def test_live1_requires_bidi_and_discovery_deduplicates():
+    live = {"name": "models/gemini-live-1", "supportedGenerationMethods": ["bidiGenerateContent"]}
+    assert extract_google_live_models([live, live]) == ["gemini-live-1"]
+    assert extract_google_live_models([
+        {"name": "models/gemini-live-1", "supportedGenerationMethods": ["generateContent"]}
+    ]) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("names,expected", [
+    (["gemini-live-1"], None),
+    (["gemini-4-live", "gemini-live-1"], None),
+    (["gemini-live-1", "gemini-3.8-live"], GOOGLE_LIVE_DEFAULT_MODEL),
+    (["gemini-live-duplex-1", "gemini-transcribe-live-1"], None),
+])
+async def test_wizard_does_not_opt_in_to_new_live_models(monkeypatch, names, expected):
+    wizard = _load_wizard_module(monkeypatch)
+    response = _FakeGoogleResponse(200, {"models": [
+        {"name": "models/" + name, "supportedGenerationMethods": ["bidiGenerateContent"]}
+        for name in names
+    ]})
+    monkeypatch.setattr(wizard.httpx, "AsyncClient", _fake_async_client_for(response))
+    assert await wizard._discover_google_live_model("AIza-test-key") == expected

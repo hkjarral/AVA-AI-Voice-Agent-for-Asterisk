@@ -118,7 +118,9 @@ def _private_provider(engine, name, kind, context, output):
             await simulated_realtime_tool(kind, event, send, output, allowed)
 
     class BrowserGoogle(GoogleLiveProvider):
-        async def _handle_tool_call(self, event):
+        async def _handle_tool_call(self, event, *, audio_origin=None):
+            # The scheduler supplies the farewell origin for hangup. Browser
+            # tests only simulate the result and never drain or end a PBX call.
             await simulated_realtime_tool(kind, event, self._send_message, output, allowed)
 
     template = engine.providers.get(name)

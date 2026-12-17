@@ -5,6 +5,19 @@ Verified against the official sources recorded in
 2026-11-23. The catalog describes implemented choices, not account entitlement
 or proof of telephone-call quality.
 
+## Opt-in conversation models added December 16, 2026
+
+- [Gemini Live 1](https://aistudio.google.com/docs/changelog#12-16-2026) uses the Developer API in fast mode. See [Google setup](Provider-Google-Setup.md) for configuration, limitations and rollback. The default remains `gemini-3.8-live`.
+- [Deepgram Voice Agent](https://developers.deepgram.com/changelog/2026/12/8) adds `gpt-6-luna` and `gpt-6.1-terra` as managed Think options. See [Deepgram setup](Provider-Deepgram-Setup.md) for tiers and tool verification. The default remains `gpt-4o-mini`.
+
+Check credential availability from the engine environment with
+`python scripts/provider_catalog_smoke.py --providers google_live_1,deepgram_agent_luna,deepgram_agent_terra`.
+Add `--run` only for billable requests. These presets check Google session setup
+and require a Deepgram greeting, a synthetic client-side function, its expected
+result in the agent transcript and completed reply audio. The probe exposes
+no operator tools. Verify interruption and farewell playback on real calls
+before production rollout.
+
 ## Lifecycle review on December 16, 2026
 
 The Vertex model `gemini-live-2.5-flash-native-audio` retires on **March 31,
@@ -244,6 +257,8 @@ until acceptance. Archive raw evidence before analyzing failures.
 | OpenAI modular Realtime TTS | Several short and long replies, exact script pronunciation, interrupt during synthesis, caller hangup during a reply, then a second call; no old audio or socket retained. Compare 8 kHz and the deployment's wideband profile. |
 | Deepgram Flux TTS, full and modular | Select matching language/version/voice, verify greeting and several turns, barge-in, farewell and cleanup; include one non-English call where available. |
 | Deepgram multilingual Flux STT | Switch between configured hint languages during one call; confirm final transcript and end-of-turn behavior. |
+| Deepgram managed Luna and Terra | Keep recognition and voice fixed. Check a generated answer, a permitted tool result, a second answer and hangup for each model. |
+| Gemini Live 1 fast mode | Check greeting and voice, interrupt a reply, exercise a permitted tool and listen through the farewell. Confirm one hangup and no pending session. |
 | Google 3.8 standard | Conversation, greeting drain, interruption, transfer/tool flow and hangup on the actual transport. |
 | Google Extended Thinking | Tool-free test with intermediate speech, a slower answer and interruption; no premature turn completion. Separately verify blocking-tool configuration is rejected before a call is admitted. |
 | New LLM/default Think model | At least one permitted tool call and multi-turn history; no reasoning text is spoken. |

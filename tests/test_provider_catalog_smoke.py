@@ -234,3 +234,99 @@ def test_cli_component_override_reports_exact_prerequisites_without_requests(smo
     assert report["prerequisites"][0]["credential_source"] == "api_key_env"
     assert report["prerequisites"][0]["status"] == "READY"
     assert "private-component-key" not in output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preset,role,model", [
+    ("google_live_1", "google_live", "gemini-live-1"),
+    ("deepgram_agent_luna", "deepgram", "gpt-6-luna"),
+    ("deepgram_agent_terra", "deepgram", "gpt-6.1-terra"),
+])
+async def test_new_conversation_presets_are_opt_in(smoke, monkeypatch, preset, role, model):
+    assert preset in smoke["OPTIONAL_TESTS"] and preset not in smoke["TESTS"]
+    observed = []
+
+    class FakeProvider:
+        def __init__(self, config, *args):
+            observed.append((config.api_key, config.llm_model if role == "google_live" else config.think_model))
+            self.emit = args[-1]
+            self._setup_complete = self._settings_acked = True
+            self.websocket = self
+
+        async def start_session(self, call_id, context):
+            if role == "deepgram":
+                assert self.tool_adapter.registry is None
+                assert self.tool_adapter.get_tools_config(context["tools"])[0]["name"] == "get_demo_code"
+                await self.emit({"type": "AgentAudio", "data": b"hello"})
+                await self.emit({"type": "AgentAudioDone"})
+
+        async def send(self, payload):
+            assert json.loads(payload)["type"] == "InjectUserMessage"
+            reply = await self.tool_adapter.handle_tool_call_event(
+                {"functions": [{"id": "test", "name": "get_demo_code"}]}, {}
+            )
+            # Exercise the real adapter's result filtering before synthesizing
+            # the assistant transcript. Unknown result fields are stripped.
+            sent = []
+
+            async def capture(message):
+                sent.append(json.loads(message))
+
+            await self.tool_adapter.send_tool_result(reply, {"websocket": SimpleNamespace(send=capture)})
+            assert sent[0]["id"] == "test"
+            spoken = json.loads(sent[0]["content"])["message"]
+            await self.emit({"type": "ConversationText", "role": "assistant", "content": spoken})
+            await self.emit({"type": "AgentAudio", "data": b"reply audio"})
+            await self.emit({"type": "AgentAudioDone"})
+
+        async def stop_session(self):
+            pass
+
+    monkeypatch.setattr("src.providers.deepgram.DeepgramProvider", FakeProvider)
+    monkeypatch.setattr("src.providers.google_live.GoogleLiveProvider", FakeProvider)
+    result = await smoke["run_one"](preset, {"providers": {role: {"api_key": "test-key"}}}, 2, {})
+    assert result["status"] == "PASS"
+    assert result["model"] == model
+    assert observed == [("test-key", model)]
+    if role == "deepgram":
+        assert result["audio_bytes"] == len(b"reply audio")
+        assert result["tool_called"] and result["result_confirmed"]
+        assert "Orchid" not in json.dumps(result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["greeting_only", "partial_greeting", "partial_reply"])
+async def test_deepgram_think_probe_rejects_incomplete_turn_and_closes(smoke, monkeypatch, stage):
+    stopped = []
+    injected = []
+
+    class IncompleteProvider:
+        def __init__(self, config, llm, emit):
+            self.emit = emit
+            self._settings_acked = True
+            self.websocket = self
+
+        async def start_session(self, call_id, context):
+            await self.emit({"type": "AgentAudio", "data": b"hello"})
+            await self.emit({"type": "AgentAudioDone", "streaming_done": True,
+                             "_handoff_complete": stage != "partial_greeting"})
+
+        async def send(self, payload):
+            injected.append(True)
+            if stage == "partial_reply":
+                reply = await self.tool_adapter.handle_tool_call_event(
+                    {"functions": [{"id": "test", "name": "get_demo_code"}]}, {}
+                )
+                await self.emit({"type": "ConversationText", "role": "assistant", "content": reply["message"]})
+                await self.emit({"type": "AgentAudio", "data": b"partial"})
+                await self.emit({"type": "AgentAudioDone", "streaming_done": True, "_handoff_complete": False})
+
+        async def stop_session(self):
+            stopped.append(True)
+
+    monkeypatch.setattr("src.providers.deepgram.DeepgramProvider", IncompleteProvider)
+    result = await smoke["run_one"]("deepgram_agent_luna", {"providers": {"deepgram": {"api_key": "test-key"}}}, 0.2, {})
+    assert result["status"] == "FAIL"
+    assert result["error_type"] == ("TimeoutError" if stage == "greeting_only" else "RuntimeError")
+    assert injected == ([] if stage == "partial_greeting" else [True])
+    assert stopped == [True]

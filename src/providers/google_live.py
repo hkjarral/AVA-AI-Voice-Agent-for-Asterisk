@@ -49,7 +49,7 @@ from .realtime_stage import NativeAudioTurn
 from .base import AIProviderInterface, ProviderCapabilities
 from src.core.transcript_log import append_history
 from ..utils.voice_catalog import known_voice_map
-from ..utils.provider_catalog import provider_default
+from ..utils.provider_catalog import GOOGLE_FAST_LIVE_MODELS, provider_default
 from ..audio import (
     convert_pcm16le_to_target_format,
     mulaw_to_pcm16le,
@@ -177,9 +177,9 @@ class GoogleLiveProvider(AIProviderInterface):
     DEFAULT_LIVE_MODEL = provider_default("google_live", "llm_model")
     GEMINI_3_8_LIVE_MODEL = "gemini-3.8-live"
     GEMINI_3_8_THINKING_MODEL = "gemini-3.8-live-extended-thinking"
-    GEMINI_4_LIVE_MODEL = "gemini-4-live"
+    FAST_LIVE_MODELS = frozenset(GOOGLE_FAST_LIVE_MODELS)
     # Explicit model IDs only. Translate and future variants have different protocols.
-    DUPLEX_LIVE_MODELS = frozenset({GEMINI_3_8_LIVE_MODEL, GEMINI_3_8_THINKING_MODEL, GEMINI_4_LIVE_MODEL})
+    DUPLEX_LIVE_MODELS = frozenset({GEMINI_3_8_LIVE_MODEL, GEMINI_3_8_THINKING_MODEL, *FAST_LIVE_MODELS})
     LIVE_NON_BLOCKING_TOOLS = frozenset({"check_extension_status"})
     TOOL_DRAIN_GRACE_SEC = 2.0
     LEGACY_LIVE_MODEL_MAP = {
@@ -693,7 +693,7 @@ class GoogleLiveProvider(AIProviderInterface):
                     continue
 
                 # Audio has been idle long enough; treat as end-of-response.
-                if self._hangup_after_response and self._normalize_model_name(self.config.llm_model) == self.GEMINI_4_LIVE_MODEL:
+                if self._hangup_after_response and self._normalize_model_name(self.config.llm_model) in self.FAST_LIVE_MODELS:
                     self._terminal_audio_cutoff_after_tool = True
                 had_audio = bool(self._hangup_fallback_audio_started)
                 if self._in_audio_burst:
@@ -1124,7 +1124,7 @@ class GoogleLiveProvider(AIProviderInterface):
 
     def _validate_live_mode(self, tool_names) -> None:
         model = self._normalize_model_name(self.config.llm_model)
-        if model == self.GEMINI_4_LIVE_MODEL:
+        if model in self.FAST_LIVE_MODELS:
             # Recheck mutable settings immediately before opening or sending setup.
             self.config.validate_google_live_mode()
         if model != self.GEMINI_3_8_THINKING_MODEL:
@@ -2436,7 +2436,7 @@ class GoogleLiveProvider(AIProviderInterface):
                 self._in_audio_burst = True
                 self._output_prefill_ready = not self.config.playback_prefill_ms
                 if (self.long_audio_playback_enabled
-                        or self._normalize_model_name(self.config.llm_model) == self.GEMINI_4_LIVE_MODEL):
+                        or self._normalize_model_name(self.config.llm_model) in self.FAST_LIVE_MODELS):
                     self._audio_response_id += 1
                 response_id = self._audio_response_id
             
@@ -2562,7 +2562,7 @@ class GoogleLiveProvider(AIProviderInterface):
         if had_audio:
             if response_id == self._audio_response_id:
                 if (turn_was_assistant and self._hangup_after_response
-                        and self._normalize_model_name(self.config.llm_model) == self.GEMINI_4_LIVE_MODEL):
+                        and self._normalize_model_name(self.config.llm_model) in self.FAST_LIVE_MODELS):
                     # Either the idle watchdog or this boundary owns completion.
                     # Claim it before AgentAudioDone awaits the transport drain.
                     if self._terminal_audio_cutoff_after_tool:
@@ -2798,7 +2798,7 @@ class GoogleLiveProvider(AIProviderInterface):
                 model = self._normalize_model_name(self.config.llm_model)
                 duplex_protocol = model in self.DUPLEX_LIVE_MODELS
                 spoken_farewell = self._in_audio_burst
-                if func_name == "hangup_call" and model == self.GEMINI_4_LIVE_MODEL:
+                if func_name == "hangup_call" and model in self.FAST_LIVE_MODELS:
                     # A later burst may belong to the caller's replacement turn.
                     # Only retain the initiating burst while its epoch survives.
                     spoken_farewell = (
@@ -2825,9 +2825,9 @@ class GoogleLiveProvider(AIProviderInterface):
                     behavior, scheduling = self._tool_policy(func_name or "")
                     if behavior == ToolExecutionBehavior.NON_BLOCKING:
                         safe_result["scheduling"] = scheduling.value
-                drain_farewell = terminal_after_spoken_farewell and model == self.GEMINI_4_LIVE_MODEL
+                drain_farewell = terminal_after_spoken_farewell and model in self.FAST_LIVE_MODELS
                 if drain_farewell:
-                    # Gemini 4 can call hangup_call while the first words are
+                    # Fast Live models can call hangup_call while the first words are
                     # still streaming. Keep this turn open through turnComplete
                     # and count the audio already received for the idle fallback.
                     self._hangup_fallback_audio_started = True

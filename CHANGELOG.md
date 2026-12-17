@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Offer Gemini Live 1 in Developer API fast mode and Deepgram Voice Agent's managed `gpt-6-luna` and `gpt-6.1-terra` models in Admin and YAML. Both new Deepgram models use `reasoning_mode: none` for sessions with function tools. Existing defaults and saved selections stay in place.
+
 ### Fixed
 
 - Show the packaged Admin build, checkout, release lookup failures and CLI update results separately. Add an isolated Docker startup check to `agent doctor` and disable unsafe update actions when status is unavailable (#1043).

@@ -372,13 +372,18 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                     </div></ProviderFormSection>
 
                     <ProviderFormSection tab="models"><div className="space-y-2">
-                        <Field label="Managed Reasoning Model" htmlFor="deepgram-think-model" help="Choose how much reasoning this model performs. Higher effort can increase response time; unsupported settings remain disabled.">
+                        <Field label="Managed Reasoning Model" htmlFor="deepgram-think-model" help="Select a Deepgram-managed OpenAI model. Standard and Advanced are Deepgram pricing tiers. Existing selections are preserved until you change them.">
                             <Select id="deepgram-think-model" value={config.think_model ?? providerDefault('deepgram', 'think_model')} onChange={event => handleChange('think_model', event.target.value)}>
                                 {config.think_model && !modelIds('deepgram', 'llm').includes(config.think_model) && <option value={config.think_model}>{config.think_model} (configured)</option>}
                                 {modelOptions('deepgram', 'llm').map(model => <option key={model.value} value={model.value}>{model.label}</option>)}
                             </Select>
                         </Field>
-                        <p className="text-xs text-muted-foreground">Deepgram-managed OpenAI models only. New calls use this setting; test tool calls before rollout.</p>
+                        <p className="text-xs text-muted-foreground">Deepgram-managed OpenAI models only. Standard and Advanced indicate Deepgram pricing tiers. Test tool calls before rollout.</p>
+                        {['gpt-6-luna', 'gpt-6.1-terra'].includes(config.think_model ?? '') && (
+                            <p className="text-xs text-muted-foreground">
+                                AVA disables reasoning for this model when tools are enabled so function calls can run. Tool-free calls use the provider default.
+                            </p>
+                        )}
                     </div></ProviderFormSection>
                     <div className="space-y-2">
                         <ProviderFormSection tab="connection"><Field label="TTS API Version" htmlFor="deepgram-tts-version" help="Choose the synthesis API workflow. Available voices and tuning fields depend on this selection.">

@@ -86,6 +86,27 @@ providers:
 | `nova-2-phonecall` | Listen (STT) | Legacy compatibility | English-only telephony compatibility option; retain only after a live `SettingsApplied` validation on the target account. |
 | `aura-2-thalia-en` | Speak (TTS) | GA | Default voice. Browse the full Aura-2 voice catalog at [developers.deepgram.com/docs/tts-models](https://developers.deepgram.com/docs/tts-models). |
 
+#### Managed reasoning model
+
+In the Deepgram Voice Agent's **Models** tab, choose **Managed Reasoning Model**.
+For YAML, set `providers.deepgram.think_model` to `gpt-6-luna` (Standard) or
+`gpt-6.1-terra` (Advanced). These are [Deepgram pricing tiers](https://developers.deepgram.com/docs/voice-agent-llm-models).
+Both use the existing Deepgram key. Leave `model` (speech recognition) and
+`tts_model` (voice) unchanged. Modular pipelines keep their own LLM settings.
+
+When AVA sends functions with either new model it sets
+`agent.think.provider.reasoning_mode` to `none` on setup and retry. With the
+managed default, both models accepted settings but failed on the first tool
+turn during testing. Deepgram's [configuration guide](https://developers.deepgram.com/docs/configure-voice-agent)
+describes the field but omits this value for OpenAI models. Both accepted it
+in live Voice Agent tests. Tool-free sessions keep the provider default.
+
+The default remains `gpt-4o-mini`. An explicit `think_model` takes precedence
+over the historical global LLM model on initial setup and retry. Before rollout,
+test a spoken reply and a harmless tool request on your account. A greeting
+alone can play without invoking the reasoning model. To roll back, restore
+the previous value or remove the new override if the field was originally absent.
+
 #### Voice Agent languages
 
 AAVA intentionally supports the languages it can provide end to end with its

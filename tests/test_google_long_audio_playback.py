@@ -781,7 +781,7 @@ async def test_pending_transfer_suspends_google_ingress_and_interruption_detecti
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model", ["gemini-3.8-live", "gemini-4-live"])
+@pytest.mark.parametrize("model", ["gemini-3.8-live", "gemini-4-live", "gemini-live-1"])
 async def test_duplex_caller_transcript_interrupts_only_the_current_buffered_reply(model):
     p = provider()
     p.config.llm_model = model

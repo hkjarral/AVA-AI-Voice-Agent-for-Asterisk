@@ -450,16 +450,24 @@ async def test_think_model_preserves_historical_explicit_override():
 
 
 @pytest.mark.asyncio
-async def test_explicit_think_model_wins_over_historical_override():
+@pytest.mark.parametrize("model", ["gpt-5.6-luna", "gpt-6-luna", "gpt-6.1-terra"])
+@pytest.mark.parametrize("with_tools", [False, True])
+async def test_explicit_think_model_wins_over_historical_override(model, with_tools):
     from types import SimpleNamespace
-    provider = DeepgramProvider(DeepgramProviderConfig(model="nova-3", tts_model="aura-2-thalia-en", think_model="gpt-5.6-luna"), SimpleNamespace(model="gpt-4o", prompt="synthetic", initial_greeting="hello"), None)
+    provider = DeepgramProvider(DeepgramProviderConfig(model="nova-3", tts_model="aura-2-thalia-en", think_model=model), SimpleNamespace(model="gpt-4o", prompt="synthetic", initial_greeting="hello"), None)
     provider.call_id = "synthetic"
     provider.websocket = Socket()
-    provider._allowed_tools = []
+    schema = [{"name": "test_lookup", "parameters": {"type": "object", "properties": {}}}]
+    provider._allowed_tools = ["test_lookup"] if with_tools else []
+    provider.tool_adapter = SimpleNamespace(get_tools_config=lambda allowed: schema if allowed == ["test_lookup"] else [])
     await provider._configure_agent()
-    expected = {"type": "open_ai", "model": "gpt-5.6-luna"}
-    assert provider.websocket.sent[0]["agent"]["think"]["provider"] == expected
-    assert provider._last_settings_minimal["agent"]["think"]["provider"] == expected
+    expected = {"type": "open_ai", "model": model}
+    if with_tools and model in {"gpt-6-luna", "gpt-6.1-terra"}:
+        expected["reasoning_mode"] = "none"
+    for settings in [provider.websocket.sent[0], provider._last_settings_minimal]:
+        think = settings["agent"]["think"]
+        assert think["provider"] == expected
+        assert think.get("functions", []) == (schema if with_tools else [])
 
 
 def test_deepgram_default_think_model_supports_function_tools():
@@ -468,7 +476,7 @@ def test_deepgram_default_think_model_supports_function_tools():
     assert DeepgramProviderConfig().think_model == "gpt-4o-mini"
 
 
-@pytest.mark.parametrize("model", ["gpt-5", "gpt-5.4-mini", "gpt-5.6-luna", "gpt-5.6-terra", "o3-mini"])
+@pytest.mark.parametrize("model", ["gpt-5", "gpt-5.4-mini", "gpt-5.6-luna", "gpt-5.6-terra", "gpt-6-luna", "gpt-6.1-terra", "o3-mini"])
 def test_deepgram_reasoning_think_models_do_not_receive_legacy_temperature(model):
     from src.providers.deepgram import build_think_provider_block
     assert build_think_provider_block(model) == {"type": "open_ai", "model": model}
