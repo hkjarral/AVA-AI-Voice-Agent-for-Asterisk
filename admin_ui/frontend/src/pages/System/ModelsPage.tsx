@@ -15,6 +15,7 @@ import { formatBytes, relativeTime } from './systemFormat';
 import HelpTooltip from '../../components/ui/HelpTooltip';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import { useLiveStatus, type LiveStatusComponent } from '../../hooks/useLiveStatus';
+import { pipelineLLMCheck, pipelineLLMInUse, pipelineLLMLimits, type PipelineLLM } from '../../utils/liveStatus';
 import { RebuildBackendDialog } from '../../components/models/RebuildBackendDialog';
 import { CustomModelsPanel } from '../../components/models/CustomModelsPanel';
 import axios from 'axios';
@@ -119,13 +120,16 @@ interface LoadContext {
     serverStatus: ServerStatus;
     runtimeMode: string | null;
     models: Partial<Record<LoadEngine, { path: string; loaded: boolean }>> | null;
+    /** Minimal mode with a pipeline that uses its own LLM: the built-in LLM is unloaded on purpose. */
+    llmNotUsed?: boolean;
 }
 
 /** Three-tier load status (green loaded · amber expected gap · red blocker · grey while checking). */
 // eslint-disable-next-line react-refresh/only-export-components
-export function loadState(engine: LoadEngine, { serverStatus, runtimeMode, models }: LoadContext): { tone: BadgeTone; label: string } {
+export function loadState(engine: LoadEngine, { serverStatus, runtimeMode, models, llmNotUsed }: LoadContext): { tone: BadgeTone; label: string } {
     if (serverStatus === 'loading') return { tone: 'neutral', label: 'Checking…' };
     if (serverStatus === 'error') return { tone: 'failed', label: 'Unreachable' };
+    if (engine === 'llm' && llmNotUsed) return { tone: 'neutral', label: 'Not used' };
     const model = models?.[engine];
     if (model?.loaded) return { tone: 'completed', label: 'Loaded' };
     const expected = serverStatus === 'degraded' || (engine === 'llm' && runtimeMode === 'minimal') || !model?.path;
@@ -175,6 +179,7 @@ const ModelsPage = () => {
     const [forceIncompatibleApply, setForceIncompatibleApply] = useState(false);
     const [runtimeGpu, setRuntimeGpu] = useState<RuntimeGpuStatus | null>(null);
     const [runtimeMode, setRuntimeMode] = useState<string | null>(null);
+    const [pipelineLLM, setPipelineLLM] = useState<PipelineLLM | null>(null);
     const [applyProgress, setApplyProgress] = useState<ApplyProgressState | null>(null);
     const [checkedAt, setCheckedAt] = useState<number | null>(null);
     const [catalogFit, setCatalogFit] = useState<CatalogFit | null>(null);
@@ -218,6 +223,7 @@ const ModelsPage = () => {
         setCheckedAt(Date.now());
         setRuntimeGpu((details?.gpu || null) as RuntimeGpuStatus | null);
         setRuntimeMode((details?.config?.runtime_mode || details?.runtime_mode || null) as string | null);
+        setPipelineLLM(pipelineLLMInUse(details));
         setActiveModels({
             stt: {
                 backend: details?.models?.stt?.backend || 'unknown',
@@ -980,7 +986,7 @@ const ModelsPage = () => {
         openRebuildDialog(backend, names[backend] || model.backend || 'Backend', seconds[backend] ?? 180);
     };
 
-    const loadOf = (engine: LoadEngine) => loadState(engine, { serverStatus, runtimeMode, models: activeModels });
+    const loadOf = (engine: LoadEngine) => loadState(engine, { serverStatus, runtimeMode, models: activeModels, llmNotUsed: !!pipelineLLM });
     const sttName = activeModels ? activeModels.stt.display || getModelName(activeModels.stt.path) : '';
     const llmName = activeModels ? activeModels.llm.display || getModelName(activeModels.llm.path) : '';
     const ttsName = activeModels ? activeModels.tts.display || getModelName(activeModels.tts.path) : '';
@@ -1407,7 +1413,12 @@ const ModelsPage = () => {
                                     <h3 id="runtime-llm" className="mb-3 flex flex-wrap items-center gap-2 font-semibold">LLM{loadBadge('llm')}
                                         {runtimeMode === 'minimal' && <span className="rounded-md bg-brand-muted px-2 py-0.5 text-xs font-medium text-brand-text">Minimal mode</span>}
                                     </h3>
-                                    {runtimeMode === 'minimal' && (
+                                    {runtimeMode === 'minimal' && pipelineLLM && (
+                                        <div className={`mb-3 rounded border border-border bg-surface-2 px-2 py-1.5 text-xs ${pipelineLLM.check === 'error' ? 'text-danger' : 'text-muted-foreground'}`}>
+                                            Calls use the <code>{pipelineLLM.provider}</code> LLM of pipeline <code>{pipelineLLM.pipeline}</code>: {pipelineLLMLimits(pipelineLLM)}. {pipelineLLMCheck(pipelineLLM)}. The built-in LLM is not loaded in minimal mode and is not used, so the settings below have no effect.
+                                        </div>
+                                    )}
+                                    {runtimeMode === 'minimal' && !pipelineLLM && (
                                         <div className="mb-3 flex items-start gap-1.5 text-xs text-amber-500 bg-amber-500/10 rounded px-2 py-1.5">
                                             <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
                                             <span>Minimal mode — no LLM loaded; tuning changes (context, max tokens, filler) have no effect. Set <code>LOCAL_AI_MODE=full</code> with an LLM model, or add a GPU.</span>

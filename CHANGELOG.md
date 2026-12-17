@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Show the packaged Admin build, checkout, release lookup failures and CLI update results separately. Add an isolated Docker startup check to `agent doctor` and disable unsafe update actions when status is unavailable (#1043).
 - Correct the Vertex Gemini 2.5 Live retirement date to March 31, 2027 in the shared catalog and Admin UI. Document upcoming OpenAI and Fish Audio migrations without changing saved models.
+- Stop reporting Local AI Server as degraded in `LOCAL_AI_MODE=minimal` only because its built-in LLM is not loaded. An unloaded STT or TTS model, startup errors or a server-reported degraded state still warn. When the default pipeline uses its own LLM, Models, Dashboard and the Local provider panel show that LLM with its model, reply limit and context, and mark the built-in LLM as not used instead of advising `LOCAL_AI_MODE=full`. Providers shows a pipeline default as a pipeline and labels full-agent latency as full-agent calls only (#995).
 
 ## [8.0.2] - 2026-12-16
 

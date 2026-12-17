@@ -137,6 +137,64 @@ def normalize_push_payload(payload: Dict[str, Any]) -> Dict[str, dict]:
     return updates
 
 
+def _read_pipeline_config() -> dict | None:
+    try:
+        return system_api._read_merged_config_dict_for_system()
+    except Exception:
+        logger.debug("Live status could not read YAML config for the pipeline LLM", exc_info=True)
+        return None
+
+
+def _default_pipeline_llm(config: Any, engine_pipelines: Any) -> dict | None:
+    """The default pipeline's LLM with its configured limits and the engine's last check."""
+    if not isinstance(config, dict):
+        return None
+    pipelines = config.get("pipelines") if isinstance(config.get("pipelines"), dict) else {}
+    default = config.get("default_provider")
+    name = default if default in pipelines else config.get("active_pipeline")
+    pipeline = pipelines.get(name) if isinstance(name, str) else None
+    if not isinstance(pipeline, dict):
+        return None
+    key = pipeline.get("llm")
+    key = key.get("provider") if isinstance(key, dict) else key
+    if not key or not isinstance(key, str):
+        return None
+    provider = (config.get("providers") or {}).get(key)
+    provider = provider if isinstance(provider, dict) else {}
+    options = (pipeline.get("options") or {}).get("llm") if isinstance(pipeline.get("options"), dict) else None
+    options = options if isinstance(options, dict) else {}
+
+    def first(*fields, sources=(options, provider)):
+        return next((src[f] for src in sources for f in fields if src.get(f) is not None), None)
+
+    # Same precedence as the OpenAI-compatible adapter: pipeline token options replace the provider's.
+    token_fields = ("max_completion_tokens", "max_tokens")
+    tokens = options if any(f in options for f in token_fields) else provider
+    check, error = "unknown", None
+    status = (engine_pipelines or {}).get(name) if isinstance(engine_pipelines, dict) else None
+    if isinstance(status, dict):
+        failures = status.get("failures") if isinstance(status.get("failures"), list) else []
+        failure = next((f for f in failures if isinstance(f, dict) and f.get("component") == "llm"), None)
+        if status.get("valid") is False:
+            error = status.get("error") or "Pipeline configuration is invalid"
+        elif failure:
+            check, error = "error", failure.get("error") or "Connectivity check failed"
+        elif status.get("healthy") is True or failures:
+            check = "ok"  # Other components failed; the LLM passed its own check.
+    return {
+        "pipeline": name,
+        "provider": key,
+        "type": provider.get("type"),
+        "local": provider.get("type") == "local",
+        "model": first("chat_model", "model"),
+        "max_tokens": first(*token_fields, sources=(tokens,)),
+        "temperature": first("temperature"),
+        "context": first("num_ctx", "context_window", "context_length"),
+        "check": check,
+        "error": error,
+    }
+
+
 def normalize_probe_results(results: Dict[str, Any]) -> Dict[str, dict]:
     """Convert existing dashboard probe responses into one stable status model."""
     components: Dict[str, dict] = {}
@@ -198,8 +256,14 @@ def normalize_probe_results(results: Dict[str, Any]) -> Dict[str, dict]:
         local_config = local_details.get("config") or {}
         startup_errors = local_config.get("startup_errors") or {}
         models = local_details.get("models") or {}
-        model_count = sum(1 for value in models.values() if isinstance(value, dict))
-        loaded_count = sum(1 for value in models.values() if isinstance(value, dict) and value.get("loaded") is True)
+        runtime_mode = local_config.get("runtime_mode")
+        # Minimal mode never loads the built-in LLM on purpose; only the other models are required.
+        required = {
+            name: value for name, value in models.items()
+            if isinstance(value, dict) and not (runtime_mode == "minimal" and name == "llm")
+        }
+        model_count = len(required)
+        loaded_count = sum(1 for value in required.values() if value.get("loaded") is True)
         local_degraded = (
             bool(local_config.get("degraded"))
             or bool(startup_errors)
@@ -213,12 +277,14 @@ def normalize_probe_results(results: Dict[str, Any]) -> Dict[str, dict]:
             state=_state_from_bool(local_connected, degraded=local_degraded),
             summary=(
                 f"Local AI connected, {loaded_count}/{model_count} models loaded"
+                + (" (built-in LLM off in minimal mode)" if isinstance(models.get("llm"), dict) and "llm" not in required else "")
                 if local_connected
                 else "Local AI unreachable"
             ),
             details={
                 "models": models,
-                "runtime_mode": local_config.get("runtime_mode"),
+                "runtime_mode": runtime_mode,
+                "pipeline_llm": _default_pipeline_llm(results.get("config"), ai_details.get("pipelines")),
                 "mock_models": local_config.get("mock_models") is True,
                 "degraded": local_config.get("degraded"),
                 "gpu": local_details.get("gpu") or {},
@@ -334,7 +400,8 @@ async def probe_live_status() -> Dict[str, Any]:
         try:
             result = await probe()
             # Missing siblings are pending; never replace their observations.
-            normalized = normalize_probe_results({name: result})
+            extra = {"config": await asyncio.to_thread(_read_pipeline_config)} if name == "health" else {}
+            normalized = normalize_probe_results({name: result, **extra})
         except Exception as exc:
             result = exc
             # Malformed responses fail as observations too, rather than leaking
@@ -493,7 +560,14 @@ async def get_live_status():
 @policy(credential("engine_push"))
 async def publish_live_status(payload: Dict[str, Any], authorization: str | None = Header(default=None)):
     _require_push_auth(authorization)
-    snapshot = await status_hub.upsert_components(normalize_push_payload(payload))
+    updates = normalize_push_payload(payload)
+    if "local_ai_server" in updates:
+        # Local AI does not know the pipeline config; add the default pipeline LLM as the probe does.
+        engine = (await status_hub.snapshot())["components"].get("ai_engine") or {}
+        updates["local_ai_server"]["details"]["pipeline_llm"] = _default_pipeline_llm(
+            await asyncio.to_thread(_read_pipeline_config), (engine.get("details") or {}).get("pipelines"),
+        )
+    snapshot = await status_hub.upsert_components(updates)
     return {"ok": True, "event_id": snapshot["event_id"], "summary": snapshot["summary"]}
 
 

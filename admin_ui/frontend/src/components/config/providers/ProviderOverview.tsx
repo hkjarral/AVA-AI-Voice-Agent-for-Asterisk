@@ -42,7 +42,7 @@ export function ProviderOverview({tab,entries,config,health,healthUnavailable,su
  });
  const attentionLink=<button type="button" onClick={onAttention} className="mt-auto pt-3 text-left text-xs text-brand-text hover:underline">Show providers that need attention →</button>;
  const inventory=tab==='full'
-  ? <SummaryCard title="Full agents" meta={`${entries.length} configured`} footnote={defaultKey?`Default full agent: ${defaultKey} · ${defaultRow?plural(defaultRow.calls,'call'):'call count unavailable'} · ${periodCaption.toLowerCase()}`:'No default full agent set'}>
+  ? <SummaryCard title="Full agents" meta={`${entries.length} configured`} footnote={defaultKey&&config.pipelines?.[defaultKey]?`Default: pipeline ${defaultKey} · see the Modular tab`:defaultKey?`Default full agent: ${defaultKey} · ${defaultRow?plural(defaultRow.calls,'call'):'call count unavailable'} · ${periodCaption.toLowerCase()}`:'No default full agent set'}>
      <div className="mt-3 grid grid-cols-3 gap-4"><Figure value={enabled} caption="Enabled"/><Figure value={tinted(entries.length-enabled,'')} caption="Disabled"/><Figure value={usages} caption="Used by agents"/></div>
      <div className="mt-3 flex flex-wrap gap-2"><StatusBadge>{entries.length-local} cloud</StatusBadge><StatusBadge>{local} on this server</StatusBadge><StatusBadge>{entries.length-usages} unused</StatusBadge></div>
     </SummaryCard>
@@ -66,7 +66,7 @@ export function ProviderOverview({tab,entries,config,health,healthUnavailable,su
  </div>;
  const latencyBody=summaryUnavailable?<p className="mt-3 text-sm text-muted-foreground">Latency unavailable</p>:!summary?<p className="mt-3 text-sm text-muted-foreground">Loading latency…</p>:null;
  const latency=tab==='full'
-  ? <SummaryCard title="Latency by provider" meta={periodCaption} footnote={`Same statistic as the Dashboard · caller stops speaking to first reply audio · ${measured.toLocaleString('en-US')} of ${plural(calls,'call')} measured`}>
+  ? <SummaryCard title="Latency by provider" meta={periodCaption} footnote={`Full-agent calls only · same statistic as the Dashboard · caller stops speaking to first reply audio · ${measured.toLocaleString('en-US')} of ${plural(calls,'call')} measured`}>
      {periodRow('Period')}
      {latencyBody??<>{leadingRows.length?<Rows label="Provider first reply latency" columns={['Median first reply','Calls']} rows={leadingRows.map(row=>({key:row.provider,cells:[row.provider,seconds(row.median_first_reply_ms,row.measured_calls),row.calls.toLocaleString('en-US')]}))}/>:<p className="mt-3 text-sm text-muted-foreground">No measured calls</p>}
       <a href="#provider-list" className="mt-2 inline-block text-xs text-brand-text hover:underline">All providers →</a></>}
