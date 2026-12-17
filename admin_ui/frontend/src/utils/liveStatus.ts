@@ -40,17 +40,19 @@ export interface PipelineLLM {
     context?: number | string | null;
     check?: 'ok' | 'error' | 'unknown';
     error?: string | null;
+    /** Another enabled pipeline or local full agent needs the built-in LLM (the Dashboard's rule). */
+    builtin_llm_needed?: boolean;
 }
 
 /**
  * The LLM calls use instead of Local AI's built-in one: set only in minimal mode
  * (the built-in LLM is intentionally not loaded) when the default pipeline uses
- * another LLM provider. Accepts probe details and pushed details (config.runtime_mode).
+ * another LLM provider and nothing else needs the built-in one. Accepts probe details and pushed details (config.runtime_mode).
  */
 export const pipelineLLMInUse = (details?: { pipeline_llm?: PipelineLLM | null; runtime_mode?: string | null; config?: { runtime_mode?: string | null } } | null): PipelineLLM | null => {
     const llm = details?.pipeline_llm;
     const runtimeMode = details?.runtime_mode || details?.config?.runtime_mode;
-    return runtimeMode === 'minimal' && llm?.provider && !llm.local ? llm : null;
+    return runtimeMode === 'minimal' && llm?.provider && !llm.local && !llm.builtin_llm_needed ? llm : null;
 };
 
 // YAML values are not env-resolved here, so `${VAR:-x}` placeholders are shown as env-controlled.

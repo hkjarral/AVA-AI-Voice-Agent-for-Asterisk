@@ -145,7 +145,30 @@ def _read_pipeline_config() -> dict | None:
         return None
 
 
-def _default_pipeline_llm(config: Any, engine_pipelines: Any) -> dict | None:
+def _read_topology_catalog() -> dict | None:
+    try:
+        from services.dashboard import topology_catalog
+        return topology_catalog()
+    except Exception:
+        logger.debug("Live status could not read the topology catalog", exc_info=True)
+        return None
+
+
+def _builtin_llm_needed(catalog: Any) -> bool:
+    """Same rule as the Dashboard (localRuntimeHealth): an enabled pipeline or local full agent needs the built-in LLM."""
+    if not isinstance(catalog, dict) or catalog.get("state") != "ready":
+        return False  # Usage unknown: judge by the default pipeline alone, as before.
+    rows = lambda field: [row for row in catalog.get(field) or [] if isinstance(row, dict)]  # noqa: E731
+    local_agents = {p.get("name") for p in rows("providers") if p.get("kind") == "local" and p.get("full_agent")}
+    return any(
+        p.get("enabled") is not False and "llm" in (p.get("local_components") or []) for p in rows("pipelines")
+    ) or any(
+        a.get("enabled") and isinstance(a.get("route"), dict) and a["route"].get("kind") == "provider"
+        and a["route"].get("provider_instance") in local_agents for a in rows("agents")
+    )
+
+
+def _default_pipeline_llm(config: Any, engine_pipelines: Any, catalog: Any = None) -> dict | None:
     """The default pipeline's LLM with its configured limits and the engine's last check."""
     if not isinstance(config, dict):
         return None
@@ -214,12 +237,16 @@ def _default_pipeline_llm(config: Any, engine_pipelines: Any) -> dict | None:
         "context": context,
         "check": check,
         "error": error,
+        "builtin_llm_needed": _builtin_llm_needed(catalog),
     }
 
 
 def _builtin_llm_required(runtime_mode: Any, pipeline_llm: dict | None) -> bool:
     """Minimal mode leaves the built-in LLM unloaded on purpose; that is fine only when the default pipeline uses another LLM."""
-    return runtime_mode != "minimal" or not pipeline_llm or bool(pipeline_llm.get("local"))
+    return (
+        runtime_mode != "minimal" or not pipeline_llm
+        or bool(pipeline_llm.get("local")) or bool(pipeline_llm.get("builtin_llm_needed"))
+    )
 
 
 def normalize_probe_results(results: Dict[str, Any]) -> Dict[str, dict]:
@@ -284,7 +311,7 @@ def normalize_probe_results(results: Dict[str, Any]) -> Dict[str, dict]:
         startup_errors = local_config.get("startup_errors") or {}
         models = local_details.get("models") or {}
         runtime_mode = local_config.get("runtime_mode")
-        pipeline_llm = _default_pipeline_llm(results.get("config"), ai_details.get("pipelines"))
+        pipeline_llm = _default_pipeline_llm(results.get("config"), ai_details.get("pipelines"), results.get("catalog"))
         required = {
             name: value for name, value in models.items()
             if isinstance(value, dict) and (name != "llm" or _builtin_llm_required(runtime_mode, pipeline_llm))
@@ -427,7 +454,10 @@ async def probe_live_status() -> Dict[str, Any]:
         try:
             result = await probe()
             # Missing siblings are pending; never replace their observations.
-            extra = {"config": await asyncio.to_thread(_read_pipeline_config)} if name == "health" else {}
+            extra = {
+                "config": await asyncio.to_thread(_read_pipeline_config),
+                "catalog": await asyncio.to_thread(_read_topology_catalog),
+            } if name == "health" else {}
             normalized = normalize_probe_results({name: result, **extra})
         except Exception as exc:
             result = exc
@@ -595,6 +625,7 @@ async def publish_live_status(payload: Dict[str, Any], authorization: str | None
             engine = (await status_hub.snapshot())["components"].get("ai_engine") or {}
             pipeline_llm = _default_pipeline_llm(
                 await asyncio.to_thread(_read_pipeline_config), (engine.get("details") or {}).get("pipelines"),
+                await asyncio.to_thread(_read_topology_catalog),
             )
         except Exception:
             logger.debug("Live status could not add the pipeline LLM to a Local AI push", exc_info=True)
