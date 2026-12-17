@@ -177,6 +177,55 @@ def test_pipeline_llm_reports_its_own_check_and_provider_limits():
     assert live_status.normalize_probe_results(results)["local_ai_server"]["details"]["pipeline_llm"] is None
 
 
+def _example_shaped_results(default):
+    # Shaped like config/ai-agent.example.yaml: component keys resolve to providers by prefix.
+    results = _minimal_mode_results()
+    results["health"]["ai_engine"]["details"]["pipelines"] = {
+        "local_hybrid": {"stt": "local_stt", "llm": "openai_llm", "tts": "local_tts", "valid": True, "healthy": True, "failures": []},
+        "local_only": {"stt": "local_stt", "llm": "local_llm", "tts": "local_tts", "valid": True, "healthy": True, "failures": []},
+    }
+    results["config"] = {
+        "default_provider": default,
+        "active_pipeline": "local_hybrid",
+        "providers": {
+            "local": {"enabled": True, "ws_url": "ws://127.0.0.1:8765"},
+            "openai": {"enabled": True, "api_key": "${OPENAI_API_KEY}", "chat_model": "gpt-example", "max_tokens": 150},
+            "openai_realtime": {"enabled": True, "type": "openai_realtime"},
+        },
+        "pipelines": {
+            "local_hybrid": {"stt": "local_stt", "llm": "openai_llm", "tts": "local_tts"},
+            "local_only": {"stt": "local_stt", "llm": "local_llm", "tts": "local_tts"},
+        },
+    }
+    return results
+
+
+def test_pipeline_llm_resolves_component_keys_by_provider_prefix():
+    hybrid = live_status.normalize_probe_results(_example_shaped_results("local_hybrid"))["local_ai_server"]
+    llm = hybrid["details"]["pipeline_llm"]
+    assert (llm["provider"], llm["local"], llm["model"], llm["max_tokens"]) == ("openai_llm", False, "gpt-example", 150)
+    assert hybrid["state"] == "ready"
+
+    local_only = live_status.normalize_probe_results(_example_shaped_results("local_only"))["local_ai_server"]
+    assert local_only["details"]["pipeline_llm"]["local"] is True
+    # The default pipeline needs the built-in LLM, so leaving it unloaded in minimal mode is a real failure.
+    assert local_only["state"] == "degraded"
+    assert local_only["summary"] == "Local AI connected, 2/3 models loaded"
+
+
+def test_full_agent_default_reports_no_pipeline_llm_and_keeps_llm_required():
+    local = live_status.normalize_probe_results(_example_shaped_results("openai_realtime"))["local_ai_server"]
+    assert local["details"]["pipeline_llm"] is None
+    assert local["state"] == "degraded"
+
+
+def test_pipeline_llm_tolerates_non_mapping_providers():
+    results = _minimal_mode_results()
+    results["config"]["providers"] = []
+    llm = live_status.normalize_probe_results(results)["local_ai_server"]["details"]["pipeline_llm"]
+    assert (llm["provider"], llm["model"], llm["local"]) == ("native_llm", "big-model", False)
+
+
 def test_platform_failed_checks_are_error_not_unreachable():
     results = _sample_results()
     results["platform"] = {
@@ -480,6 +529,49 @@ def test_live_status_publish_adds_pipeline_llm_to_local_ai_push(monkeypatch):
     assert response.status_code == 200
     llm = asyncio.run(hub.snapshot())["components"]["local_ai_server"]["details"]["pipeline_llm"]
     assert (llm["provider"], llm["model"], llm["max_tokens"], llm["check"]) == ("native_llm", "big-model", 200, "ok")
+
+
+def _push_local(monkeypatch, results, *, details=None):
+    monkeypatch.setenv("LIVE_STATUS_PUSH_TOKEN", "push-secret")
+    monkeypatch.setattr(live_status.system_api, "_dotenv_value", lambda key: None)
+    monkeypatch.setattr(live_status, "_read_pipeline_config", lambda: results["config"])
+    hub = StatusHub()
+    monkeypatch.setattr(live_status, "status_hub", hub)
+    asyncio.run(hub.upsert_components({"ai_engine": component(
+        state="ready", summary="AI Engine ready", details=results["health"]["ai_engine"]["details"],
+    )}))
+    app = FastAPI()
+    app.include_router(live_status.publish_router, prefix="/api/system")
+    response = TestClient(app).post(
+        "/api/system/live-status/publish",
+        headers={"Authorization": "Bearer push-secret"},
+        # Local AI pushes its status response as details, with runtime_mode under config.
+        json={"source": "local_ai_server", "components": {"local_ai_server": {
+            "state": "ready", "summary": "Local AI ready, 2/2 models loaded",
+            "details": details or results["health"]["local_ai_server"]["details"],
+        }}},
+    )
+    assert response.status_code == 200
+    return asyncio.run(hub.snapshot())["components"]["local_ai_server"]
+
+
+def test_live_status_publish_degrades_local_llm_pipeline_like_the_probe(monkeypatch):
+    pushed = _push_local(monkeypatch, _example_shaped_results("local_only"))
+    assert pushed["details"]["pipeline_llm"]["local"] is True
+    assert pushed["state"] == "degraded"
+    assert pushed["summary"] == "Local AI degraded, built-in LLM not loaded in minimal mode"
+
+    assert _push_local(monkeypatch, _example_shaped_results("local_hybrid"))["state"] == "ready"
+
+
+def test_live_status_publish_survives_pipeline_llm_failure(monkeypatch):
+    def broken(*_args):
+        raise RuntimeError("bad config")
+
+    monkeypatch.setattr(live_status, "_default_pipeline_llm", broken)
+    pushed = _push_local(monkeypatch, _minimal_mode_results())
+    assert pushed["details"]["pipeline_llm"] is None
+    assert pushed["state"] == "degraded"
 
 
 def test_live_status_publish_rejects_unsupported_component(monkeypatch):

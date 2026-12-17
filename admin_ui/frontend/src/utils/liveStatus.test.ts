@@ -21,6 +21,7 @@ describe('pipelineLLMLimits', () => {
     it('shows model, reply limit and where the context is set', () => {
         expect(pipelineLLMLimits(llm)).toBe('big-model · max 200 tokens · context is set on the LLM server');
         expect(pipelineLLMLimits({ ...llm, model: null, max_tokens: null, context: 8192 })).toBe('model not set · max tokens not set · context 8192');
+        expect(pipelineLLMLimits({ ...llm, model: '${LLM_MODEL}', max_tokens: '${LLM_MAX:-200}', context: '${LLM_CTX}' })).toBe('model set by env · max tokens set by env · context set by env');
     });
 
     it('reports the engine check result', () => {

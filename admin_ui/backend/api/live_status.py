@@ -150,8 +150,11 @@ def _default_pipeline_llm(config: Any, engine_pipelines: Any) -> dict | None:
     if not isinstance(config, dict):
         return None
     pipelines = config.get("pipelines") if isinstance(config.get("pipelines"), dict) else {}
+    providers = config.get("providers") if isinstance(config.get("providers"), dict) else {}
     default = config.get("default_provider")
-    name = default if default in pipelines else config.get("active_pipeline")
+    if isinstance(default, str) and default in providers and default not in pipelines:
+        return None  # The default route is a full agent, not a pipeline.
+    name = default if isinstance(default, str) and default in pipelines else config.get("active_pipeline")
     pipeline = pipelines.get(name) if isinstance(name, str) else None
     if not isinstance(pipeline, dict):
         return None
@@ -159,8 +162,9 @@ def _default_pipeline_llm(config: Any, engine_pipelines: Any) -> dict | None:
     key = key.get("provider") if isinstance(key, dict) else key
     if not key or not isinstance(key, str):
         return None
-    provider = (config.get("providers") or {}).get(key)
-    provider = provider if isinstance(provider, dict) else {}
+    # Same lookup as the pipeline orchestrator: the full component key, then its prefix (openai_llm -> openai).
+    resolved = next((k for k in (key, key.rsplit("_", 1)[0]) if isinstance(providers.get(k), dict)), key.rsplit("_", 1)[0])
+    provider = providers.get(resolved) if isinstance(providers.get(resolved), dict) else {}
     options = (pipeline.get("options") or {}).get("llm") if isinstance(pipeline.get("options"), dict) else None
     options = options if isinstance(options, dict) else {}
 
@@ -185,7 +189,7 @@ def _default_pipeline_llm(config: Any, engine_pipelines: Any) -> dict | None:
         "pipeline": name,
         "provider": key,
         "type": provider.get("type"),
-        "local": provider.get("type") == "local",
+        "local": resolved == "local" or provider.get("type") == "local",
         "model": first("chat_model", "model"),
         "max_tokens": first(*token_fields, sources=(tokens,)),
         "temperature": first("temperature"),
@@ -193,6 +197,11 @@ def _default_pipeline_llm(config: Any, engine_pipelines: Any) -> dict | None:
         "check": check,
         "error": error,
     }
+
+
+def _builtin_llm_required(runtime_mode: Any, pipeline_llm: dict | None) -> bool:
+    """Minimal mode leaves the built-in LLM unloaded on purpose; that is fine only when the default pipeline uses another LLM."""
+    return runtime_mode != "minimal" or not pipeline_llm or bool(pipeline_llm.get("local"))
 
 
 def normalize_probe_results(results: Dict[str, Any]) -> Dict[str, dict]:
@@ -257,10 +266,10 @@ def normalize_probe_results(results: Dict[str, Any]) -> Dict[str, dict]:
         startup_errors = local_config.get("startup_errors") or {}
         models = local_details.get("models") or {}
         runtime_mode = local_config.get("runtime_mode")
-        # Minimal mode never loads the built-in LLM on purpose; only the other models are required.
+        pipeline_llm = _default_pipeline_llm(results.get("config"), ai_details.get("pipelines"))
         required = {
             name: value for name, value in models.items()
-            if isinstance(value, dict) and not (runtime_mode == "minimal" and name == "llm")
+            if isinstance(value, dict) and (name != "llm" or _builtin_llm_required(runtime_mode, pipeline_llm))
         }
         model_count = len(required)
         loaded_count = sum(1 for value in required.values() if value.get("loaded") is True)
@@ -284,7 +293,7 @@ def normalize_probe_results(results: Dict[str, Any]) -> Dict[str, dict]:
             details={
                 "models": models,
                 "runtime_mode": runtime_mode,
-                "pipeline_llm": _default_pipeline_llm(results.get("config"), ai_details.get("pipelines")),
+                "pipeline_llm": pipeline_llm,
                 "mock_models": local_config.get("mock_models") is True,
                 "degraded": local_config.get("degraded"),
                 "gpu": local_details.get("gpu") or {},
@@ -561,12 +570,26 @@ async def get_live_status():
 async def publish_live_status(payload: Dict[str, Any], authorization: str | None = Header(default=None)):
     _require_push_auth(authorization)
     updates = normalize_push_payload(payload)
-    if "local_ai_server" in updates:
-        # Local AI does not know the pipeline config; add the default pipeline LLM as the probe does.
-        engine = (await status_hub.snapshot())["components"].get("ai_engine") or {}
-        updates["local_ai_server"]["details"]["pipeline_llm"] = _default_pipeline_llm(
-            await asyncio.to_thread(_read_pipeline_config), (engine.get("details") or {}).get("pipelines"),
-        )
+    local = updates.get("local_ai_server")
+    if local is not None:
+        # Local AI does not know the pipeline config; add the default pipeline LLM and apply the probe's rule.
+        try:
+            engine = (await status_hub.snapshot())["components"].get("ai_engine") or {}
+            pipeline_llm = _default_pipeline_llm(
+                await asyncio.to_thread(_read_pipeline_config), (engine.get("details") or {}).get("pipelines"),
+            )
+        except Exception:
+            logger.debug("Live status could not add the pipeline LLM to a Local AI push", exc_info=True)
+            pipeline_llm = None
+        details = local["details"]
+        details["pipeline_llm"] = pipeline_llm
+        config = details.get("config") if isinstance(details.get("config"), dict) else {}
+        llm = (details.get("models") or {}).get("llm") if isinstance(details.get("models"), dict) else None
+        runtime_mode = details.get("runtime_mode") or config.get("runtime_mode")
+        if (local["state"] == "ready" and isinstance(llm, dict) and llm.get("loaded") is not True
+                and _builtin_llm_required(runtime_mode, pipeline_llm)):
+            local["state"] = "degraded"
+            local["summary"] = "Local AI degraded, built-in LLM not loaded in minimal mode"
     snapshot = await status_hub.upsert_components(updates)
     return {"ok": True, "event_id": snapshot["event_id"], "summary": snapshot["summary"]}
 
