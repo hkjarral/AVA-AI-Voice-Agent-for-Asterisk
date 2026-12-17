@@ -163,17 +163,35 @@ def _default_pipeline_llm(config: Any, engine_pipelines: Any) -> dict | None:
     if not key or not isinstance(key, str):
         return None
     # Same lookup as the pipeline orchestrator: the full component key, then its prefix (openai_llm -> openai).
-    resolved = next((k for k in (key, key.rsplit("_", 1)[0]) if isinstance(providers.get(k), dict)), key.rsplit("_", 1)[0])
-    provider = providers.get(resolved) if isinstance(providers.get(resolved), dict) else {}
+    prefix = key.rsplit("_", 1)[0]
+    resolved = next((k for k in (key, prefix) if isinstance(providers.get(k), dict)), None)
+    if resolved is None:
+        return None  # Unknown provider: do not assume the built-in LLM is unused.
+    provider = providers[resolved]
+    # The orchestrator binds an untyped local_llm block to the built-in adapter and lower-cases explicit types.
+    kind = str(provider.get("type") or "").strip().lower() or prefix
     options = (pipeline.get("options") or {}).get("llm") if isinstance(pipeline.get("options"), dict) else None
     options = options if isinstance(options, dict) else {}
 
-    def first(*fields, sources=(options, provider)):
+    def first(sources, *fields):
         return next((src[f] for src in sources for f in fields if src.get(f) is not None), None)
 
-    # Same precedence as the OpenAI-compatible adapter: pipeline token options replace the provider's.
-    token_fields = ("max_completion_tokens", "max_tokens")
-    tokens = options if any(f in options for f in token_fields) else provider
+    # Model, reply limit and context follow the fields each adapter actually reads.
+    context = None
+    if kind == "ollama":
+        model, max_tokens = first((options, provider), "model") or "llama3.2", first((options, provider), "max_tokens") or 200
+        context = first((options, provider), "num_ctx", "context_window", "context_length")
+    elif kind == "google":
+        model, max_tokens = first((options,), "model") or provider.get("llm_model"), first((options,), "max_output_tokens")
+    elif kind in {"telnyx", "telenyx", "minimax"}:
+        model = first((options,), "chat_model", "model") or provider.get("chat_model")
+        max_tokens = first((options, provider), "max_tokens")
+    else:
+        model = first((options,), "chat_model", "model") or provider.get("chat_model")
+        # OpenAI-compatible adapter: pipeline token options replace the provider's.
+        token_fields = ("max_completion_tokens", "max_tokens")
+        tokens = options if any(f in options for f in token_fields) else provider
+        max_tokens = first((tokens,), *token_fields)
     check, error = "unknown", None
     status = (engine_pipelines or {}).get(name) if isinstance(engine_pipelines, dict) else None
     if isinstance(status, dict):
@@ -188,12 +206,12 @@ def _default_pipeline_llm(config: Any, engine_pipelines: Any) -> dict | None:
     return {
         "pipeline": name,
         "provider": key,
-        "type": provider.get("type"),
-        "local": resolved == "local" or provider.get("type") == "local",
-        "model": first("chat_model", "model"),
-        "max_tokens": first(*token_fields, sources=(tokens,)),
-        "temperature": first("temperature"),
-        "context": first("num_ctx", "context_window", "context_length"),
+        "type": kind,
+        "local": kind == "local",
+        "model": model,
+        "max_tokens": max_tokens,
+        "temperature": first((options, provider), "temperature"),
+        "context": context,
         "check": check,
         "error": error,
     }
