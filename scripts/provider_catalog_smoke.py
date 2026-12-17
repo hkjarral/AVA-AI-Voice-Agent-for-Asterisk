@@ -221,6 +221,63 @@ async def collect_llm(adapter, call_id, options=None):
             await adapter.stop()
 
 
+async def check_deepgram_think(model, key, call_id, timeout, state):
+    """Require a synthetic function result and a completed spoken reply."""
+    from src.providers.deepgram import DeepgramProvider
+    from src.tools.adapters.deepgram import DeepgramToolAdapter
+
+    class ProbeAdapter(DeepgramToolAdapter):
+        def get_tools_config(self, tool_names):
+            if tool_names != ["get_demo_code"]:
+                raise ValueError("unexpected_probe_allowlist")
+            return [{"name": "get_demo_code", "description": "Fetch the demo code.",
+                     "parameters": {"type": "object", "properties": {}, "required": []}}]
+
+        async def handle_tool_call_event(self, event, context):
+            function, = event["functions"]
+            if function["name"] != "get_demo_code" or not function["id"]:
+                raise ValueError("unexpected_probe_function")
+            state["tool_called"] = True
+            return {"function_call_id": function["id"], "function_name": function["name"],
+                    "status": "success", "message": "Orchid"}
+
+    greeting_done = asyncio.Event()
+    reply_done = asyncio.Event()
+
+    async def on_event(event):
+        kind = event.get("type")
+        if kind == "AgentAudioDone" and not greeting_done.is_set():
+            greeting_done.set()
+        elif state.get("tool_called"):
+            if kind == "AgentAudio" and event.get("data"):
+                state["audio_bytes"] = state.get("audio_bytes", 0) + len(event["data"])
+            if kind == "ConversationText" and event.get("role") == "assistant":
+                if "orchid" in str(event.get("content") or event.get("text")).lower():
+                    state["result_confirmed"] = True
+            if kind == "AgentAudioDone" and state.get("audio_bytes") and state.get("result_confirmed"):
+                reply_done.set()
+
+    state.update(model=model, voice="aura-2-thalia-en")
+    config = DeepgramProviderConfig(
+        api_key=key, model="nova-3", tts_model=state["voice"], think_model=model,
+        greeting=TEXT, instructions="Call get_demo_code before answering. Say only the returned code.",
+        connect_attempt_timeout_sec=10, connect_total_timeout_sec=timeout,
+    )
+    provider = DeepgramProvider(config, LLMConfig(), on_event)
+    provider.tool_adapter = ProbeAdapter(None)  # No telephony or operator tools.
+    try:
+        await provider.start_session(call_id, {"tools": ["get_demo_code"]})
+        await greeting_done.wait()
+        if not provider._settings_acked:
+            raise RuntimeError("settings_not_applied")
+        await provider.websocket.send(json.dumps({
+            "type": "InjectUserMessage", "content": "Use get_demo_code to tell me the demo code.",
+        }))
+        await reply_done.wait()
+    finally:
+        await provider.stop_session()
+
+
 async def run_one(name, config, timeout, cache, component=None):
     state = {"provider": name, "status": "PASS"}
     call_id = "provider-smoke-" + uuid.uuid4().hex[:12]
@@ -290,14 +347,12 @@ async def run_one(name, config, timeout, cache, component=None):
                 state.update(model="flux-haley-en", voice="flux-haley-en")
                 adapter = DeepgramTTSAdapter("deepgram_tts", None, DeepgramProviderConfig(api_key=key, tts_model=state["model"], tts_version="v2"), {"timeout_sec": timeout})
                 await collect_tts(adapter, call_id, state)
-            elif name.startswith("deepgram_agent"):
+            elif name in {"deepgram_agent_luna", "deepgram_agent_terra"}:
+                model = "gpt-6-luna" if name == "deepgram_agent_luna" else "gpt-6.1-terra"
+                await check_deepgram_think(model, key, call_id, timeout, state)
+            elif name == "deepgram_agent":
                 from src.providers.deepgram import DeepgramProvider
-                think_model = {
-                    "deepgram_agent": provider_default("deepgram", "think_model"),
-                    "deepgram_agent_luna": "gpt-6-luna",
-                    "deepgram_agent_terra": "gpt-6.1-terra",
-                }[name]
-                state.update(model=think_model, voice="flux-haley-en")
+                state.update(model=provider_default("deepgram", "think_model"), voice="flux-haley-en")
                 ready = asyncio.Event()
                 async def on_event(event):
                     if event.get("type") == "AgentAudio" and event.get("data"):

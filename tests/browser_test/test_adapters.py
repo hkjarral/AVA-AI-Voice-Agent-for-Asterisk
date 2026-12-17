@@ -233,3 +233,32 @@ async def test_provider_catching_callback_errors_still_ends_audio_test(during_se
         await deliver_bad_audio()
         with pytest.raises(AudioTestError, match="unsupported audio format"):
             await asyncio.wait_for(output.write(AsyncMock()), .05)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["gemini-live-1", "gemini-4-live", "gemini-3.8-live", "gemini-3.1-flash-live-preview"])
+async def test_google_browser_hangup_returns_simulated_result_through_dispatch(model):
+    from src.config import GoogleProviderConfig
+    from src.core.browser_audio_adapters import _private_provider
+
+    output = BrowserOutput()
+    template = SimpleNamespace(config=GoogleProviderConfig(llm_model=model))
+    provider = _private_provider(
+        SimpleNamespace(providers={"demo": template}), "demo", "google_live",
+        {"tools": ["hangup_call"]}, output,
+    )
+    provider._call_id = "browser-fixture"
+    provider._send_message = AsyncMock()
+    provider._tool_adapter.execute_tool = AsyncMock()
+    await provider._handle_server_message({
+        "toolCall": {"functionCalls": [{"id": "demo", "name": "hangup_call", "args": {}}]},
+    })
+    if model in provider.DUPLEX_LIVE_MODELS:
+        await asyncio.wait_for(provider._tool_call_tasks["demo"], timeout=1)
+    provider._tool_adapter.execute_tool.assert_not_awaited()
+    provider._send_message.assert_awaited_once_with({
+        "toolResponse": {"functionResponses": [
+            {"id": "demo", "name": "hangup_call", "response": {"result": "not run in a test"}}
+        ]}
+    })
+    assert list(output.controls) == [{"type": "would_call", "tool": "hangup_call"}]

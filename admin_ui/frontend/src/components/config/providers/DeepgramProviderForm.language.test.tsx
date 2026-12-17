@@ -252,6 +252,11 @@ describe('Deepgram managed Think models', () => {
         expect(onChange).toHaveBeenLastCalledWith({ think_model: 'gpt-6.1-terra' });
     });
 
+    it.each(['gpt-6-luna', 'gpt-6.1-terra'])('explains tool compatibility for %s', think_model => {
+        render(<DeepgramProviderForm config={{ think_model }} onChange={vi.fn()} />);
+        expect(screen.getByText(/AVA disables reasoning for this model when tools are enabled/)).toBeVisible();
+    });
+
     it.each(['gpt-4o-mini', 'customer-existing-think'])('preserves saved %s without migration', think_model => {
         const onChange = vi.fn();
         render(<DeepgramProviderForm config={{ think_model }} onChange={onChange} />);

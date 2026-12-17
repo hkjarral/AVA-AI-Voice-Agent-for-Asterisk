@@ -251,10 +251,33 @@ async def test_new_conversation_presets_are_opt_in(smoke, monkeypatch, preset, r
             observed.append((config.api_key, config.llm_model if role == "google_live" else config.think_model))
             self.emit = args[-1]
             self._setup_complete = self._settings_acked = True
-            self._ack_event = None
+            self.websocket = self
 
         async def start_session(self, call_id, context):
-            await self.emit({"type": "AgentAudio", "data": b"hello"})
+            if role == "deepgram":
+                assert self.tool_adapter.registry is None
+                assert self.tool_adapter.get_tools_config(context["tools"])[0]["name"] == "get_demo_code"
+                await self.emit({"type": "AgentAudio", "data": b"hello"})
+                await self.emit({"type": "AgentAudioDone"})
+
+        async def send(self, payload):
+            assert json.loads(payload)["type"] == "InjectUserMessage"
+            reply = await self.tool_adapter.handle_tool_call_event(
+                {"functions": [{"id": "test", "name": "get_demo_code"}]}, {}
+            )
+            # Exercise the real adapter's result filtering before synthesizing
+            # the assistant transcript. Unknown result fields are stripped.
+            sent = []
+
+            async def capture(message):
+                sent.append(json.loads(message))
+
+            await self.tool_adapter.send_tool_result(reply, {"websocket": SimpleNamespace(send=capture)})
+            assert sent[0]["id"] == "test"
+            spoken = json.loads(sent[0]["content"])["message"]
+            await self.emit({"type": "ConversationText", "role": "assistant", "content": spoken})
+            await self.emit({"type": "AgentAudio", "data": b"reply audio"})
+            await self.emit({"type": "AgentAudioDone"})
 
         async def stop_session(self):
             pass
@@ -265,3 +288,34 @@ async def test_new_conversation_presets_are_opt_in(smoke, monkeypatch, preset, r
     assert result["status"] == "PASS"
     assert result["model"] == model
     assert observed == [("test-key", model)]
+    if role == "deepgram":
+        assert result["audio_bytes"] == len(b"reply audio")
+        assert result["tool_called"] and result["result_confirmed"]
+        assert "Orchid" not in json.dumps(result)
+
+
+@pytest.mark.asyncio
+async def test_deepgram_think_probe_rejects_greeting_only_and_closes(smoke, monkeypatch):
+    stopped = []
+
+    class GreetingOnly:
+        def __init__(self, config, llm, emit):
+            self.emit = emit
+            self._settings_acked = True
+            self.websocket = self
+
+        async def start_session(self, call_id, context):
+            await self.emit({"type": "AgentAudio", "data": b"hello"})
+            await self.emit({"type": "AgentAudioDone"})
+
+        async def send(self, payload):
+            pass
+
+        async def stop_session(self):
+            stopped.append(True)
+
+    monkeypatch.setattr("src.providers.deepgram.DeepgramProvider", GreetingOnly)
+    result = await smoke["run_one"]("deepgram_agent_luna", {"providers": {"deepgram": {"api_key": "test-key"}}}, 0.2, {})
+    assert result["status"] == "FAIL"
+    assert result["error_type"] == "TimeoutError"
+    assert stopped == [True]

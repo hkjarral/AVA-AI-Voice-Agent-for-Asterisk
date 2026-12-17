@@ -13,8 +13,10 @@ or proof of telephone-call quality.
 Check credential availability from the engine environment with
 `python scripts/provider_catalog_smoke.py --providers google_live_1,deepgram_agent_luna,deepgram_agent_terra`.
 Add `--run` only for billable requests. These presets check Google session setup
-and Deepgram settings and greeting audio. Verify conversation, tool execution,
-interruption and complete farewell playback separately before production rollout.
+and require a Deepgram greeting, a synthetic client-side function, its expected
+result in the agent transcript and completed reply audio. The probe exposes
+no operator tools. Verify interruption and farewell playback on real calls
+before production rollout.
 
 ## Lifecycle review on December 16, 2026
 

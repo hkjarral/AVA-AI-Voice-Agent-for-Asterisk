@@ -378,7 +378,12 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                                 {modelOptions('deepgram', 'llm').map(model => <option key={model.value} value={model.value}>{model.label}</option>)}
                             </Select>
                         </Field>
-                        <p className="text-xs text-muted-foreground">Deepgram-managed OpenAI models only. Standard and Advanced indicate Deepgram pricing tiers. New calls use this setting; test tool calls before rollout.</p>
+                        <p className="text-xs text-muted-foreground">Deepgram-managed OpenAI models only. Standard and Advanced indicate Deepgram pricing tiers. Test tool calls before rollout.</p>
+                        {['gpt-6-luna', 'gpt-6.1-terra'].includes(config.think_model ?? '') && (
+                            <p className="text-xs text-muted-foreground">
+                                AVA disables reasoning for this model when tools are enabled so function calls can run. Tool-free calls use the provider default.
+                            </p>
+                        )}
                     </div></ProviderFormSection>
                     <div className="space-y-2">
                         <ProviderFormSection tab="connection"><Field label="TTS API Version" htmlFor="deepgram-tts-version" help="Choose the synthesis API workflow. Available voices and tuning fields depend on this selection.">

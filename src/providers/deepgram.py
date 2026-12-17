@@ -162,14 +162,18 @@ def build_speak_provider_block(*, model: str, version: str = "v1", speed=None, e
     return block
 
 
-def build_think_provider_block(model: str) -> Dict[str, Any]:
-    """Keep legacy sampling while reasoning models use provider defaults.
+def build_think_provider_block(model: str, *, has_tools: bool = False) -> Dict[str, Any]:
+    """Choose sampling and reasoning settings for the actual function set.
 
     Deepgram's managed OpenAI path uses Chat Completions. GPT-5 and newer
     reasoning families can reject custom temperature, including 0.7; omitting
     it leaves Deepgram/OpenAI to apply the model's supported default.
     """
     block: Dict[str, Any] = {"type": "open_ai", "model": model}
+    # Managed Chat Completions accepts Settings but fails on the first tool
+    # turn with the default reasoning effort for these two models.
+    if has_tools and model in {"gpt-6-luna", "gpt-6.1-terra"}:
+        block["reasoning_mode"] = "none"
     if not str(model).strip().lower().startswith(("gpt-5", "gpt-6", "o1", "o3", "o4")):
         block["temperature"] = 0.7
     return block
@@ -971,7 +975,6 @@ class DeepgramProvider(AIProviderInterface):
         if not think_model:
             from ..utils.provider_catalog import provider_default
             think_model = provider_default("deepgram", "think_model")
-        think_provider = build_think_provider_block(think_model)
         think_prompt = persona.prompt
 
         # Log prompt source for debugging
@@ -1042,7 +1045,6 @@ class DeepgramProvider(AIProviderInterface):
         agent_settings = {
             "listen": {"provider": listen_provider},
             "think": {
-                "provider": dict(think_provider),
                 "prompt": think_prompt
             },
             "speak": {
@@ -1085,6 +1087,10 @@ class DeepgramProvider(AIProviderInterface):
                 )
         except Exception as e:
             logger.warning(f"Failed to configure tools: {e}", call_id=self.call_id, exc_info=True)
+        # Resolve once after allowlist filtering, then reuse for minimal retry.
+        think_provider = build_think_provider_block(think_model, has_tools=bool(tools_schemas))
+        settings["agent"]["think"]["provider"] = dict(think_provider)
+
         # Build and store a minimal Settings payload for fallback retry on UNPARSABLE error.
         # The retry's listen-provider block must match the primary one's shape (same
         # call to `build_listen_provider_block`) so Flux models get `version: "v2"` plus

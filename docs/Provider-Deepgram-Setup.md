@@ -94,6 +94,13 @@ For YAML, set `providers.deepgram.think_model` to `gpt-6-luna` (Standard) or
 Both use the existing Deepgram key. Leave `model` (speech recognition) and
 `tts_model` (voice) unchanged. Modular pipelines keep their own LLM settings.
 
+When AVA sends functions with either new model it sets
+`agent.think.provider.reasoning_mode` to `none` on setup and retry. With the
+managed default, both models accepted settings but failed on the first tool
+turn during testing. Deepgram's [configuration guide](https://developers.deepgram.com/docs/configure-voice-agent)
+describes the field but omits this value for OpenAI models. Both accepted it
+in live Voice Agent tests. Tool-free sessions keep the provider default.
+
 The default remains `gpt-4o-mini`. An explicit `think_model` takes precedence
 over the historical global LLM model on initial setup and retry. Before rollout,
 test a spoken reply and a harmless tool request on your account. A greeting
