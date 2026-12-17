@@ -577,14 +577,16 @@ class LocalAIServer:
         status = build_status_response(self)
         status["listener"] = listener_observation(getattr(self, "_active_listener", None))
         models = status.get("models") or {}
-        model_count = sum(1 for value in models.values() if isinstance(value, dict))
-        loaded_count = sum(
-            1 for value in models.values()
-            if isinstance(value, dict) and value.get("loaded") is True
-        )
+        runtime_mode = (status.get("config") or {}).get("runtime_mode")
+        # Minimal mode never loads the built-in LLM on purpose; only the other models are required.
+        required = [
+            value for name, value in models.items()
+            if isinstance(value, dict) and not (runtime_mode == "minimal" and name == "llm")
+        ]
+        model_count = len(required)
+        loaded_count = sum(1 for value in required if value.get("loaded") is True)
         startup_errors = (status.get("config") or {}).get("startup_errors") or {}
         degraded = bool(startup_errors) or (model_count > 0 and loaded_count < model_count)
-        runtime_mode = (status.get("config") or {}).get("runtime_mode")
         state = "degraded" if degraded else "ready"
         warnings = [f"{key}: {value}" for key, value in startup_errors.items()]
 

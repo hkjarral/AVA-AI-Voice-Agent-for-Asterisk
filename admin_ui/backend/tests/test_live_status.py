@@ -110,6 +110,198 @@ def test_local_ai_config_degraded_marks_component_degraded():
     assert components["local_ai_server"]["details"]["degraded"] is True
 
 
+def _minimal_mode_results(*, tts_loaded=True, runtime_mode="minimal"):
+    results = _sample_results()
+    results["health"]["ai_engine"]["details"]["pipelines"] = {
+        "local_hybrid_ollama": {"stt": "local_stt", "llm": "native_llm", "tts": "local_tts", "valid": True, "healthy": True, "failures": []},
+    }
+    local_details = results["health"]["local_ai_server"]["details"]
+    local_details["config"] = {"runtime_mode": runtime_mode, "degraded": False, "startup_errors": {}}
+    local_details["models"] = {"stt": {"loaded": True}, "llm": {"loaded": False}, "tts": {"loaded": tts_loaded}}
+    results["config"] = {
+        "default_provider": "local_hybrid_ollama",
+        "active_pipeline": "local_hybrid_ollama",
+        "providers": {
+            "native_llm": {"type": "openai", "chat_model": "provider-model", "max_tokens": 64, "api_key": "dummy-key"},
+        },
+        "pipelines": {
+            "local_hybrid_ollama": {
+                "stt": "local_stt", "llm": "native_llm", "tts": "local_tts",
+                "options": {"llm": {"model": "big-model", "max_tokens": 200, "temperature": 0.7}},
+            },
+        },
+    }
+    results["catalog"] = {"state": "ready", "pipelines": [], "agents": [], "providers": []}
+    return results
+
+
+def test_minimal_mode_unloaded_builtin_llm_is_not_degraded():
+    components = live_status.normalize_probe_results(_minimal_mode_results())
+
+    local = components["local_ai_server"]
+    assert local["state"] == "ready"
+    assert local["summary"] == "Local AI connected, 2/2 models loaded (built-in LLM off in minimal mode)"
+    assert local["details"]["pipeline_llm"] == {
+        "pipeline": "local_hybrid_ollama", "provider": "native_llm", "type": "openai", "local": False,
+        "model": "big-model", "max_tokens": 200, "temperature": 0.7, "context": None, "check": "ok", "error": None,
+        "builtin_llm_needed": False,
+    }
+
+
+def test_minimal_mode_still_warns_when_a_required_model_fails():
+    components = live_status.normalize_probe_results(_minimal_mode_results(tts_loaded=False))
+    assert components["local_ai_server"]["state"] == "degraded"
+    assert components["local_ai_server"]["summary"].startswith("Local AI connected, 1/2 models loaded")
+
+    results = _minimal_mode_results()
+    results["health"]["local_ai_server"]["details"]["config"]["startup_errors"] = {"stt": "model missing"}
+    assert live_status.normalize_probe_results(results)["local_ai_server"]["state"] == "degraded"
+
+    # Outside minimal mode an unloaded built-in LLM is still a real gap.
+    full = live_status.normalize_probe_results(_minimal_mode_results(runtime_mode="full"))
+    assert full["local_ai_server"]["state"] == "degraded"
+    assert full["local_ai_server"]["summary"] == "Local AI connected, 2/3 models loaded"
+
+
+def test_pipeline_llm_reports_its_own_check_and_provider_limits():
+    results = _minimal_mode_results()
+    del results["config"]["pipelines"]["local_hybrid_ollama"]["options"]
+    results["health"]["ai_engine"]["details"]["pipelines"]["local_hybrid_ollama"].update(
+        healthy=False, failures=[{"component": "llm", "key": "native_llm", "error": "Connection refused"}],
+    )
+
+    llm = live_status.normalize_probe_results(results)["local_ai_server"]["details"]["pipeline_llm"]
+
+    assert (llm["model"], llm["max_tokens"], llm["check"], llm["error"]) == ("provider-model", 64, "error", "Connection refused")
+    assert "api_key" not in llm
+    results["config"]["default_provider"] = "openai_realtime"
+    results["config"]["active_pipeline"] = None
+    assert live_status.normalize_probe_results(results)["local_ai_server"]["details"]["pipeline_llm"] is None
+
+
+def _example_shaped_results(default):
+    # Shaped like config/ai-agent.example.yaml: component keys resolve to providers by prefix.
+    results = _minimal_mode_results()
+    results["health"]["ai_engine"]["details"]["pipelines"] = {
+        "local_hybrid": {"stt": "local_stt", "llm": "openai_llm", "tts": "local_tts", "valid": True, "healthy": True, "failures": []},
+        "local_only": {"stt": "local_stt", "llm": "local_llm", "tts": "local_tts", "valid": True, "healthy": True, "failures": []},
+    }
+    results["config"] = {
+        "default_provider": default,
+        "active_pipeline": "local_hybrid",
+        "providers": {
+            "local": {"enabled": True, "ws_url": "ws://127.0.0.1:8765"},
+            "openai": {"enabled": True, "api_key": "${OPENAI_API_KEY}", "chat_model": "gpt-example", "max_tokens": 150},
+            "openai_realtime": {"enabled": True, "type": "openai_realtime"},
+        },
+        "pipelines": {
+            "local_hybrid": {"stt": "local_stt", "llm": "openai_llm", "tts": "local_tts"},
+            "local_only": {"stt": "local_stt", "llm": "local_llm", "tts": "local_tts"},
+        },
+    }
+    return results
+
+
+def test_pipeline_llm_resolves_component_keys_by_provider_prefix():
+    hybrid = live_status.normalize_probe_results(_example_shaped_results("local_hybrid"))["local_ai_server"]
+    llm = hybrid["details"]["pipeline_llm"]
+    assert (llm["provider"], llm["local"], llm["model"], llm["max_tokens"]) == ("openai_llm", False, "gpt-example", 150)
+    assert hybrid["state"] == "ready"
+
+    local_only = live_status.normalize_probe_results(_example_shaped_results("local_only"))["local_ai_server"]
+    assert local_only["details"]["pipeline_llm"]["local"] is True
+    # The default pipeline needs the built-in LLM, so leaving it unloaded in minimal mode is a real failure.
+    assert local_only["state"] == "degraded"
+    assert local_only["summary"] == "Local AI connected, 2/3 models loaded"
+
+
+def test_full_agent_default_reports_no_pipeline_llm_and_keeps_llm_required():
+    local = live_status.normalize_probe_results(_example_shaped_results("openai_realtime"))["local_ai_server"]
+    assert local["details"]["pipeline_llm"] is None
+    assert local["state"] == "degraded"
+
+
+def _catalog(pipelines=(), agents=(), providers=()):
+    return {"state": "ready", "pipelines": list(pipelines), "agents": list(agents), "providers": list(providers)}
+
+
+def test_builtin_llm_stays_required_when_another_enabled_pipeline_or_local_agent_needs_it():
+    needs_llm = {"name": "local_only", "enabled": True, "local_components": ["stt", "llm", "tts"]}
+    local_agent = {"name": "local", "kind": "local", "full_agent": True}
+    for catalog in (
+        _catalog([needs_llm]),
+        _catalog(agents=[{"enabled": True, "route": {"kind": "provider", "provider_instance": "local"}}], providers=[local_agent]),
+    ):
+        results = _minimal_mode_results()
+        results["catalog"] = catalog
+        local = live_status.normalize_probe_results(results)["local_ai_server"]
+        assert local["details"]["pipeline_llm"]["builtin_llm_needed"] is True
+        assert local["state"] == "degraded"
+
+    # Disabled pipelines and inactive agents do not count.
+    for catalog in (
+        _catalog([{**needs_llm, "enabled": False}]),
+        _catalog(agents=[{"enabled": False, "route": {"kind": "provider", "provider_instance": "local"}}], providers=[local_agent]),
+    ):
+        results = _minimal_mode_results()
+        results["catalog"] = catalog
+        assert live_status.normalize_probe_results(results)["local_ai_server"]["state"] == "ready"
+
+    # An unreadable catalog (e.g. a locked agents DB) keeps the built-in LLM required.
+    for catalog in ({"state": "unavailable", "pipelines": [], "agents": [], "providers": []}, None):
+        results = _minimal_mode_results()
+        results["catalog"] = catalog
+        local = live_status.normalize_probe_results(results)["local_ai_server"]
+        assert local["details"]["pipeline_llm"]["builtin_llm_needed"] is True
+        assert local["state"] == "degraded"
+
+
+def test_unresolved_pipeline_llm_provider_keeps_builtin_llm_required():
+    for providers in ([], {}, {"other_llm": {"type": "openai"}}):
+        results = _minimal_mode_results()
+        results["config"]["providers"] = providers
+        local = live_status.normalize_probe_results(results)["local_ai_server"]
+        assert local["details"]["pipeline_llm"] is None
+        assert local["state"] == "degraded"
+    # A valid external provider still drops the requirement.
+    assert live_status.normalize_probe_results(_minimal_mode_results())["local_ai_server"]["state"] == "ready"
+
+
+def _llm_for(provider_key, provider, options=None):
+    results = _minimal_mode_results()
+    pipeline = results["config"]["pipelines"]["local_hybrid_ollama"]
+    pipeline["llm"] = provider_key
+    pipeline["options"] = {"llm": options or {}}
+    results["config"]["providers"] = {provider_key: provider}
+    return live_status.normalize_probe_results(results)["local_ai_server"]
+
+
+def test_untyped_local_llm_block_is_the_builtin_llm_and_types_are_normalized():
+    local = _llm_for("local_llm", {"enabled": True, "ws_url": "ws://127.0.0.1:8765"})
+    assert local["details"]["pipeline_llm"]["local"] is True
+    assert local["state"] == "degraded"
+    retyped = _llm_for("local_llm", {"type": " OpenAI ", "chat_model": "remote-model"})["details"]["pipeline_llm"]
+    assert (retyped["type"], retyped["local"], retyped["model"]) == ("openai", False, "remote-model")
+
+
+def test_pipeline_llm_limits_follow_the_selected_adapter():
+    ollama = _llm_for(
+        "ollama_llm", {"type": "ollama", "model": "llama-big", "max_tokens": 120, "num_ctx": 8192},
+        {"chat_model": "ignored", "max_completion_tokens": 999},
+    )["details"]["pipeline_llm"]
+    assert (ollama["model"], ollama["max_tokens"], ollama["context"]) == ("llama-big", 120, 8192)
+    assert _llm_for("ollama_llm", {"type": "ollama"})["details"]["pipeline_llm"]["max_tokens"] == 200
+    # The adapter reads num_ctx before context_window on the merged provider + options dict.
+    assert _llm_for("ollama_llm", {"type": "ollama", "num_ctx": 8192}, {"context_window": 2048})["details"]["pipeline_llm"]["context"] == 8192
+    assert _llm_for("ollama_llm", {"type": "ollama", "num_ctx": 8192}, {"num_ctx": 4096})["details"]["pipeline_llm"]["context"] == 4096
+    google = _llm_for("google_llm", {"type": "google", "llm_model": "gemini-x"}, {"max_output_tokens": 300})["details"]["pipeline_llm"]
+    assert (google["model"], google["max_tokens"], google["context"]) == ("gemini-x", 300, None)
+    minimax = _llm_for("minimax_llm", {"type": "minimax", "chat_model": "m3", "max_tokens": 90}, {"num_ctx": 4096})["details"]["pipeline_llm"]
+    assert (minimax["model"], minimax["max_tokens"], minimax["context"]) == ("m3", 90, None)
+    openai = _llm_for("openai_llm", {"type": "openai", "chat_model": "p", "max_completion_tokens": 50}, {"model": "o", "max_tokens": 70})["details"]["pipeline_llm"]
+    assert (openai["model"], openai["max_tokens"]) == ("o", 70)
+
+
 def test_platform_failed_checks_are_error_not_unreachable():
     results = _sample_results()
     results["platform"] = {
@@ -386,6 +578,86 @@ def test_live_status_publish_upserts_pushed_components(monkeypatch):
     assert snapshot["components"]["ai_engine"]["source"] == "push"
     assert snapshot["components"]["ai_engine"]["publisher"] == "ai_engine"
     assert snapshot["components"]["sessions"]["details"]["active_calls"] == 0
+
+
+def test_live_status_publish_adds_pipeline_llm_to_local_ai_push(monkeypatch):
+    monkeypatch.setenv("LIVE_STATUS_PUSH_TOKEN", "push-secret")
+    monkeypatch.setattr(live_status.system_api, "_dotenv_value", lambda key: None)
+    results = _minimal_mode_results()
+    monkeypatch.setattr(live_status, "_read_pipeline_config", lambda: results["config"])
+    monkeypatch.setattr(live_status, "_read_topology_catalog", lambda: results.get("catalog"))
+    hub = StatusHub()
+    monkeypatch.setattr(live_status, "status_hub", hub)
+    asyncio.run(hub.upsert_components({"ai_engine": component(
+        state="ready", summary="AI Engine ready", details=results["health"]["ai_engine"]["details"],
+    )}))
+
+    app = FastAPI()
+    app.include_router(live_status.publish_router, prefix="/api/system")
+    response = TestClient(app).post(
+        "/api/system/live-status/publish",
+        headers={"Authorization": "Bearer push-secret"},
+        json={"source": "local_ai_server", "components": {"local_ai_server": {
+            "state": "ready", "summary": "Local AI ready, 2/2 models loaded",
+            "details": results["health"]["local_ai_server"]["details"],
+        }}},
+    )
+
+    assert response.status_code == 200
+    llm = asyncio.run(hub.snapshot())["components"]["local_ai_server"]["details"]["pipeline_llm"]
+    assert (llm["provider"], llm["model"], llm["max_tokens"], llm["check"]) == ("native_llm", "big-model", 200, "ok")
+
+
+def _push_local(monkeypatch, results, *, details=None):
+    monkeypatch.setenv("LIVE_STATUS_PUSH_TOKEN", "push-secret")
+    monkeypatch.setattr(live_status.system_api, "_dotenv_value", lambda key: None)
+    monkeypatch.setattr(live_status, "_read_pipeline_config", lambda: results["config"])
+    monkeypatch.setattr(live_status, "_read_topology_catalog", lambda: results.get("catalog"))
+    hub = StatusHub()
+    monkeypatch.setattr(live_status, "status_hub", hub)
+    asyncio.run(hub.upsert_components({"ai_engine": component(
+        state="ready", summary="AI Engine ready", details=results["health"]["ai_engine"]["details"],
+    )}))
+    app = FastAPI()
+    app.include_router(live_status.publish_router, prefix="/api/system")
+    response = TestClient(app).post(
+        "/api/system/live-status/publish",
+        headers={"Authorization": "Bearer push-secret"},
+        # Local AI pushes its status response as details, with runtime_mode under config.
+        json={"source": "local_ai_server", "components": {"local_ai_server": {
+            "state": "ready", "summary": "Local AI ready, 2/2 models loaded",
+            "details": details or results["health"]["local_ai_server"]["details"],
+        }}},
+    )
+    assert response.status_code == 200
+    return asyncio.run(hub.snapshot())["components"]["local_ai_server"]
+
+
+def test_live_status_publish_degrades_local_llm_pipeline_like_the_probe(monkeypatch):
+    pushed = _push_local(monkeypatch, _example_shaped_results("local_only"))
+    assert pushed["details"]["pipeline_llm"]["local"] is True
+    assert pushed["state"] == "degraded"
+    assert pushed["summary"] == "Local AI degraded, built-in LLM not loaded in minimal mode"
+
+    assert _push_local(monkeypatch, _example_shaped_results("local_hybrid"))["state"] == "ready"
+
+
+def test_live_status_publish_keeps_llm_required_when_another_pipeline_needs_it(monkeypatch):
+    results = _minimal_mode_results()
+    results["catalog"] = _catalog([{"name": "local_only", "enabled": True, "local_components": ["llm"]}])
+    pushed = _push_local(monkeypatch, results)
+    assert pushed["details"]["pipeline_llm"]["builtin_llm_needed"] is True
+    assert pushed["state"] == "degraded"
+
+
+def test_live_status_publish_survives_pipeline_llm_failure(monkeypatch):
+    def broken(*_args):
+        raise RuntimeError("bad config")
+
+    monkeypatch.setattr(live_status, "_default_pipeline_llm", broken)
+    pushed = _push_local(monkeypatch, _minimal_mode_results())
+    assert pushed["details"]["pipeline_llm"] is None
+    assert pushed["state"] == "degraded"
 
 
 def test_live_status_publish_rejects_unsupported_component(monkeypatch):

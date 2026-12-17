@@ -213,6 +213,22 @@ it('keeps unused Local AI neutral and marks only needed model failures',()=>{
  expect(screen.getByRole('button',{name:/STT Model name unavailable/})).toHaveClass('topology-issue');
  expect(screen.getByRole('button',{name:/LLM Model name unavailable/})).not.toHaveClass('topology-issue');
 });
+it('marks the built-in LLM as not used when a minimal-mode pipeline uses its own LLM, like the Models page',()=>{
+ const hybrid={...catalog,agents:[catalog.agents[0]],pipelines:[{...catalog.pipelines[0],enabled:true,local_components:['stt','tts'] as ('stt'|'tts')[]}]};const data=snapshot();
+ data.components.local_ai_server={...data.components.sessions,state:'ready',details:{runtime_mode:'minimal',models:{stt:{loaded:true},tts:{loaded:true},llm:{loaded:false}},pipeline_llm:{pipeline:'local_hybrid',provider:'native_llm',local:false,model:'big-model',max_tokens:200,context:null,check:'ok'}}};
+ mount({catalog:hybrid,snapshot:data});
+ const llm=screen.getByRole('button',{name:/LLM Model name unavailable/});
+ expect(llm).toHaveTextContent('Not used');expect(llm).not.toHaveClass('topology-issue');
+ fireEvent.click(llm);
+ expect(screen.getByText(/Calls use native_llm from pipeline local_hybrid: big-model · max 200 tokens · context is set on the LLM server/)).toBeVisible();
+});
+it('does not call the built-in LLM unused while another enabled pipeline needs it',()=>{
+ const both={...catalog,agents:[catalog.agents[0]],pipelines:[{...catalog.pipelines[0],enabled:true,local_components:['stt','tts'] as ('stt'|'llm'|'tts')[]},{...catalog.pipelines[0],name:'local_only',enabled:true,local_components:['stt','llm','tts'] as ('stt'|'llm'|'tts')[]}]};const data=snapshot();
+ data.components.local_ai_server={...data.components.sessions,state:'ready',details:{runtime_mode:'minimal',models:{stt:{loaded:true},tts:{loaded:true},llm:{loaded:false}},pipeline_llm:{pipeline:'local_hybrid',provider:'native_llm',local:false,model:'big-model',max_tokens:200,context:null,check:'ok'}}};
+ mount({catalog:both,snapshot:data});
+ const llm=screen.getByRole('button',{name:/LLM Model name unavailable/});
+ expect(llm).not.toHaveTextContent('Not used');expect(llm).toHaveTextContent('Unavailable');expect(llm).toHaveClass('topology-issue');
+});
 it('uses readable provider headings, call states and named detail destinations',()=>{
  const named={...catalog,providers:[{name:'google_live',kind:'google_live',enabled:true,full_agent:true}],agents:[catalog.agents[0]]};
  const rows=[{...call,effective_route:{...call.effective_route,provider_instance:'google_live'}},{...call,reference:'fedcba9876543210',effective_route:{...call.effective_route,provider_instance:'google_live'}}];
