@@ -1253,6 +1253,7 @@ class FasterWhisperSTTBackend:
         compute_type: str = "int8",
         language: str = "en",
         sample_rate: int = 16000,
+        cpu_fallback: Optional[str] = None,
     ):
         """
         Initialize Faster-Whisper backend.
@@ -1263,6 +1264,9 @@ class FasterWhisperSTTBackend:
             compute_type: Computation type (int8, float16, float32)
             language: Language code for transcription
             sample_rate: Audio sample rate (default 16000 Hz)
+            cpu_fallback: On CUDA, what to do when the GPU runs out of memory mid-call: "lazy" (default) loads a
+                CPU copy on the first out-of-memory error, "preload" loads it at startup, "off" returns no text.
+                Defaults to FASTER_WHISPER_CPU_FALLBACK.
         """
         self.model_size = model_size
         self.device = device
@@ -1271,6 +1275,14 @@ class FasterWhisperSTTBackend:
         self.sample_rate = sample_rate
         self.model = None
         self._initialized = False
+        self._device: Optional[str] = None
+        self._cpu_model = None
+        self._cache_dir = os.path.join("/app", "models", "stt", "faster_whisper_cache")
+        fallback = (cpu_fallback or os.getenv("FASTER_WHISPER_CPU_FALLBACK", "") or "lazy").strip().lower()
+        if fallback not in ("lazy", "preload", "off"):
+            logging.warning("FASTER_WHISPER_CPU_FALLBACK=%r is not lazy, preload or off; using lazy", fallback)
+            fallback = "lazy"
+        self._cpu_fallback = fallback
         # Audio buffer for chunked processing
         self._audio_buffer = np.array([], dtype=np.float32)
         # Minimum audio length for processing (1.5 seconds)
@@ -1319,7 +1331,7 @@ class FasterWhisperSTTBackend:
             # Store downloaded models under the bind-mounted volume so they
             # persist across container rebuilds (default HuggingFace cache is
             # ephemeral inside the container).
-            cache_dir = os.path.join("/app", "models", "stt", "faster_whisper_cache")
+            cache_dir = self._cache_dir
             os.makedirs(cache_dir, exist_ok=True)
 
             model_options = {
@@ -1344,15 +1356,14 @@ class FasterWhisperSTTBackend:
                 try:
                     list(self.model.transcribe(np.zeros(self.sample_rate, dtype=np.float32), beam_size=1, vad_filter=False, temperature=0)[0])
                     logging.info("🔥 FASTER-WHISPER - CUDA warm-up done")
-                except Exception as exc:
-                    logging.warning("FASTER-WHISPER - CUDA warm-up failed: %s", exc)
-                try:
-                    # Loaded now so a mid-call CUDA out-of-memory falls back without a load delay.
-                    self._cpu_model = WhisperModel(
-                        self.model_size, device="cpu", compute_type="int8", download_root=cache_dir, local_files_only=True,
-                    )
-                except Exception as exc:
-                    logging.warning("FASTER-WHISPER - CPU fallback copy not loaded: %s", exc)
+                except Exception:
+                    logging.warning("FASTER-WHISPER - CUDA warm-up failed", exc_info=True)
+                if self._cpu_fallback == "preload":
+                    try:
+                        # Loaded now so a mid-call CUDA out-of-memory falls back without a load delay.
+                        self._cpu_model = self._load_cpu_model()
+                    except Exception:
+                        logging.warning("FASTER-WHISPER - CPU fallback copy not loaded", exc_info=True)
             logging.info("✅ FASTER-WHISPER - Model loaded successfully")
             return True
             
@@ -1469,19 +1480,22 @@ class FasterWhisperSTTBackend:
             return list(segments), info
         except RuntimeError as exc:
             message = str(exc).lower()
-            if not ("out of memory" in message or "alloc_failed" in message) or getattr(self, "_device", None) != "cuda":
+            oom = "out of memory" in message or "alloc_failed" in message
+            if not oom or self._device != "cuda" or self._cpu_fallback == "off":
                 raise
-            if getattr(self, "_cpu_model", None) is None:
-                from faster_whisper import WhisperModel
+            if self._cpu_model is None:
                 logging.warning("⚠️ FASTER-WHISPER - CUDA out of memory, loading a CPU copy for fallback")
-                self._cpu_model = WhisperModel(
-                    self.model_size, device="cpu", compute_type="int8",
-                    download_root=os.path.join("/app", "models", "stt", "faster_whisper_cache"),
-                    local_files_only=True,
-                )
+                self._cpu_model = self._load_cpu_model()
             logging.warning("⚠️ FASTER-WHISPER - CUDA out of memory, transcribing this utterance on the CPU")
             segments, info = self._cpu_model.transcribe(audio, **kwargs)
             return list(segments), info
+
+    def _load_cpu_model(self):
+        from faster_whisper import WhisperModel
+
+        return WhisperModel(
+            self.model_size, device="cpu", compute_type="int8", download_root=self._cache_dir, local_files_only=True,
+        )
 
     def transcribe_pcm16(
         self, pcm16_audio: bytes, language: Optional[str] = None, *, raise_on_error: bool = False
@@ -1525,6 +1539,7 @@ class FasterWhisperSTTBackend:
     def shutdown(self) -> None:
         """Shutdown the model."""
         self.model = None
+        self._cpu_model = None
         self._initialized = False
         self._audio_buffer = np.array([], dtype=np.float32)
         logging.info("🛑 FASTER-WHISPER - Model shutdown")
