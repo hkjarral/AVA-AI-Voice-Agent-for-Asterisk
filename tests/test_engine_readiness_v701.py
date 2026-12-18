@@ -275,3 +275,40 @@ async def test_local_warm_loop_stops_once_connected():
             await task
         except asyncio.CancelledError:
             pass
+
+
+@pytest.mark.asyncio
+async def test_default_pipeline_ready_reports_provider_ok():
+    """Pipeline default (local_hybrid) must report provider_ok alongside pipeline_ok."""
+    engine = _make_engine(
+        default_provider="local_hybrid",
+        providers={},
+        provider_kinds={},
+        pipelines={"local_hybrid": MagicMock()},
+        pipeline_orchestrator=_PipelineOrchestratorStub(ready=True),
+    )
+
+    status, body = await _call_ready(engine)
+
+    assert status == 200
+    assert body["pipeline_ok"] is True
+    assert body["provider_ok"] is True
+    assert body["ready"] is True
+
+
+@pytest.mark.asyncio
+async def test_default_pipeline_unhealthy_reports_provider_ok_false():
+    engine = _make_engine(
+        default_provider="local_hybrid",
+        providers={},
+        provider_kinds={},
+        pipelines={"local_hybrid": MagicMock()},
+        pipeline_orchestrator=_PipelineOrchestratorStub(ready=False),
+    )
+
+    status, body = await _call_ready(engine)
+
+    assert status == 503
+    assert body["pipeline_ok"] is False
+    assert body["provider_ok"] is False
+    assert body["ready"] is False
