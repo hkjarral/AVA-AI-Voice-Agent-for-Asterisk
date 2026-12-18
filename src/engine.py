@@ -29481,9 +29481,21 @@ class Engine:
             default_target = getattr(self.config, "default_provider", None) if self.config else None
             provider_ok = False
             pipeline_ok = False
+            provider_name = None
+            pipeline_entry = None
 
             if default_target in (self.providers or {}):
-                prov = self.providers[default_target]
+                provider_name = default_target
+            elif self.config and hasattr(self.config, "pipelines") and default_target in (self.config.pipelines or {}):
+                pipeline_entry = (self.config.pipelines or {}).get(default_target)
+                pipeline_ok = self._pipeline_is_ready(default_target)
+                # The LLM component of the default pipeline is the provider
+                # that serves inference. Report its readiness here instead of
+                # leaving provider_ok=false forever on pipeline defaults.
+                provider_name = getattr(pipeline_entry, "llm", None)
+
+            if provider_name and provider_name in (self.providers or {}):
+                prov = self.providers[provider_name]
                 try:
                     # HIGH-2: for a local default provider, readiness must reflect
                     # an active WS connection (local_ai_server can take 5-10 min to
@@ -29491,14 +29503,17 @@ class Engine:
                     # is_connected() is a cheap, non-blocking WS-state check. All
                     # other provider kinds keep the URL-present behavior (admin_ui
                     # also consumes /ready, so non-local readiness must not be stricter).
-                    if self._get_provider_kind(default_target) == "local" and hasattr(prov, "is_connected"):
+                    if self._get_provider_kind(provider_name) == "local" and hasattr(prov, "is_connected"):
                         provider_ok = bool(prov.is_connected())
                     else:
                         provider_ok = bool(prov.is_ready()) if hasattr(prov, "is_ready") else True
                 except Exception:
                     provider_ok = True
-            elif self.config and hasattr(self.config, "pipelines") and default_target in (self.config.pipelines or {}):
-                pipeline_ok = self._pipeline_is_ready(default_target)
+            elif pipeline_entry is not None:
+                # Pipeline component providers (e.g. openai_llm) are not in
+                # self.providers; the orchestrator connectivity validation
+                # already covers them, so mirror pipeline_ok.
+                provider_ok = pipeline_ok
 
             default_ok = provider_ok or pipeline_ok
             is_ready = ari_connected and transport_ok and default_ok
