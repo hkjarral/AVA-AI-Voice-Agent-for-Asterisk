@@ -1351,8 +1351,8 @@ class FasterWhisperSTTBackend:
             self._initialized = True
             self._device = device
             if device == "cuda":
-                # Whisper pads every input to 30 s, so one pass reserves the encoder's working memory in CTranslate2's
-                # caching allocator (needs CT2_CUDA_CACHING_ALLOCATOR_CONFIG with bins big enough) before other GPU users take it.
+                # Whisper pads every input to 30 s, so one pass at load shows whether the encoder fits next to the
+                # other GPU users, instead of on the first call.
                 try:
                     list(self.model.transcribe(np.zeros(self.sample_rate, dtype=np.float32), beam_size=1, vad_filter=False, temperature=0)[0])
                     logging.info("🔥 FASTER-WHISPER - CUDA warm-up done")
@@ -1485,7 +1485,11 @@ class FasterWhisperSTTBackend:
                 raise
             if self._cpu_model is None:
                 logging.warning("⚠️ FASTER-WHISPER - CUDA out of memory, loading a CPU copy for fallback")
-                self._cpu_model = self._load_cpu_model()
+                try:
+                    self._cpu_model = self._load_cpu_model()
+                except Exception:
+                    logging.warning("FASTER-WHISPER - CPU copy failed to load", exc_info=True)
+                    raise exc from None
             logging.warning("⚠️ FASTER-WHISPER - CUDA out of memory, transcribing this utterance on the CPU")
             segments, info = self._cpu_model.transcribe(audio, **kwargs)
             return list(segments), info

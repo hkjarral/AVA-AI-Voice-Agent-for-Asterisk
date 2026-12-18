@@ -888,6 +888,19 @@ def test_faster_whisper_lazy_fallback_loads_cpu_copy_on_first_oom(monkeypatch):
     assert backend._cpu_model is None
 
 
+def test_faster_whisper_keeps_the_cuda_error_when_the_cpu_copy_fails_to_load(monkeypatch):
+    stt = _load("stt_backends")
+    backend = _cuda_backend(stt)
+    cuda_error = RuntimeError("CUDA failed with error out of memory")
+    backend.model.transcribe.side_effect = cuda_error
+    monkeypatch.setattr(backend, "_load_cpu_model", Mock(side_effect=OSError("cache unreadable")))
+
+    with pytest.raises(RuntimeError) as raised:
+        backend._transcribe(b"")
+    assert raised.value is cuda_error
+    assert backend._cpu_model is None
+
+
 @pytest.mark.parametrize("device, fallback, error", [
     ("cuda", "lazy", "some other CUDA failure"),
     ("cpu", "lazy", "out of memory"),
