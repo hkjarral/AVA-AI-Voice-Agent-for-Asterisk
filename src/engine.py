@@ -21503,8 +21503,8 @@ class Engine:
                                     # Wait for filler playback to finish, then release the
                                     # streaming slot so the real LLM→TTS overlap can use it.
                                     if not await self.streaming_playback_manager.stop_streaming_playback(call_id, drain=True):
-                                        # Barge-in stopped the filler: the caller has moved on from this turn.
-                                        _filler_interrupted = newer_input()
+                                        # Barge-in stopped the filler: end the turn only if the caller has moved on.
+                                        _filler_interrupted = not continuation_current("pipeline-filler-drain")
                                     # Backdate tts_ended_ts so the post_tts_end_protection_ms
                                     # window has already expired. This avoids blocking barge-in
                                     # between filler and real response, while keeping the echo
