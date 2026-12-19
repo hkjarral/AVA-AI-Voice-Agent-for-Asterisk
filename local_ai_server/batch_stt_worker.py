@@ -25,6 +25,7 @@ def _transcribe(args: argparse.Namespace, pcm16: bytes) -> str:
             device=args.device,
             compute_type=args.compute_type,
             language=args.configured_language,
+            cpu_fallback="off",  # one-shot job: a second model is not worth loading
         )
         if not backend.initialize():
             raise RuntimeError("stt_unavailable")
