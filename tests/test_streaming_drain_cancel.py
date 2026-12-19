@@ -35,3 +35,17 @@ async def test_cancelling_the_waiter_still_propagates():
     assert waiter.cancelled()
     assert not streaming_task.done()  # shield keeps the stream running for its own cleanup
     streaming_task.cancel()
+
+
+async def test_teardown_cancelling_waiter_and_stream_together_still_propagates():
+    manager, streaming_task = _manager_with_stream()
+    waiter = asyncio.create_task(manager.stop_streaming_playback("call", drain=True))
+    await asyncio.sleep(0)
+    streaming_task.cancel()
+    waiter.cancel()  # both in one tick: the waiter's own cancellation must win
+
+    try:
+        await waiter
+    except asyncio.CancelledError:
+        pass
+    assert waiter.cancelled()
