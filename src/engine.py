@@ -10809,9 +10809,11 @@ class Engine:
             await self._put_pipeline_stream_chunk(
                 call_id, stream_id, stream_queue, None, owner_check=owner_check,
             )
-            await self.streaming_playback_manager.stop_streaming_playback(
+            drained = await self.streaming_playback_manager.stop_streaming_playback(
                 call_id, drain=True
             )
+            if not drained and owner_check is not None and not owner_check():
+                raise _PipelinePlaybackInterrupted("The caller turn changed during playback")
             logger.info(
                 "Pipeline tool continuation streaming completed",
                 call_id=call_id,
@@ -21462,6 +21464,7 @@ class Engine:
                         if _filler_phrases:
                             import random as _rnd
                             _filler_text = _rnd.choice(_filler_phrases)
+                            _filler_interrupted = False
                             try:
                                 _filler_q: asyncio.Queue = asyncio.Queue(maxsize=64)
                                 _old_pn = getattr(session, "provider_name", None)
@@ -21499,7 +21502,9 @@ class Engine:
                                     )
                                     # Wait for filler playback to finish, then release the
                                     # streaming slot so the real LLM→TTS overlap can use it.
-                                    await self.streaming_playback_manager.stop_streaming_playback(call_id, drain=True)
+                                    if not await self.streaming_playback_manager.stop_streaming_playback(call_id, drain=True):
+                                        # Barge-in stopped the filler: end the turn only if the caller has moved on.
+                                        _filler_interrupted = not continuation_current("pipeline-filler-drain")
                                     # Backdate tts_ended_ts so the post_tts_end_protection_ms
                                     # window has already expired. This avoids blocking barge-in
                                     # between filler and real response, while keeping the echo
@@ -21515,6 +21520,8 @@ class Engine:
                                     await self.streaming_playback_manager.stop_streaming_playback(call_id)
                                 except Exception:
                                     pass
+                            if _filler_interrupted:
+                                return
 
                     # ── Streaming overlap: LLM tokens → sentence split → TTS ──
                     # Works even when tools are configured: if the LLM returns a tool
