@@ -378,6 +378,17 @@ async def test_openai_llm_stream_tool_call_parameters_are_always_a_dict(argument
 
 
 @pytest.mark.asyncio
+async def test_openai_llm_stream_accepts_object_tool_call_arguments():
+    calls = await _stream_tool_calls([
+        [{"index": 0, "id": "call_1", "function": {"name": "hangup_call", "arguments": {"reason": "done"}}},
+         {"index": 1, "id": "call_2", "function": {"name": "transfer", "arguments": {}}}],
+        [{"index": 1, "function": {"arguments": "{\"to\":\"100\"}"}}],
+    ])
+
+    assert [call["parameters"] for call in calls] == [{"reason": "done"}, {"to": "100"}]
+
+
+@pytest.mark.asyncio
 async def test_openai_llm_stream_keeps_two_tool_calls_without_index_apart():
     calls = await _stream_tool_calls([
         [{"id": "call_a", "type": "function", "function": {"name": "hangup_call", "arguments": ""}}],

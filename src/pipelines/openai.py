@@ -869,8 +869,11 @@ class OpenAILLMAdapter(LLMComponent):
                                 func = tc_delta.get("function", {})
                                 if func.get("name"):
                                     entry["name"] = func["name"]
-                                if func.get("arguments"):
-                                    entry["arguments"] += func["arguments"]
+                                arguments = func.get("arguments")
+                                if isinstance(arguments, dict):  # the whole object, not a piece of its JSON text
+                                    arguments = json.dumps(arguments) if arguments else ""
+                                if arguments:
+                                    entry["arguments"] += arguments
                     except json.JSONDecodeError:
                         continue
 
