@@ -6815,6 +6815,38 @@ def _update_plan_failure_detail(
     )
     if ownership_refusal:
         return ownership_refusal.group(1)
+    # The plan CLI can reject the selected build after the preliminary Web
+    # probe passed. Never suggest checkout repairs for a resource refusal.
+    # Emit only fixed labels and bounded numeric fields, never host paths,
+    # command suggestions or any other child output.
+    resource = re.search(
+        r"(?m)^(?:Error: )?Update resource preview refused before checkout: ([^\r\n]*)",
+        (updater_output or "")[:65536],
+    )
+    if resource:
+        reason = resource.group(1)
+        for store, pattern in (
+            ("external containerd filesystem",
+             r"Update preflight: external containerd filesystem .{1,4096}? has ([0-9]{1,10}) GiB available; "
+             r"this update needs ([0-9]{1,10}) GiB there\."),
+            ("Docker storage",
+             r"Docker has ([0-9]{1,10}) GiB free on this server\. This update needs ([0-9]{1,10}) GiB\."),
+            ("AVA backup storage",
+             r"The disk holding your AVA installation has ([0-9]{1,10}) GiB free\. "
+             r"Saving the update backup needs ([0-9]{1,10}) GiB\."),
+        ):
+            capacity = re.match(pattern, reason)
+            if capacity:
+                available, required = capacity.groups()
+                return (
+                    f"Insufficient update storage on {store}. {available} GiB available, {required} GiB required. "
+                    "No checkout or update started. Check the affected filesystem on the host, "
+                    "preserve rollback images and backups, then refresh the preview."
+                )
+        return (
+            "Update resource check failed before checkout. Review disk space, memory and Docker "
+            "access with the installation owner's host CLI preview for the same target."
+        )
     # Child diagnostics can contain credentialed origin URLs or private config.
     # Keep the fixed recovery guidance without reflecting source bytes.
     output = _remote_query_failure(1, updater_output)[1]
