@@ -24,7 +24,7 @@ read access, run the following example with the proposed and previous versions.
 Keep the output private and outside the checkout.
 
 ~~~sh
-python3 -m scripts.maintainer_report release --target 8.0.2 --previous 8.0.1
+python3 -m scripts.maintainer_report release --target 8.0.3 --previous 8.0.2
 ~~~
 
 The report links squash PRs, lists exact push attempts and job outcomes, runs

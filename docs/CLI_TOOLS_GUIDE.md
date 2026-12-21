@@ -1,8 +1,8 @@
 # Agent CLI Tools Guide
 
-For the 7.x to 8.0 upgrade, after publication use `agent update --ref v8.0.2` after reviewing the plan on 7.7.7 and completing [Prepare for 8.0](UPGRADE_8.md). Older source releases must reach 7.7.7 first.
+For the 7.x to 8.0 upgrade, after publication use `agent update --ref v8.0.3` after reviewing the plan on 7.7.7 and completing [Prepare for 8.0](UPGRADE_8.md). Older source releases must reach 7.7.7 first.
 
-Operator reference for the `agent` command for Asterisk AI Voice Agent v8.0.2.
+Operator reference for the `agent` command for Asterisk AI Voice Agent v8.0.3.
 
 Run commands from the repository root on the Docker Compose host. Global flags are `--verbose` and `--no-color`.
 
@@ -63,6 +63,8 @@ socket and makes no network repairs. A missing image skips this probe. A warning
 does not establish a voice outage. The separate **Check updates** step still
 needs access to Git and the update source. Routine `agent check` and post-update
 checks do not run this startup probe.
+
+When a preview reports **Insufficient update storage**, check the named filesystem. On FreePBX 17 the containerd store may be on a different filesystem from the Docker data root. Compare the same target with `agent update --plan --ref <target>` as the installation owner, review [storage allowances](BUILD_TROUBLESHOOTING.md#update-storage-capacity), then refresh the preview. Keep existing service images and backups.
 
 **Updates → Jobs** combines web jobs and host CLI results. Starting with the
 updated CLI, direct patch runs that finish after creating a backup write a small
@@ -178,10 +180,10 @@ Install 7.7.7 first. From the AVA repository root on its Docker host, run:
 
 ```bash
 agent prepare-8
-agent prepare-8 --ref v8.0.2 --json
+agent prepare-8 --ref v8.0.3 --json
 ```
 
-The default ref is `v8.0.2`; a missing/unready release reports **AVA 8.0 is not
+The default ref is `v8.0.3`; a missing/unready release reports **AVA 8.0 is not
 available yet.** `--json` emits the bounded report; the normal output summarizes
 Server, File ownership, Admin accounts, Agents/settings, Calls, Recovery backup
 and AVA 8.0 release. Ready/Needs action/Not checked correspond to the page’s
