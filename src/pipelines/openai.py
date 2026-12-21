@@ -514,10 +514,10 @@ class OpenAILLMAdapter(LLMComponent):
             await self._ensure_session()
             assert self._session
             # Same system prompt and tools as a real turn, so the server's cached prefix matches it.
-            payload = self._build_chat_payload(".", {}, merged)
+            tool_schemas = self._in_call_tool_schemas(merged, tool_registry)
+            payload = self._build_chat_payload(".", {}, merged, has_tools=bool(tool_schemas))
             payload.pop("max_completion_tokens", None)
             payload["max_tokens"] = 1
-            tool_schemas = self._in_call_tool_schemas(merged, tool_registry)
             if tool_schemas:
                 payload["tools"] = tool_schemas
                 payload["tool_choice"] = "auto"
@@ -588,15 +588,15 @@ class OpenAILLMAdapter(LLMComponent):
         await self._ensure_session()
         assert self._session
         await self._await_prefill(call_id)
-        payload = self._build_chat_payload(transcript, context, merged)
+        # Tool support: tool allowlists are resolved per-context by the engine and passed in via `merged["tools"]`.
+        # Do not gate tools by provider-level flags; contexts are the source of truth for tool availability.
+        tool_schemas = self._in_call_tool_schemas(merged, tool_registry)
+        payload = self._build_chat_payload(transcript, context, merged, has_tools=bool(tool_schemas))
         
         if isinstance(context, AssistantTurn):
             return await context.send(self._session, merged["chat_base_url"].rstrip("/") + "/chat/completions",
                                       payload, headers=_make_http_headers(merged))
 
-        # Tool support: tool allowlists are resolved per-context by the engine and passed in via `merged["tools"]`.
-        # Do not gate tools by provider-level flags; contexts are the source of truth for tool availability.
-        tool_schemas = self._in_call_tool_schemas(merged, tool_registry)
         if tool_schemas:
             payload["tools"] = tool_schemas
             payload["tool_choice"] = "auto"
@@ -807,11 +807,11 @@ class OpenAILLMAdapter(LLMComponent):
         await self._ensure_session()
         assert self._session
         await self._await_prefill(call_id)
-        payload = self._build_chat_payload(transcript, context, merged)
+        tool_schemas = self._in_call_tool_schemas(merged, tool_registry)
+        payload = self._build_chat_payload(transcript, context, merged, has_tools=bool(tool_schemas))
         payload["stream"] = True
 
         # Include tools in streaming request so the LLM can return tool calls
-        tool_schemas = self._in_call_tool_schemas(merged, tool_registry)
         if tool_schemas:
             payload["tools"] = tool_schemas
             payload["tool_choice"] = "auto"
@@ -1104,7 +1104,12 @@ class OpenAILLMAdapter(LLMComponent):
                     logger.warning("Tool not found in registry", tool=tool_name)
         return tool_schemas
 
-    def _build_chat_payload(self, transcript: str, context: Dict[str, Any], merged: Dict[str, Any]) -> Dict[str, Any]:
+    def _build_chat_payload(
+        self, transcript: str, context: Dict[str, Any], merged: Dict[str, Any], has_tools: Optional[bool] = None
+    ) -> Dict[str, Any]:
+        # `merged["tools"]` can also list pre- and post-call tools, which are not sent.
+        if has_tools is None:
+            has_tools = bool(merged.get("tools"))
         messages = self._coalesce_messages(transcript, context, merged)
         payload: Dict[str, Any] = {
             "model": merged["chat_model"],
@@ -1115,12 +1120,12 @@ class OpenAILLMAdapter(LLMComponent):
         modern_openai = official_openai and model.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4"))
         effort = merged.get("reasoning_effort")
         if modern_openai and model.startswith("gpt-6.2-"):
-            if merged.get("tools"):
+            if has_tools:
                 raise ValueError("This OpenAI model requires the Responses API for tools; select gpt-6-luna or another Chat Completions tool-capable model")
             if effort == "none":
                 raise ValueError("GPT-6.2 does not support reasoning_effort none; omit it or select a supported reasoning effort")
         # Luna supports function calls on Chat Completions only with reasoning off.
-        if modern_openai and model.startswith("gpt-6-luna") and merged.get("tools"):
+        if modern_openai and model.startswith("gpt-6-luna") and has_tools:
             effort = "none"
         if effort is not None and (modern_openai or not official_openai):
             payload["reasoning_effort"] = effort
