@@ -13,6 +13,7 @@ import base64
 import json
 import time
 import audioop
+from weakref import WeakValueDictionary
 from ..audio.resampler import resample_audio
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Dict, Optional, Tuple
@@ -624,6 +625,7 @@ class LocalSTTAdapter(_LocalAdapterBase, STTComponent):
             default_mode="stt",
         )
         self._resample_states: Dict[str, Optional[tuple]] = {}
+        self._transcribe_locks = WeakValueDictionary()
 
     async def start_stream(
         self,
@@ -941,9 +943,25 @@ class LocalSTTAdapter(_LocalAdapterBase, STTComponent):
         sample_rate_hz: int,
         options: Dict[str, Any],
     ) -> str:
-        runtime_options = options or {}
-        session = await self._ensure_session(call_id, runtime_options)
+        # One-shot messages carry no request IDs: serialize the whole exchange,
+        # not just sends, and acquire the session only after admission.
+        lock = self._transcribe_locks.setdefault(call_id, asyncio.Lock())
+        async with lock:
+            runtime_options = options or {}
+            session = await self._ensure_session(call_id, runtime_options)
+            try:
+                return await self._transcribe_owned(session, call_id, audio_pcm16, sample_rate_hz, runtime_options)
+            except (Exception, asyncio.CancelledError):
+                # Detach before yielding; never retire a replacement connection.
+                if self._sessions.get(call_id) is session:
+                    self._sessions.pop(call_id, None)
+                try:
+                    await asyncio.wait_for(session.websocket.close(), timeout=2.0)
+                except (Exception, asyncio.CancelledError):
+                    pass
+                raise
 
+    async def _transcribe_owned(self, session, call_id, audio_pcm16, sample_rate_hz, runtime_options) -> str:
         merged = self._compose_options(runtime_options)
         logger.debug(
             "Sending STT audio chunk",
