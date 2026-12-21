@@ -1043,6 +1043,10 @@ class SessionStore:
         async with self._lock:
             return self._playbacks.get(playback_id)
 
+    def snapshot_playbacks_for_call(self, call_id: str) -> Dict[str, PlaybackRef]:
+        """Capture exact playback owners without yielding on the store's event loop."""
+        return {pid: ref for pid, ref in self._playbacks.items() if ref.call_id == call_id}
+
     async def list_playbacks_for_call(self, call_id: str) -> List[str]:
         """List playback IDs associated with a given call_id."""
         async with self._lock:

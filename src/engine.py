@@ -16594,13 +16594,12 @@ class Engine:
                 return
             # A modular pipeline may start its queued turn as soon as the stopped
             # stream releases its drain waiter. Own only output present at acceptance.
-            pipeline_cleanup = provider is None and call_id in self._pipeline_transcript_queues
+            pipeline_cleanup = provider is None and call_id in getattr(self, "_pipeline_transcript_queues", {})
             interrupted_playbacks = {}
             if pipeline_cleanup:
-                for pid in await self.session_store.list_playbacks_for_call(call_id):
-                    interrupted_playbacks[pid] = await self.session_store.get_playback(pid)
                 if not self.session_store.is_current_call(session):
                     return
+                interrupted_playbacks = self.session_store.snapshot_playbacks_for_call(call_id)
             interrupted_tokens = {
                 token: session.tts_token_generations.get(token, 0)
                 for token in session.tts_tokens
@@ -16715,9 +16714,10 @@ class Engine:
                 playback_ids = interrupted_playbacks if pipeline_cleanup else await self.session_store.list_playbacks_for_call(call_id)
                 for pid in playback_ids:
                     try:
-                        if pipeline_cleanup and (not self.session_store.is_current_call(session)
-                                or await self.session_store.get_playback(pid) is not interrupted_playbacks[pid]):
-                            continue
+                        if pipeline_cleanup:
+                            current = await self.session_store.get_playback(pid)
+                            if current is not interrupted_playbacks[pid] or not self.session_store.is_current_call(session):
+                                continue
                         await self.ari_client.stop_playback(pid)
                     except Exception:
                         logger.debug("Playback stop error during barge-in", playback_id=pid, exc_info=True)
