@@ -98,6 +98,12 @@ async def test_full_provider_setup_protects_live_session_before_audio(message):
         **message, "call_id": "full-provider-call",
     }))
     assert server.live_sessions == {id(session)}
+    if message["type"] in {"tts_request", "llm_request"}:
+        await protocol.handle_json_message(None, session, json.dumps({
+            "type": "barge_in", "reason": "stop_session", "call_id": "full-provider-call",
+        }))
+        assert server.cancel_calls == [{"call_id": "full-provider-call", "reason": "stop_session"}]
+        assert not server.live_sessions
 
 
 @pytest.mark.asyncio

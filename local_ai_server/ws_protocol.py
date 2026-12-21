@@ -116,6 +116,10 @@ class WebSocketProtocol:
         call_id = data.get("call_id")
         if call_scoped_setup and isinstance(call_id, str) and call_id.strip():
             self._server._mark_live_session(session)
+            if msg_type in {"tts_request", "llm_request", "tool_result"}:
+                # Bind synchronously so an immediately following stop targets
+                # this pending output even before its coroutine first runs.
+                session.call_id = call_id
 
         if msg_type == "set_mode":
             self._server._mark_live_session(session)

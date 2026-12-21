@@ -103,6 +103,10 @@ def _frame(amplitude: int) -> bytes:
 def _server_and_session(server_mod, session_mod):
     instance = object.__new__(server_mod.LocalAIServer)
     instance.stt_backend = "faster_whisper"
+    instance.llm_context = 2048
+    instance.llm_max_tokens = 128
+    instance._count_prompt_tokens = lambda text: len(text.split())
+    instance._get_effective_system_prompt = lambda session: ""
     backend = _Backend()
     instance.faster_whisper_backend = backend
     instance._faster_whisper_lock = asyncio.Lock()
@@ -1084,6 +1088,7 @@ async def test_recovery_orders_same_session_finals_and_skips_superseded_reply(mo
     else:
         instance._handle_final_transcript.assert_awaited_once()
         assert instance._send_json.await_args.args[1]["text"] == "first on cpu"
+        assert session.llm_messages == [{"role": "user", "content": "first on cpu"}]
         assert instance._handle_final_transcript.await_args.kwargs["text"] == "second on gpu"
 
 
@@ -1261,3 +1266,49 @@ async def test_cuda_inline_endpoint_accepts_controls_before_retry_returns(action
     instance._handle_final_transcript.assert_not_called()
     finals = [c.args[1] for c in instance._send_json.await_args_list if c.args[1]["type"] == "stt_result"]
     assert [f["call_id"] for f in finals] == (["first"] if action == "barge" else [])
+
+
+@pytest.mark.asyncio
+async def test_reused_cuda_session_ignores_prior_backlog_and_sends_empty_frame_final():
+    server, session_mod = _load("server"), _load("session")
+    instance, session, _ = _server_and_session(server, session_mod)
+    instance.mock_models = False
+    instance._ingress_rms_count = 0
+    instance._send_json = AsyncMock(return_value=True)
+    instance.config.stt_segment_max_ms = 300
+    backend = instance.faster_whisper_backend = _cuda_backend(_load("stt_backends"))
+    backend.model.transcribe.return_value = (iter([]), None)
+    held = asyncio.Event()
+    old = [asyncio.create_task(held.wait()) for _ in range(4)]
+    session.stt_final_tasks.update(dict.fromkeys(old, session.stt_segment_cancel_generation))
+    instance._reset_stt_session(session)
+    session.stt_audio_owner = session.call_id
+    try:
+        await asyncio.wait_for(instance._handle_audio_payload(
+            object(), session, {"mode": "stt", "rate": 16000},
+            incoming_bytes=_frame(2000) * 2,
+        ), 2)
+        await asyncio.wait_for(asyncio.gather(*(set(session.stt_final_tasks) - set(old))), 2)
+        instance._send_json.assert_awaited_once()
+        result = instance._send_json.await_args.args[1]
+        assert result["text"] == "" and result["is_final"]
+    finally:
+        held.set()
+        await asyncio.gather(*old)
+
+
+@pytest.mark.asyncio
+async def test_speech_after_dispatch_preserves_both_histories_without_reply():
+    server, session_mod = _load("server"), _load("session")
+    instance, session, _ = _server_and_session(server, session_mod)
+    instance._send_json = AsyncMock(return_value=True)
+    session.stt_segment_generation = 2
+    session.stt_segment_buffer = _frame(3000)
+    await instance._handle_final_transcript(
+        object(), session, None, mode="full", text="order number seven",
+        confidence=None, segment_generation=1, is_current=lambda: True,
+    )
+    assert instance._send_json.await_args.args[1]["text"] == "order number seven"
+    assert session.llm_user_turns == ["order number seven"]
+    assert session.stt_segment_buffer == _frame(3000)
+    assert session.output_generation == 0
