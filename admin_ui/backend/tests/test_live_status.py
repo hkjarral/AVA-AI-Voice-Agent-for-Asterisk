@@ -167,12 +167,13 @@ def test_pipeline_llm_reports_its_own_check_and_provider_limits():
     results = _minimal_mode_results()
     del results["config"]["pipelines"]["local_hybrid_ollama"]["options"]
     results["health"]["ai_engine"]["details"]["pipelines"]["local_hybrid_ollama"].update(
-        healthy=False, failures=[{"component": "llm", "key": "native_llm", "error": "Connection refused"}],
+        healthy=False, failures=[{"component": "llm", "key": "native_llm", "error": "Connection refused https://example.invalid/?token=private"}],
     )
 
     llm = live_status.normalize_probe_results(results)["local_ai_server"]["details"]["pipeline_llm"]
 
-    assert (llm["model"], llm["max_tokens"], llm["check"], llm["error"]) == ("provider-model", 64, "error", "Connection refused")
+    assert (llm["model"], llm["max_tokens"], llm["check"], llm["error"]) == ("provider-model", 64, "error", "LLM connectivity check failed")
+    assert "private" not in str(llm)
     assert "api_key" not in llm
     results["config"]["default_provider"] = "openai_realtime"
     results["config"]["active_pipeline"] = None

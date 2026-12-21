@@ -224,9 +224,9 @@ def _default_pipeline_llm(config: Any, engine_pipelines: Any, catalog: Any = Non
         failures = status.get("failures") if isinstance(status.get("failures"), list) else []
         failure = next((f for f in failures if isinstance(f, dict) and f.get("component") == "llm"), None)
         if status.get("valid") is False:
-            error = status.get("error") or "Pipeline configuration is invalid"
+            error = "Pipeline configuration is invalid"
         elif failure:
-            check, error = "error", failure.get("error") or "Connectivity check failed"
+            check, error = "error", "LLM connectivity check failed"
         elif status.get("healthy") is True or failures:
             check = "ok"  # Other components failed; the LLM passed its own check.
     return {
