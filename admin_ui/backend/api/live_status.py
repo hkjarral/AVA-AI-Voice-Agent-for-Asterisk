@@ -223,8 +223,13 @@ def _default_pipeline_llm(config: Any, catalog: Any = None) -> dict | None:
     kind = str(provider.get("type") or "").strip().lower() or prefix
     if kind not in {"local", "openai", "ollama", "google", "telnyx", "telenyx", "minimax"}:
         return None
-    if kind == "openai":
-        from src.utils.provider_catalog import provider_default
+    from src.utils.provider_catalog import provider_default
+    if kind == "google":
+        provider = {"llm_model": provider_default("google", "llm_model"), **provider}
+    elif kind in {"telnyx", "telenyx", "minimax"}:
+        catalog_key = "telnyx" if kind == "telenyx" else kind
+        provider = {"chat_model": provider_default(catalog_key, "chat_model"), **provider}
+    elif kind == "openai":
         provider = {"chat_model": provider_default("openai", "chat_model"), "max_tokens": 200, **provider}
     options = (pipeline.get("options") or {}).get("llm") if isinstance(pipeline.get("options"), dict) else None
     options = options if isinstance(options, dict) else {}
@@ -473,6 +478,9 @@ async def probe_live_status() -> Dict[str, Any]:
 
     async def observe(name, probe):
         names = {"ai_engine", "local_ai_server"} if name == "health" else {name}
+        # Start the direct evidence clock before the concurrent health checks.
+        # Neither slower siblings nor config reads should extend its lifetime.
+        started = status_hub.probe_clock() if name == "health" else None
         try:
             result = await probe()
             # Missing siblings are pending; never replace their observations.
@@ -486,7 +494,10 @@ async def probe_live_status() -> Dict[str, Any]:
             # Malformed responses fail as observations too, rather than leaking
             # a task exception and leaving the component apparently pending.
             normalized = {key: _exception_component(key, exc) for key in names}
-        await status_hub.upsert_components({key: value for key, value in normalized.items() if key in names})
+        await status_hub.upsert_components(
+            {key: value for key, value in normalized.items() if key in names},
+            engine_probe_started_at=started,
+        )
         return name, result
 
     state = _task_state()

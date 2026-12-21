@@ -6070,11 +6070,14 @@ class Engine:
             return max(1, default_ms)
 
     def _assign_session_provider(self, session: CallSession, provider_name: str) -> None:
+        previous = getattr(session, "provider_name", None)
         session.provider_name = provider_name
         try:
             session.provider_kind = self._get_provider_kind(provider_name) or provider_name
         except Exception:
             session.provider_kind = provider_name
+        if previous != provider_name:
+            self._publish_live_status_soon("provider_changed")
 
     async def _load_providers(self):
         """Load and initialize AI providers from the configuration."""

@@ -353,3 +353,15 @@ def test_running_local_full_agent_includes_default_and_dialplan_alias():
     assert not engine._local_full_agent_in_use([session])
     engine.config.default_provider = "onsite"
     assert engine._local_full_agent_in_use([])
+
+
+def test_provider_assignment_schedules_status_after_effective_change():
+    from types import SimpleNamespace
+    engine = _make_engine(default_provider="hybrid", providers={}, provider_kinds={"onsite": "local"})
+    session = SimpleNamespace(provider_name="pipeline")
+    seen = []
+    engine._publish_live_status_soon = lambda reason: seen.append((session.provider_name, session.provider_kind))
+    engine._assign_session_provider(session, "onsite")
+    engine._assign_session_provider(session, "onsite")
+    engine._assign_session_provider(session, "cloud")
+    assert seen == [("onsite", "local"), ("cloud", "cloud")]

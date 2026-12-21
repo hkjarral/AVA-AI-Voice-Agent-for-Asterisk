@@ -1142,3 +1142,45 @@ def test_shared_push_cannot_grant_or_extend_an_llm_exemption():
     assert state(direct) == "ready"
     now[0] += 6
     assert state(pushed) == "degraded"
+
+
+@pytest.mark.parametrize("kind", ["google", "telnyx", "telenyx", "minimax"])
+def test_saved_provider_catalog_model_defaults_and_overrides(kind):
+    from src.utils.provider_catalog import provider_default
+    field = "llm_model" if kind == "google" else "chat_model"
+    expected = provider_default("telnyx" if kind == "telenyx" else kind, field)
+    config = {"type": kind}
+
+    def saved(options=None):
+        return _llm_for(kind + "_llm", config, options or {})["details"]["pipeline_llm"]["model"]
+
+    assert saved() == expected
+    config[field] = "explicit"
+    assert saved() == "explicit"
+    assert saved({"model": "override"}) == "override"
+
+
+@pytest.mark.asyncio
+async def test_slow_health_batch_does_not_renew_direct_llm_evidence(monkeypatch):
+    now = [0.0]
+    hub = StatusHub(stale_after_seconds=5, monotonic_clock=lambda: now[0])
+    monkeypatch.setattr(live_status, "status_hub", hub)
+    results = _minimal_mode_results()
+
+    async def delayed():
+        now[0] += 6
+        return results["health"]
+
+    async def other():
+        return {}
+
+    monkeypatch.setattr(live_status.system_api, "get_system_health", delayed)
+    for method in ("get_active_sessions", "get_directory_health", "get_platform", "asterisk_status", "get_system_metrics"):
+        monkeypatch.setattr(live_status.system_api, method, other)
+    monkeypatch.setattr(live_status, "_read_pipeline_config", lambda: results["config"])
+    monkeypatch.setattr(live_status, "_read_topology_catalog", lambda: results["catalog"])
+    await live_status.probe_live_status()
+    local = (await hub.snapshot())["components"]["local_ai_server"]
+    assert local["freshness"] == "fresh"
+    assert local["state"] == "degraded"
+    assert local["details"]["pipeline_llm"]["builtin_llm_needed"] is True

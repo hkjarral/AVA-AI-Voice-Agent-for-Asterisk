@@ -124,7 +124,12 @@ class StatusHub:
         self.stale_after_seconds=max(15.0,2.5*seconds)
         self.unreachable_after_seconds=max(45.0,3*self.stale_after_seconds)
 
-    async def upsert_components(self, components: Dict[str, Component]) -> Snapshot:
+    def probe_clock(self) -> float:
+        return self._monotonic_clock()
+
+    async def upsert_components(
+        self, components: Dict[str, Component], *, engine_probe_started_at: float | None = None,
+    ) -> Snapshot:
         """Merge component updates and broadcast the resulting snapshot."""
         now_mono = self._monotonic_clock()
         now_wall = self._wall_clock()
@@ -135,7 +140,7 @@ class StatusHub:
                 normalized.setdefault("source", "probe")
                 if name == "ai_engine" and normalized["source"] == "probe":
                     self._probed_external = _confirmed_external_pipelines(normalized)
-                    self._engine_probe_at = now_mono
+                    self._engine_probe_at = now_mono if engine_probe_started_at is None else min(now_mono, engine_probe_started_at)
                 elif name == "ai_engine":
                     self._probed_external &= _confirmed_external_pipelines(normalized)
                 if self._should_keep_existing_locked(name, normalized, now_mono):
