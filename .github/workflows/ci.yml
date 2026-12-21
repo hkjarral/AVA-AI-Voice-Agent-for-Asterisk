@@ -13,6 +13,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  docker-compatibility:
+    if: github.event_name == 'pull_request' && github.event.pull_request.number == 1053
+    permissions: {}
+    timeout-minutes: 4
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Diagnose read-only Docker metadata bind compatibility
+        run: |
+          set -euo pipefail
+          uname -r
+          docker version --format '{{.Server.Version}}'
+          runc --version
+          docker pull python:3.8.20-slim-bookworm
+          pid="$(systemctl show --value -p MainPID docker)"
+          [[ "$pid" =~ ^[1-9][0-9]+$ ]]
+          for metadata in "/proc/$pid/net/unix" "/proc/$pid/task/$pid/net/unix" "/proc/1/net/unix" "/proc/sys/kernel/random/boot_id" "/proc/$pid/mountinfo"; do
+            echo "Checking $metadata"
+            sudo test -f "$metadata"
+            docker run --rm --network none --read-only --cap-drop ALL --security-opt=no-new-privileges \
+              --mount "type=bind,src=$metadata,dst=/external/dockerd/net-unix,readonly" \
+              --entrypoint python3 python:3.8.20-slim-bookworm -I -S -c 'assert open("/external/dockerd/net-unix", "rb").read(1)' || echo "Observation unavailable ($?)"
+          done
+
   changes:
     name: Classify changed paths
     runs-on: ubuntu-latest
