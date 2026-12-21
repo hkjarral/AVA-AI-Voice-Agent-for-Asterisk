@@ -611,8 +611,12 @@ async def test_generate_stream_records_finish_reason():
 
 
 @pytest.mark.asyncio
-async def test_recovery_request_keeps_the_turns_tools_and_forces_blind_transfer():
-    body = {"choices": [{"message": {"tool_calls": [{"id": "x", "type": "function", "function": _blind("sales")}]}}]}
+@pytest.mark.parametrize("object_arguments", [False, True])
+async def test_recovery_request_keeps_the_turns_tools_and_forces_blind_transfer(object_arguments):
+    function = _blind("sales")
+    if object_arguments:
+        function["arguments"] = {"destination": "sales"}
+    body = {"choices": [{"message": {"tool_calls": [{"id": "x", "type": "function", "function": function}]}}]}
     session = _FakeSession(json.dumps(body).encode())
     adapter = _adapter(session)
     adapter.bind_tool_registry(_blind_transfer_registry())
@@ -622,6 +626,8 @@ async def test_recovery_request_keeps_the_turns_tools_and_forces_blind_transfer(
         "c1", "sales please", {"system_prompt": "x"}, {"tools": turn_tools}, "blind_transfer"
     )
     assert calls == [_blind("sales")]
+    assert Engine._validated_transfer_recovery_call(calls, "sales", TRANSFER)
+    assert Engine._validated_transfer_recovery_call(calls, "support", TRANSFER) is None
     payload = session.requests[0]["json"]
     # The same tools, order and schemas as a normal turn, so a self-hosted server can reuse its prompt cache.
     assert payload["tools"] == adapter._in_call_tool_schemas(adapter._compose_options({"tools": turn_tools}))

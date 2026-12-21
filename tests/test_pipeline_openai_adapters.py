@@ -421,7 +421,7 @@ class _SSEStream:
         return self._lines.pop(0)
 
 
-async def _stream_tool_calls(tool_call_deltas):
+async def _stream_tool_calls(tool_call_deltas, *, rejected=False):
     app_config = _build_app_config()
     provider_config = OpenAIProviderConfig(**app_config.providers["openai"])
     events = [{"choices": [{"delta": {"tool_calls": deltas}}]} for deltas in tool_call_deltas]
@@ -434,7 +434,16 @@ async def _stream_tool_calls(tool_call_deltas):
     )
     await adapter.start()
     _ = [chunk async for chunk in adapter.generate_stream("call-1", "hello", {"system_prompt": "You are helpful."}, {})]
+    if rejected:
+        assert adapter._finish_reason_by_call["call-1"] == "tool_calls"
     return adapter._pending_tool_calls_by_call["call-1"]
+
+
+@pytest.mark.asyncio
+async def test_malformed_stream_retains_attempt_without_executable_call():
+    assert await _stream_tool_calls(
+        [[{"index": 0, "function": {"name": "hangup_call", "arguments": "{"}}]], rejected=True,
+    ) == []
 
 
 @pytest.mark.asyncio

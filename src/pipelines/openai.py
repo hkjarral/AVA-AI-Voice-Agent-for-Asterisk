@@ -892,7 +892,8 @@ class OpenAILLMAdapter(LLMComponent):
                     if entry.get("invalid_arguments"):
                         # Substituting {} here could execute a malformed hangup.
                         # Keep independent, well-formed calls from this stream.
-                        self._finish_reason_by_call[call_id] = None
+                        # Preserve the attempt even if no executable calls remain.
+                        self._finish_reason_by_call[call_id] = "tool_calls"
                         logger.warning("Skipping invalid streamed tool arguments", call_id=call_id)
                         continue
                     self._pending_tool_calls_by_call[call_id].append({
@@ -933,7 +934,8 @@ class OpenAILLMAdapter(LLMComponent):
         """One non-streaming request with the turn's own tools and messages that requires the model to call ``tool_name``.
 
         Used by the engine's opt-in transfer recovery. It has its own policy: no retry, no fallback without
-        tools, no prose. Returns the raw tool calls (``name`` and ``arguments`` as sent), or None when the
+        tools, no prose. Object arguments are serialized for the engine's strict JSON
+        validators. Other arguments pass through unchanged. Returns None when the
         request fails, is refused (for example a provider without named ``tool_choice``) or times out.
         """
         merged = self._compose_options(options)
@@ -978,7 +980,14 @@ class OpenAILLMAdapter(LLMComponent):
             and isinstance(tc.get("function"), dict) for tc in tool_calls
         ):
             return None  # one malformed entry voids the whole answer
-        return [{"name": tc["function"].get("name"), "arguments": tc["function"].get("arguments")} for tc in tool_calls]
+        calls = []
+        for tc in tool_calls:
+            function = tc["function"]
+            arguments = function.get("arguments")
+            if isinstance(arguments, dict):
+                arguments = json.dumps(arguments)
+            calls.append({"name": function.get("name"), "arguments": arguments})
+        return calls
 
     async def _ensure_session(self) -> None:
         if self._session and not self._session.closed:

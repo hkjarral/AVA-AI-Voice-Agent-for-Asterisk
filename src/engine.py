@@ -21447,6 +21447,7 @@ class Engine:
                     tool_calls = []
                     _streaming_handled = False  # Set True when streaming overlap played audio + recorded history
                     _stream_retry = False
+                    rejected_tool_call = False
                     # Leaked <tool_call>/<think> markup is kept out of TTS; bare "name {...}" is stripped only for these tools.
                     from src.tools.parser import StreamingMarkupFilter, StreamingSentenceBuffer, extract_text_without_tools
                     from src.tools.registry import ToolRegistry
@@ -21773,6 +21774,15 @@ class Engine:
                             except Exception:
                                 pass
 
+                        _pending_tools = getattr(
+                            pipeline.llm_adapter, "_pending_tool_calls_by_call", {}
+                        ).pop(call_id, None)
+                        finish_reason = getattr(
+                            pipeline.llm_adapter, "_finish_reason_by_call", {}
+                        ).pop(call_id, None)
+                        # An attempted call with no executable arguments is not an
+                        # omission. Neither recovery nor farewell may act on its behalf.
+                        rejected_tool_call = finish_reason == "tool_calls" and not _pending_tools
                         # A stream error clears the count so the serial retry still runs.
                         if streamed_chars and spoken_text.strip():
                             response_text = spoken_text.strip()
@@ -21783,7 +21793,6 @@ class Engine:
                             await self.session_store.upsert_call(session)
 
                             # Check for tool calls detected during streaming
-                            _pending_tools = getattr(pipeline.llm_adapter, "_pending_tool_calls_by_call", {}).get(call_id) or []
                             if _pending_tools:
                                 logger.info(
                                     "Streaming path executing pending tool calls",
@@ -21792,16 +21801,12 @@ class Engine:
                                     tools=[tc.get("name") for tc in _pending_tools],
                                 )
                                 tool_calls = list(_pending_tools)
-                                pipeline.llm_adapter._pending_tool_calls_by_call.pop(call_id, None)
                                 # Jump to tool execution (reuse serial path's tool handling)
                                 # by setting response_text and tool_calls, then breaking out
                             else:
                                 tools_cfg = (
                                     self._tool_config_for_session(session).get("tools") or {}
                                 )
-                                finish_reason = getattr(
-                                    pipeline.llm_adapter, "_finish_reason_by_call", {}
-                                ).pop(call_id, None)
                                 recovery = await self._pipeline_transfer_recovery(
                                     call_id=call_id,
                                     session=session,
@@ -21872,7 +21877,7 @@ class Engine:
                                     return
                                 elif recovery and recovery.get("stale"):
                                     return
-                                elif self._is_pipeline_farewell_without_tool(
+                                elif not rejected_tool_call and self._is_pipeline_farewell_without_tool(
                                     transcript_text,
                                     response_text,
                                     resolve_hangup_policy(tools_cfg),
@@ -21894,10 +21899,8 @@ class Engine:
                         else:
                             # Streaming produced no speakable text — likely a tool-call-only response.
                             _stream_retry = True
-                            _pending_tools = getattr(pipeline.llm_adapter, "_pending_tool_calls_by_call", {}).get(call_id) or []
                             if _pending_tools:
                                 tool_calls = list(_pending_tools)
-                                pipeline.llm_adapter._pending_tool_calls_by_call.pop(call_id, None)
                                 response_text = ""
                                 logger.info(
                                     "Streaming produced tool calls only; executing",
@@ -21921,7 +21924,8 @@ class Engine:
                                 call_id,
                                 transcript_text,
                                 context_for_llm,  # Include conversation history
-                                llm_options,  # Use context-injected options (includes system_prompt)
+                                {**(llm_options or {}), "tools": [], "tools_enabled": False}
+                                if rejected_tool_call else llm_options,
                             )
                         except Exception as exc:
                             session.stage_events.error("reply_generated", exc)
@@ -21936,7 +21940,10 @@ class Engine:
                         # Handle structured LLM response with tool calls
                         if isinstance(llm_result, LLMResponse):
                             response_text = (llm_result.text or "").strip()
-                            tool_calls = llm_result.tool_calls
+                            tool_calls = [] if rejected_tool_call else llm_result.tool_calls
+                            rejected_tool_call = rejected_tool_call or (
+                                not tool_calls and bool((llm_result.metadata or {}).get("had_tool_calls"))
+                            )
                         else:
                             response_text = (str(llm_result) or "").strip()
                             tool_calls = []
@@ -21944,10 +21951,7 @@ class Engine:
                             response_text = clean_stream_reply(response_text)
 
                         if response_text and not tool_calls and isinstance(llm_result, LLMResponse):
-                            finish_reason = (
-                                (llm_result.metadata or {}).get("finish_reason")
-                                if not (llm_result.metadata or {}).get("had_tool_calls") else None
-                            )
+                            finish_reason = None if rejected_tool_call else (llm_result.metadata or {}).get("finish_reason")
                             recovery = await self._pipeline_transfer_recovery(
                                 call_id=call_id,
                                 session=session,
@@ -22369,7 +22373,7 @@ class Engine:
                                 except Exception:
                                     logger.error("Pipeline playback exception", call_id=call_id, exc_info=True)
 
-                    if response_text and not tool_calls:
+                    if response_text and not tool_calls and not rejected_tool_call:
                         tools_cfg = (
                             self._tool_config_for_session(session).get("tools") or {}
                         )
@@ -22513,6 +22517,7 @@ class Engine:
                             if not llm_response:
                                 return False
                             next_calls = list(getattr(llm_response, "tool_calls", None) or [])
+                            rejected_batch = not next_calls and (getattr(llm_response, "metadata", None) or {}).get("had_tool_calls")
                             response_text = str(getattr(llm_response, "text", None) or "").strip()
                             if response_text and (_stream_retry or _streaming_handled):
                                 response_text = clean_stream_reply(response_text)
@@ -22903,7 +22908,8 @@ class Engine:
                             # A rejected tool-only answer can otherwise leave a completed
                             # lookup silent. Reuse its exact context once, without tools.
                             if (
-                                not spoken and not limited and pending_calls
+                                not spoken and not limited
+                                and (pending_calls or rejected_batch)
                                 and not str(llm_response.text or "").strip()
                                 and all(blocked or canonical not in allowed_tools_canonical
                                         for _, canonical, blocked in pending_calls)

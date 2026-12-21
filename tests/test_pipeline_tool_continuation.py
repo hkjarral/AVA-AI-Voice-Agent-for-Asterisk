@@ -747,6 +747,9 @@ async def test_streamed_tool_only_turn_checks_ownership_before_first_follow_up_c
         supports_streaming = True
 
         async def generate_stream(self, call_id, transcript, context, options):
+            # The adapter also uses this finish reason after dropping an
+            # invalid sibling. The surviving call must keep its authority.
+            self._finish_reason_by_call = {call_id: "tool_calls"}
             self._pending_tool_calls_by_call = {call_id: [_call("check_pin", "a")]}
             yield ""
 
@@ -760,7 +763,7 @@ async def test_streamed_tool_only_turn_checks_ownership_before_first_follow_up_c
         tts_options={"streaming_overlap": True}, real_stream=True,
     )
     try:
-        assert llm._pending_tool_calls_by_call == {}
+        assert llm._pending_tool_calls_by_call == llm._finish_reason_by_call == {}
         assert len(llm.requests) == 2 and llm.requests[0]["options"]["tools"] == ALLOWED
         assert read.calls == [{}]
         assert engine.spoken == ([] if interrupted else [b"\x7f" * 160])
@@ -918,6 +921,63 @@ async def test_balanced_braces_allow_speech_before_the_next_token(monkeypatch):
         assert observed == [first, "Ready."]
         assert tts.texts == [first, "Ready.", "Next."]
         assert _assistant(session) == [first + " Ready. Next."]
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["serial", "stream", "silent_stream"])
+async def test_rejected_tool_is_not_a_farewell_omission(monkeypatch, mode):
+    farewell = "Thank you for calling. Goodbye!"
+
+    class RejectedLLM(_ScriptedLLM):
+        supports_streaming = mode != "serial"
+
+        async def generate_stream(self, call_id, transcript, context, options):
+            self._finish_reason_by_call = {call_id: "tool_calls"}
+            self._pending_tool_calls_by_call = {call_id: []}
+            if mode == "stream":
+                yield farewell
+
+    fallback = AsyncMock()
+    monkeypatch.setattr(Engine, "_is_pipeline_farewell_without_tool", staticmethod(lambda *_: True))
+    monkeypatch.setattr(Engine, "_terminate_call_after_audio", fallback)
+    reply = LLMResponse(text=farewell, metadata={"had_tool_calls": True})
+    if mode == "silent_stream":
+        reply = LLMResponse(text=farewell, tool_calls=[_call("hangup_call", "retry")])
+    llm = RejectedLLM(reply)
+    hangup = _Tool("hangup_call", {"status": "success"})
+    tts = _TextTTS()
+    engine, session = await _run(
+        monkeypatch, llm, [hangup], context_tools=["hangup_call"], transcript="Thanks, goodbye",
+        tts=tts, tts_options={"streaming_overlap": True}, real_stream=True,
+    )
+    try:
+        assert _assistant(session) == [farewell]
+        assert not hangup.calls
+        fallback.assert_not_awaited()
+        engine.ari_client.hangup_channel.assert_not_awaited()
+        if mode == "silent_stream":
+            assert llm.requests[0]["options"]["tools_enabled"] is False
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+async def test_rejected_tool_only_followup_retries_once_with_result_and_no_tools(monkeypatch):
+    pin = _ok_pin()
+    llm = _ScriptedLLM(
+        LLMResponse(tool_calls=[_call("check_pin", "a")]),
+        LLMResponse(metadata={"had_tool_calls": True}),
+        LLMResponse(text="Verified."),
+    )
+    engine, session = await _run(monkeypatch, llm, [pin])
+    try:
+        assert len(pin.calls) == 1
+        assert len(llm.requests) == 3
+        assert llm.requests[1]["context"] == llm.requests[2]["context"]
+        assert llm.requests[2]["options"]["tools"] == []
+        assert engine.spoken == ["Verified."]
     finally:
         await engine._cleanup_call(CALL)
 
