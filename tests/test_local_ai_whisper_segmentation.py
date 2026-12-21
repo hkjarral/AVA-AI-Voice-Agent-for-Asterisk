@@ -793,13 +793,20 @@ def _cuda_backend(stt, cpu_fallback="lazy"):
 def test_faster_whisper_warms_up_cuda_and_preloads_cpu_copy_only_when_asked(monkeypatch, fallback, loads):
     stt = _load("stt_backends")
     gpu_model, cpu_model = Mock(), Mock()
-    gpu_model.transcribe.return_value = (iter([]), None)
+    consumed = []
+
+    def warmup():
+        consumed.append(True)
+        yield SimpleNamespace(text="")
+
+    gpu_model.transcribe.return_value = (warmup(), None)
     whisper_model = _fake_whisper(monkeypatch, stt, gpu_model, cpu_model)
 
     backend = stt.FasterWhisperSTTBackend(model_size="tiny.en", device="cuda", cpu_fallback=fallback)
 
     assert backend.initialize() is True
     (audio,), kwargs = gpu_model.transcribe.call_args
+    assert consumed == [True]
     assert len(audio) == 16000 and not audio.any() and kwargs["temperature"] == 0
     assert whisper_model.call_count == loads
     if fallback == "preload":
@@ -1064,11 +1071,7 @@ async def test_recovery_orders_same_session_finals_and_skips_superseded_reply(mo
         assert await asyncio.to_thread(entered.wait, 2)
         second = await speak(3000)
         assert not session.stt_segment_in_speech
-        if mode == "stt":
-            assert backend.model.transcribe.call_count == 1
-        else:
-            await asyncio.wait_for(second, 2)
-            assert not first.done()
+        assert not first.done() and not second.done()
     finally:
         release.set()
     await asyncio.wait_for(asyncio.gather(first, second), 3)
@@ -1080,6 +1083,7 @@ async def test_recovery_orders_same_session_finals_and_skips_superseded_reply(mo
         ]
     else:
         instance._handle_final_transcript.assert_awaited_once()
+        assert instance._send_json.await_args.args[1]["text"] == "first on cpu"
         assert instance._handle_final_transcript.await_args.kwargs["text"] == "second on gpu"
 
 
@@ -1128,6 +1132,7 @@ async def test_overtaken_idle_final_only_retires_preexisting_reply(monkeypatch, 
     instance, session, _ = _server_and_session(server, session_mod)
     backend = instance.faster_whisper_backend = _HeldBackend()
     instance._handle_final_transcript = AsyncMock()
+    instance._send_json = AsyncMock(return_value=True)
     instance.buffer_timeout_ms = 500
     original_sleep = asyncio.sleep
     monkeypatch.setattr(server.asyncio, "sleep", AsyncMock())
@@ -1203,3 +1208,56 @@ async def test_deferred_full_idle_publish_rechecks_backend(monkeypatch):
     instance.stt_backend = "vosk"
     await deferred.pop()
     instance._send_json.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["stop", "same_id", "rebind", "barge"])
+async def test_cuda_inline_endpoint_accepts_controls_before_retry_returns(action):
+    import json
+
+    server, session_mod = _load("server"), _load("session")
+    instance, session, _ = _server_and_session(server, session_mod)
+    instance._live_session_ids = {id(session)}
+    instance._batch_reserved = False
+    instance.mock_models = False
+    instance.ws_auth_token = None
+    instance._ingress_rms_count = 0
+    instance.config.stt_segment_max_ms = 300
+    backend = instance.faster_whisper_backend = _cuda_backend(_load("stt_backends"))
+    instance._send_json = AsyncMock(return_value=True)
+    instance._handle_final_transcript = AsyncMock()
+    protocol = _load("ws_protocol").WebSocketProtocol(instance)
+    backend.model.transcribe.side_effect = RuntimeError("CUDA out of memory")
+    entered, release = threading.Event(), threading.Event()
+
+    def hold(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return [SimpleNamespace(text="first caller")], None
+
+    backend._cpu_model = Mock()
+    backend._cpu_model.transcribe.side_effect = hold
+    try:
+        await asyncio.wait_for(instance._handle_audio_payload(
+            object(), session, {"call_id": "first", "mode": "full", "rate": 16000},
+            incoming_bytes=_frame(2000) * 2,
+        ), 2)
+        assert await asyncio.to_thread(entered.wait, 2)
+        tasks = list(session.stt_final_tasks)
+        assert tasks and not session.stt_segment_in_speech
+        if action != "rebind":
+            await protocol.handle_json_message(None, session, json.dumps({
+                "type": "barge_in", "call_id": "first",
+                "reason": "interrupt" if action == "barge" else "stop_session",
+            }))
+            assert instance._send_json.await_args.args[1]["type"] == "barge_in_ack"
+        if action != "barge":
+            await protocol.handle_json_message(None, session, json.dumps({
+                "type": "set_mode", "mode": "full", "call_id": "first" if action == "same_id" else "next",
+            }))
+    finally:
+        release.set()
+    await asyncio.wait_for(asyncio.gather(*tasks), 2)
+    instance._handle_final_transcript.assert_not_called()
+    finals = [c.args[1] for c in instance._send_json.await_args_list if c.args[1]["type"] == "stt_result"]
+    assert [f["call_id"] for f in finals] == (["first"] if action == "barge" else [])

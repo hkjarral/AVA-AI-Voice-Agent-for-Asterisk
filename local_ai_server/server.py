@@ -3190,6 +3190,7 @@ class LocalAIServer:
         session.stt_segment_last_voice_mono = 0.0
         session.stt_segment_in_speech = False
         session.stt_segment_cancel_generation += 1
+        session.stt_audio_owner = None
         session.stt_final_done = None
         session.stt_prior_responses.clear()
         # Legacy per-backend buffers (kept for safety; segmenter no longer uses them).
@@ -3454,6 +3455,12 @@ class LocalAIServer:
         if not pcm16:
             return []
 
+        if session.stt_audio_owner is not None and session.stt_audio_owner != session.call_id:
+            metadata = session.last_request_meta.copy()
+            self._reset_stt_session(session)
+            session.last_request_meta = metadata
+        session.stt_audio_owner = session.call_id
+
         # Keep a small preroll buffer so we don't clip initial phonemes. Preserve
         # the prior buffer before inspecting the current frame: adding the frame
         # to preroll first and then appending it to a new utterance duplicated
@@ -3553,7 +3560,18 @@ class LocalAIServer:
         if not (end_due_to_silence or end_due_to_max):
             return []
 
+        # Use the idle worker for CUDA endpoints reached by a frame as well.
+        # The receive loop waits only for the buffer handoff, so a stop can
+        # invalidate a queued or running retry before another call binds.
+        if (
+            not idle_elapsed and backend_name == "faster_whisper"
+            and getattr(backend, "_device", None) == "cuda"
+            and session.last_request_meta.get("_async_endpoint")
+        ):
+            return [{"_claim_whisper": True}]
+
         # Finalize this utterance and reset segmenter state before decoding.
+        owner = session.call_id
         segment_generation = session.stt_segment_generation
         cancel_generation = session.stt_segment_cancel_generation
         segment_pcm16 = session.stt_segment_buffer
@@ -3566,21 +3584,17 @@ class LocalAIServer:
             return []
 
         request_mode = ((session.last_request_meta or {}).get("mode") or "").strip().lower()
-        # STT-only consumers need every transcript in capture order. Chain
-        # idle finals after detaching audio and before taking a model slot.
-        # Full-mode turns supersede older replies and need not await them.
-        if request_mode == "stt":
-            previous = session.stt_final_done
-            if completion is not None:
-                session.stt_final_done = completion
-            if previous is not None:
-                await previous.wait()
+        # Claim independently, publish in capture order. A slow CPU retry
+        # holds neither the receive loop nor the shared GPU slot.
+        previous = session.stt_final_done
+        if completion is not None:
+            session.stt_final_done = completion
 
         def current() -> bool:
             return (
                 not session.closed
                 and session.stt_segment_cancel_generation == cancel_generation
-                and (request_mode == "stt" or session.stt_segment_generation == segment_generation)
+                and session.call_id == owner
                 and self.stt_backend == backend_name
                 and backend is (
                     self.faster_whisper_backend if backend_name == "faster_whisper" else self.whisper_cpp_backend
@@ -3596,6 +3610,8 @@ class LocalAIServer:
                 text = await live_decode(segment_pcm16, lock, current=current)
             else:
                 async with lock:
+                    if not current():
+                        return []
                     text = await asyncio.to_thread(backend.transcribe_pcm16, segment_pcm16)
         except Exception:
             logging.error(
@@ -3607,6 +3623,8 @@ class LocalAIServer:
             text = ""
         took_ms = int(time() * 1000) - started_ms
 
+        if previous is not None:
+            await previous.wait()
         if not current():
             return []
         transcript = (text or "").strip()
@@ -5405,7 +5423,8 @@ class LocalAIServer:
                     is_partial=False,
                     confidence=confidence,
                 ):
-                    self._complete_stt_final(session, "", segment_generation)
+                    if is_current is None or is_current():
+                        self._complete_stt_final(session, "", segment_generation)
                 return
             logging.info(
                 "📝 STT FINAL SUPPRESSED - Non-linguistic transcript call_id=%s mode=%s reason=%s text=%s",
@@ -5452,7 +5471,8 @@ class LocalAIServer:
                     is_partial=False,
                     confidence=confidence,
                 ):
-                    self._complete_stt_final(session, "", segment_generation)
+                    if is_current is None or is_current():
+                        self._complete_stt_final(session, "", segment_generation)
                 return
             # For llm/full modes, continue suppressing empty finals to avoid downstream work
             logging.info(
@@ -5524,6 +5544,8 @@ class LocalAIServer:
             confidence=confidence,
         )
 
+        if is_current is not None and not is_current():
+            return
         if stt_sent:
             self._complete_stt_final(session, clean_text, segment_generation)
 
@@ -5945,8 +5967,12 @@ class LocalAIServer:
         session: SessionContext,
         request_id: Optional[str],
         mode: str,
+        *,
+        claimed: Optional[asyncio.Event] = None,
     ) -> None:
         self._cancel_idle_timer(session)
+        owner = session.call_id
+        barge_generation = session.stt_barge_generation
         session.last_request_meta = {"mode": mode, "request_id": request_id}
 
         async def _idle_promote() -> None:
@@ -5968,8 +5994,9 @@ class LocalAIServer:
                 else:
                     timeout_ms = self.buffer_timeout_ms
                 timeout_sec = max(timeout_ms / 1000.0, 0.1)
-                await asyncio.sleep(timeout_sec)
-                if session.closed:
+                if claimed is None:
+                    await asyncio.sleep(timeout_sec)
+                if session.closed or session.call_id != owner:
                     return
                 recognizer = session.recognizer
                 if recognizer is None:
@@ -5979,6 +6006,9 @@ class LocalAIServer:
                         # The buffered utterance is now claimed. New voice owns a
                         # replacement timer and must not cancel this decode.
                         session.idle_task = None
+                    if claimed is not None:
+                        # No yield before the segmenter snapshots the buffer.
+                        claimed.set()
                     completion = asyncio.Event()
                     if mode != "stt":
                         prior_responses = set(session.response_tasks)
@@ -5996,7 +6026,16 @@ class LocalAIServer:
                             continue
                         if event.get("_segment_cancel_generation") != session.stt_segment_cancel_generation:
                             continue
-                        if mode != "stt" and event.get("_segment_generation") != session.stt_segment_generation:
+                        if mode != "stt" and (
+                            event.get("_segment_generation") != session.stt_segment_generation
+                            or barge_generation != session.stt_barge_generation
+                        ):
+                            # LocalProvider records caller history from these
+                            # events. Preserve the words without starting TTS.
+                            await self._emit_stt_result(
+                                websocket, event["text"], session, request_id,
+                                source_mode=mode, is_final=True, is_partial=False, confidence=None,
+                            )
                             continue
                         final_coro = self._handle_final_transcript(
                             websocket,
@@ -6050,7 +6089,17 @@ class LocalAIServer:
                 if session.idle_task is asyncio.current_task():
                     session.idle_task = None
 
-        session.idle_task = asyncio.create_task(_idle_promote())
+        task = session.idle_task = asyncio.create_task(_idle_promote())
+        session.stt_final_tasks.add(task)
+
+        def finished(done):
+            session.stt_final_tasks.discard(done)
+            if claimed is not None:
+                claimed.set()
+            if not done.cancelled() and done.exception() is not None:
+                logging.error("STT finalizer failed", exc_info=done.exception())
+
+        task.add_done_callback(finished)
 
     async def _handle_audio_payload(
         self,
@@ -6171,8 +6220,17 @@ class LocalAIServer:
                 self._reset_stt_session(session, "")
                 return
 
-            session.last_request_meta = {"mode": mode, "request_id": request_id}
+            # Bound outstanding segment buffers if inference falls behind.
+            # Above this limit the WebSocket applies normal backpressure.
+            if self.stt_backend == "faster_whisper" and len(session.stt_final_tasks) >= 4:
+                await asyncio.wait(session.stt_final_tasks.copy(), return_when=asyncio.FIRST_COMPLETED)
+            session.last_request_meta = {"mode": mode, "request_id": request_id, "_async_endpoint": True}
             stt_events = await self._process_stt_stream(session, audio_bytes, input_rate)
+            if stt_events and stt_events[0].get("_claim_whisper"):
+                claimed = asyncio.Event()
+                self._schedule_idle_finalizer(websocket, session, request_id, mode, claimed=claimed)
+                await claimed.wait()
+                return
 
             final_emitted = False
             partial_seen = False

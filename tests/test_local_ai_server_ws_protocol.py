@@ -55,6 +55,9 @@ class _FakeServer:
     def _mark_live_session(self, session):
         self.live_sessions.add(id(session))
 
+    def _reset_stt_session(self, session):
+        session.stt_segment_cancel_generation += 1
+
     def _release_live_session(self, session):
         self.live_sessions.discard(id(session))
 
@@ -128,6 +131,7 @@ async def test_stop_session_releases_admission_and_next_call_reserves_it():
             "llm_config": {"system_prompt": "hello"},
         }))
     await start("first")
+    session.stt_audio_owner = "first"
     await protocol.handle_json_message(None, session, json.dumps({
         "type": "barge_in", "call_id": "first", "reason": "stop_session",
     }))
@@ -138,6 +142,8 @@ async def test_stop_session_releases_admission_and_next_call_reserves_it():
         "type": "barge_in", "call_id": "first", "reason": "stop_session",
     }))
     assert server.live_sessions == {id(session)}
+    assert session.stt_segment_cancel_generation == 1
+    assert len(server.cancel_calls) == 1
     await protocol.handle_json_message(None, session, json.dumps({
         "type": "barge_in", "call_id": "second", "reason": "stop_session",
     }))

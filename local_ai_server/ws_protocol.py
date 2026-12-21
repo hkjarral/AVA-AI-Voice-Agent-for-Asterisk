@@ -181,17 +181,29 @@ class WebSocketProtocol:
             call_id = data.get("call_id")
             previous_call_id = session.call_id
             stop_session = str(data.get("reason") or "").strip().lower() == "stop_session"
-            if call_id and (not stop_session or call_id == previous_call_id):
+            if stop_session and call_id and call_id != previous_call_id:
+                # A delayed stop must never tear down a replacement call.
+                await self._server._send_json(websocket, {
+                    "type": "barge_in_ack", "status": "ok", "call_id": call_id,
+                    "request_id": data.get("request_id"),
+                })
+                return
+            if call_id:
                 session.call_id = call_id
             cancel_reason = "stop_session" if stop_session else "barge_in"
             suppression_reason = "engine_stop_session" if stop_session else "engine_barge_in"
             self._server._cancel_session_response_tasks(session, reason=cancel_reason)
+            if not stop_session:
+                session.stt_barge_generation += 1
             if not stop_session and bool(data.get("rollback_assistant", False)):
                 self._server._rollback_interrupted_exchange(session)
             self._server._clear_whisper_stt_suppression(
                 session, reason=suppression_reason
             )
-            if stop_session and (not call_id or call_id == previous_call_id):
+            if stop_session:
+                # This socket may be used again, even with the same call ID.
+                if session.stt_audio_owner is not None:
+                    self._server._reset_stt_session(session)
                 self._server._release_live_session(session)
             await self._server._send_json(
                 websocket,
