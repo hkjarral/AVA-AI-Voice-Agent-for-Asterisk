@@ -14,7 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Keep modular pipeline calls answering after barge-in interrupts a playback drain, and retire interrupted filler and tool continuation turns. Thanks to @olliemaller (#1051).
+- Keep storage verification available on Docker hosts that cannot bind individual procfs Unix socket tables. The isolated helper retries startup once with read-only, nonrecursive daemon network metadata and verifies the same evidence.
 
+- Keep ownership and active-call checks available when Docker reports the same mounts in a different order during `agent prepare-8`. Thanks to @mohamed-younis-eg for isolating the cause (#1052).
 - Show the packaged Admin build, checkout, release lookup failures and CLI update results separately. Add an isolated Docker startup check to `agent doctor` and disable unsafe update actions when status is unavailable (#1043).
 - Correct the Vertex Gemini 2.5 Live retirement date to March 31, 2027 in the shared catalog and Admin UI. Document upcoming OpenAI and Fish Audio migrations without changing saved models.
 
