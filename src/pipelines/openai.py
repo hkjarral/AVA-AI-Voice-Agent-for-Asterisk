@@ -588,15 +588,16 @@ class OpenAILLMAdapter(LLMComponent):
         await self._ensure_session()
         assert self._session
         await self._await_prefill(call_id)
+        if isinstance(context, AssistantTurn):
+            # It sends its own tools, which may not be in the registry.
+            payload = self._build_chat_payload(transcript, context, merged, has_tools=bool(context.schemas))
+            return await context.send(self._session, merged["chat_base_url"].rstrip("/") + "/chat/completions",
+                                      payload, headers=_make_http_headers(merged))
+
         # Tool support: tool allowlists are resolved per-context by the engine and passed in via `merged["tools"]`.
         # Do not gate tools by provider-level flags; contexts are the source of truth for tool availability.
         tool_schemas = self._in_call_tool_schemas(merged, tool_registry)
         payload = self._build_chat_payload(transcript, context, merged, has_tools=bool(tool_schemas))
-        
-        if isinstance(context, AssistantTurn):
-            return await context.send(self._session, merged["chat_base_url"].rstrip("/") + "/chat/completions",
-                                      payload, headers=_make_http_headers(merged))
-
         if tool_schemas:
             payload["tools"] = tool_schemas
             payload["tool_choice"] = "auto"

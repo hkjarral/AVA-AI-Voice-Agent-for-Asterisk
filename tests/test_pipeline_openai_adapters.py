@@ -10,6 +10,7 @@ import pytest
 
 from src.audio.resampler import convert_pcm16le_to_target_format
 from src.config import AppConfig, OpenAIProviderConfig
+from src.core.assistant_model import AssistantTurn
 from src.pipelines.openai import OpenAISTTAdapter, OpenAILLMAdapter, OpenAITTSAdapter
 from src.pipelines.orchestrator import PipelineOrchestrator
 from src.tools.base import ToolPhase
@@ -313,6 +314,35 @@ async def test_openai_llm_model_tool_limits_only_count_the_tools_it_sends(model,
     request = fake_session.requests[0]["json"]
     assert request["reasoning_effort"] == effort
     assert ("tools" in request) is (phase is ToolPhase.IN_CALL)
+
+
+@pytest.mark.asyncio
+async def test_openai_llm_model_tool_limits_count_the_tools_of_an_assistant_turn(monkeypatch):
+    app_config = _build_app_config()
+    adapter = OpenAILLMAdapter(
+        "openai_llm",
+        app_config,
+        OpenAIProviderConfig(**app_config.providers["openai"]),
+        {"use_realtime": False},
+        session_factory=lambda: _FakeSession(b"{}"),
+    )
+    registry = MagicMock()
+    registry.get.return_value = None
+    adapter.bind_tool_registry(registry)
+    sent = []
+
+    async def _send(_turn, _session, _url, payload, **_kwargs):
+        sent.append(payload)
+
+    monkeypatch.setattr(AssistantTurn, "send", _send)
+    turn = AssistantTurn([{"role": "user", "content": "hello"}], {"inline": {"type": "function"}}, 512)
+
+    await adapter.start()
+    await adapter.generate(
+        "call-1", "", turn, {"chat_model": "gpt-6-luna", "tools": ["inline"], "reasoning_effort": "low"}
+    )
+
+    assert sent[0]["reasoning_effort"] == "none"
 
 
 @pytest.mark.asyncio
