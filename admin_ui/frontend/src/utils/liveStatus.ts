@@ -98,10 +98,8 @@ export interface LiveObservation {
 /** Compare server clocks only with each other; client monotonic time is the fallback. */
 export function compareLiveObservations(left: LiveObservation, right: LiveObservation): number {
     const a = Date.parse(left.generated_at || ''), b = Date.parse(right.generated_at || '');
-    if (Number.isFinite(a) && Number.isFinite(b)) {
-        if (a !== b) return a - b;
-        if (Number.isFinite(left.event_id) && Number.isFinite(right.event_id) && left.event_id !== right.event_id)
-            return left.event_id! - right.event_id!;
-    }
+    if (Number.isFinite(a) && Number.isFinite(b) && a !== b) return a - b;
+    if (Number.isFinite(left.event_id) && Number.isFinite(right.event_id) && left.event_id !== right.event_id)
+        return left.event_id! - right.event_id!;
     return (left.observed_at_monotonic_ms ?? -Infinity) - (right.observed_at_monotonic_ms ?? -Infinity) || 0;
 }

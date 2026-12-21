@@ -274,6 +274,7 @@ const ModelsPage = () => {
         setServerStatus('error');
         setRuntimeGpu(null);
         setRuntimeMode(null);
+        setPipelineLLM(null);
         return true;
     }, [hydrateLocalAIStatus]);
 
@@ -388,7 +389,8 @@ const ModelsPage = () => {
         const component = useStream ? currentComponent : httpComponent;
         const superseded = acceptedObservation.current && compareLiveObservations(observation, acceptedObservation.current) < 0;
         if (!superseded) acceptedObservation.current = observation;
-        const hydratedFromStatus = superseded || applyLocalAILiveStatus(component);
+        // On disconnect keep the direct health fallback, but never replay older proof.
+        const hydratedFromStatus = superseded ? current.usable : applyLocalAILiveStatus(component);
 
         if (!hydratedFromStatus && healthRes.status === 'fulfilled') {
             const localAI = healthRes.value.data?.local_ai_server;
@@ -398,11 +400,13 @@ const ModelsPage = () => {
                 setServerStatus('error');
                 setRuntimeGpu(null);
                 setRuntimeMode(null);
+                setPipelineLLM(null);
             }
         } else if (!hydratedFromStatus) {
             setServerStatus('error');
             setRuntimeGpu(null);
             setRuntimeMode(null);
+            setPipelineLLM(null);
         }
 
         if (modelsRes.status === 'fulfilled' && modelsRes.value.data) {
@@ -493,9 +497,12 @@ const ModelsPage = () => {
     const localAI = liveStatus.snapshot?.components?.local_ai_server || liveStatus.snapshot?.local_ai_server;
     useEffect(() => {
         const observation = liveStatus.snapshot;
-        if (observation && acceptedObservation.current && compareLiveObservations(observation, acceptedObservation.current) < 0) return;
-        if (observation) acceptedObservation.current = observation;
-        if (liveStatus.error || !applyLocalAILiveStatus(localAI)) {
+        const usable = !liveStatus.error && localAI && ['ready', 'degraded', 'error', 'unreachable'].includes(localAI.state);
+        if (usable && observation) {
+            if (acceptedObservation.current && compareLiveObservations(observation, acceptedObservation.current) < 0) return;
+            acceptedObservation.current = observation;
+        }
+        if (!usable || !applyLocalAILiveStatus(localAI)) {
             if (!liveStatus.loading) void fetchActiveModels(true);
         }
     }, [localAI, liveStatus.error, liveStatus.loading, applyLocalAILiveStatus, fetchActiveModels]);
