@@ -928,3 +928,25 @@ def test_batch_worker_turns_off_the_cpu_fallback(monkeypatch):
 
     assert worker._transcribe(args, b"\x00\x00" * 16000) == "hello"
     assert backend_cls.call_args.kwargs["cpu_fallback"] == "off"
+
+
+def test_faster_whisper_concurrent_oom_shares_one_cpu_copy(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    stt = _load("stt_backends")
+    backend = _cuda_backend(stt)
+    barrier = threading.Barrier(2)
+    def fail_gpu(*args, **kwargs):
+        barrier.wait(timeout=2)
+        raise RuntimeError("CUDA out of memory")
+    backend.model.transcribe.side_effect = fail_gpu
+    cpu = Mock()
+    cpu.transcribe.side_effect = lambda *a, **k: (iter([SimpleNamespace(text="hello")]), None)
+    loader = Mock(return_value=cpu)
+    monkeypatch.setattr(backend, "_load_cpu_model", loader)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: backend.transcribe_pcm16(b"\x00\x00" * 16000), range(2)))
+    assert results == ["hello", "hello"]
+    loader.assert_called_once()
+    assert cpu.transcribe.call_count == 2

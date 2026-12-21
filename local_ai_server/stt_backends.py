@@ -8,6 +8,7 @@ import math
 import os
 import re
 import time
+import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -1277,6 +1278,7 @@ class FasterWhisperSTTBackend:
         self._initialized = False
         self._device: Optional[str] = None
         self._cpu_model = None
+        self._cpu_fallback_lock = threading.Lock()
         self._cache_dir = os.path.join("/app", "models", "stt", "faster_whisper_cache")
         fallback = (cpu_fallback or os.getenv("FASTER_WHISPER_CPU_FALLBACK", "") or "lazy").strip().lower()
         if fallback not in ("lazy", "preload", "off"):
@@ -1483,16 +1485,19 @@ class FasterWhisperSTTBackend:
             oom = "out of memory" in message or "alloc_failed" in message
             if not oom or self._device != "cuda" or self._cpu_fallback == "off":
                 raise
-            if self._cpu_model is None:
-                logging.warning("⚠️ FASTER-WHISPER - CUDA out of memory, loading a CPU copy for fallback")
-                try:
-                    self._cpu_model = self._load_cpu_model()
-                except Exception:
-                    logging.warning("FASTER-WHISPER - CPU copy failed to load", exc_info=True)
-                    raise exc from None
-            logging.warning("⚠️ FASTER-WHISPER - CUDA out of memory, transcribing this utterance on the CPU")
-            segments, info = self._cpu_model.transcribe(audio, **kwargs)
-            return list(segments), info
+            # Shared segment backends run in worker threads. Serialize CPU loading
+            # and inference so simultaneous GPU failures keep one bounded CPU copy.
+            with self._cpu_fallback_lock:
+                if self._cpu_model is None:
+                    logging.warning("FASTER-WHISPER - CUDA out of memory, loading CPU fallback")
+                    try:
+                        self._cpu_model = self._load_cpu_model()
+                    except Exception:
+                        logging.warning("FASTER-WHISPER - CPU copy failed to load", exc_info=True)
+                        raise exc from None
+                logging.warning("FASTER-WHISPER - CUDA out of memory, transcribing on CPU")
+                segments, info = self._cpu_model.transcribe(audio, **kwargs)
+                return list(segments), info
 
     def _load_cpu_model(self):
         from faster_whisper import WhisperModel
