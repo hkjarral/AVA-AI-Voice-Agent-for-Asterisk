@@ -6,7 +6,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
 import { Link } from 'react-router-dom';
 import { AlertCircle, RefreshCw } from 'lucide-react';
-import { localAIStatusFromLiveSnapshot, pipelineLLMCheck, pipelineLLMInUse, pipelineLLMLimits } from '../../../utils/liveStatus';
+import { localAIStatusFromLiveSnapshot, savedPipelineLLM, pipelineLLMLimits } from '../../../utils/liveStatus';
 import { KOKORO_LANGUAGE_OPTIONS, KOKORO_VOICES } from '../../../config/kokoroVoices';
 
 interface LocalProviderFormProps {
@@ -122,7 +122,7 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
 
     const name = (config?.name || '').toLowerCase();
     const caps = config?.capabilities || [];
-    const pipelineLLM = pipelineLLMInUse(currentStatus);
+    const pipelineLLM = savedPipelineLLM(currentStatus);
     const isFullAgent = (caps.includes('stt') && caps.includes('llm') && caps.includes('tts'));
 
     // For modular providers, detect role by name or capability
@@ -237,17 +237,17 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                             )}
                         </div>
 
-                        {/* LLM Status: in minimal mode show the LLM the default pipeline uses, not the unused built-in one */}
+                        {/* Saved default-pipeline LLM configuration in minimal mode */}
                         {pipelineLLM ? (
                         <div className="py-2.5">
                             <div className="flex items-center gap-2">
                                 <span className="text-[10px] uppercase tracking-wider text-muted-foreground w-8 flex-shrink-0">LLM</span>
-                                <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${pipelineLLM.check === 'ok' ? 'bg-green-500' : pipelineLLM.check === 'error' ? 'bg-red-500' : 'bg-muted-foreground'}`}></span>
+                                <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 bg-muted-foreground`}></span>
                                 <span className="text-sm font-medium truncate">{pipelineLLM.provider}</span>
                                 <span className="text-[10px] px-1.5 py-0.5 bg-blue-100 dark:bg-blue-900/30 text-blue-600 rounded-full">Pipeline: {pipelineLLM.pipeline}</span>
                             </div>
-                            <div className="ml-8 text-xs text-muted-foreground mt-0.5 truncate" title={pipelineLLM.error || undefined}>{pipelineLLMLimits(pipelineLLM)}</div>
-                            <div className="ml-8 text-xs text-muted-foreground truncate">{pipelineLLMCheck(pipelineLLM)} · built-in LLM not used (minimal mode)</div>
+                            <div className="ml-8 text-xs text-muted-foreground mt-0.5 truncate">{pipelineLLMLimits(pipelineLLM)}</div>
+                            <div className="ml-8 text-xs text-muted-foreground truncate">Saved configuration; active engine settings are not verified · built-in LLM not used (minimal mode)</div>
                         </div>
                         ) : (
                         <div className="py-2.5">

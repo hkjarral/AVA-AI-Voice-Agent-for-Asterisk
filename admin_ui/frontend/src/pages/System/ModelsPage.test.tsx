@@ -174,21 +174,21 @@ describe('ModelsPage Local AI status', () => {
 
     it('shows the pipeline LLM and its limits instead of a warning when minimal mode leaves the built-in LLM unloaded', async () => {
         const loaded = { ...localAIComponent.details.models, stt: { ...localAIComponent.details.models.stt, loaded: true }, tts: { ...localAIComponent.details.models.tts, loaded: true } };
-        const pipeline_llm = { pipeline: 'local_hybrid', provider: 'native_llm', type: 'openai', local: false, model: 'big-model', max_tokens: 200, context: null, check: 'ok' };
+        const pipeline_llm = { pipeline: 'local_hybrid', provider: 'native_llm', type: 'openai', local: false, model: 'big-model', max_tokens: 200, context: null, builtin_llm_needed: false };
         liveStatusState.current.snapshot = { ...liveStatusSnapshot(), components: { local_ai_server: {
             ...localAIComponent, state: 'ready', warnings: [], details: { ...localAIComponent.details, runtime_mode: 'minimal', config: { runtime_mode: 'minimal' }, models: loaded, pipeline_llm },
         } } };
         mockModelsPageApis();
         render(<MemoryRouter><ModelsPage /></MemoryRouter>);
 
-        await waitFor(() => expect(screen.getByText(/Calls use the/)).toHaveTextContent('Calls use the native_llm LLM of pipeline local_hybrid: big-model · max 200 tokens · context is set on the LLM server. Passed the AI Engine pipeline check.'));
+        await waitFor(() => expect(screen.getByText(/Saved configuration:/)).toHaveTextContent('Saved configuration: native_llm LLM of pipeline local_hybrid: big-model · max 200 tokens · context is set on the LLM server. Saved configuration; active engine settings are not verified.'));
         expect(screen.getAllByText('Not used').length).toBeGreaterThan(0);
         expect(screen.queryByText(/Local AI Server is reachable but degraded/i)).not.toBeInTheDocument();
         expect(screen.queryByText(/LOCAL_AI_MODE=full/)).not.toBeInTheDocument();
     });
 
     it('keeps the normal LLM state and advice when another enabled pipeline needs the built-in LLM', async () => {
-        const pipeline_llm = { pipeline: 'local_hybrid', provider: 'native_llm', type: 'openai', local: false, model: 'big-model', max_tokens: 200, check: 'ok', builtin_llm_needed: true };
+        const pipeline_llm = { pipeline: 'local_hybrid', provider: 'native_llm', type: 'openai', local: false, model: 'big-model', max_tokens: 200, builtin_llm_needed: true };
         liveStatusState.current.snapshot = { ...liveStatusSnapshot(), components: { local_ai_server: {
             ...localAIComponent, details: { ...localAIComponent.details, runtime_mode: 'minimal', pipeline_llm },
         } } };
@@ -197,7 +197,7 @@ describe('ModelsPage Local AI status', () => {
 
         await waitFor(() => expect(screen.getByText('LOCAL_AI_MODE=full')).toBeInTheDocument());
         expect(screen.queryByText('Not used')).not.toBeInTheDocument();
-        expect(screen.queryByText(/Calls use the/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/Saved configuration:/)).not.toBeInTheDocument();
     });
 
     it('keeps the minimal-mode LLM advice when no pipeline LLM replaces the built-in one', async () => {

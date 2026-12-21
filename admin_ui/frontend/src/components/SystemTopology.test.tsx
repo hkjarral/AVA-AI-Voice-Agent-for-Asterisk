@@ -215,16 +215,16 @@ it('keeps unused Local AI neutral and marks only needed model failures',()=>{
 });
 it('marks the built-in LLM as not used when a minimal-mode pipeline uses its own LLM, like the Models page',()=>{
  const hybrid={...catalog,agents:[catalog.agents[0]],pipelines:[{...catalog.pipelines[0],enabled:true,local_components:['stt','tts'] as ('stt'|'tts')[]}]};const data=snapshot();
- data.components.local_ai_server={...data.components.sessions,state:'ready',details:{runtime_mode:'minimal',models:{stt:{loaded:true},tts:{loaded:true},llm:{loaded:false}},pipeline_llm:{pipeline:'local_hybrid',provider:'native_llm',local:false,model:'big-model',max_tokens:200,context:null,check:'ok'}}};
+ data.components.local_ai_server={...data.components.sessions,state:'ready',details:{runtime_mode:'minimal',models:{stt:{loaded:true},tts:{loaded:true},llm:{loaded:false}},pipeline_llm:{pipeline:'local_hybrid',provider:'native_llm',local:false,model:'big-model',max_tokens:200,context:null,builtin_llm_needed:false}}};
  mount({catalog:hybrid,snapshot:data});
  const llm=screen.getByRole('button',{name:/LLM Model name unavailable/});
  expect(llm).toHaveTextContent('Not used');expect(llm).not.toHaveClass('topology-issue');
  fireEvent.click(llm);
- expect(screen.getByText(/Calls use native_llm from pipeline local_hybrid: big-model · max 200 tokens · context is set on the LLM server/)).toBeVisible();
+ expect(screen.getByText(/Saved configuration: native_llm from pipeline local_hybrid: big-model · max 200 tokens · context is set on the LLM server/)).toBeVisible();
 });
 it('does not call the built-in LLM unused while another enabled pipeline needs it',()=>{
  const both={...catalog,agents:[catalog.agents[0]],pipelines:[{...catalog.pipelines[0],enabled:true,local_components:['stt','tts'] as ('stt'|'llm'|'tts')[]},{...catalog.pipelines[0],name:'local_only',enabled:true,local_components:['stt','llm','tts'] as ('stt'|'llm'|'tts')[]}]};const data=snapshot();
- data.components.local_ai_server={...data.components.sessions,state:'ready',details:{runtime_mode:'minimal',models:{stt:{loaded:true},tts:{loaded:true},llm:{loaded:false}},pipeline_llm:{pipeline:'local_hybrid',provider:'native_llm',local:false,model:'big-model',max_tokens:200,context:null,check:'ok'}}};
+ data.components.local_ai_server={...data.components.sessions,state:'ready',details:{runtime_mode:'minimal',models:{stt:{loaded:true},tts:{loaded:true},llm:{loaded:false}},pipeline_llm:{pipeline:'local_hybrid',provider:'native_llm',local:false,model:'big-model',max_tokens:200,context:null,builtin_llm_needed:false}}};
  mount({catalog:both,snapshot:data});
  const llm=screen.getByRole('button',{name:/LLM Model name unavailable/});
  expect(llm).not.toHaveTextContent('Not used');expect(llm).toHaveTextContent('Unavailable');expect(llm).toHaveClass('topology-issue');
@@ -376,4 +376,15 @@ it('keeps retained legacy ingress static and muted when the current call sample 
 });
 it('does not fabricate idle legacy ingress for counts-only callers without a call list',()=>{
  const counts=snapshot([]);delete counts.components.sessions.details.topology_sessions;counts.components.sessions.details.topology_agent_counts=[{agent_slug:'desk',count:3}];mount({snapshot:counts,canReadCalls:false});expect(screen.getByRole('button',{name:/Asterisk/})).toHaveAttribute('data-activity','unknown');expect(screen.getByRole('button',{name:/AI Engine/})).toHaveAttribute('data-activity','unknown');
+});
+
+it.each(['unavailable', 'unresolved'])('does not mark saved pipeline LLM unused when usage is %s', kind=>{
+ const uncertain={...catalog,state:kind==='unavailable'?'unavailable':'ready',agents:kind==='unresolved'?[{...catalog.agents[0],route:{kind:'unresolved'}}]:catalog.agents,pipelines:[{...catalog.pipelines[0],enabled:true,local_components:['stt','tts']}]};
+ const data=snapshot([]);
+ data.components.local_ai_server={...data.components.sessions,state:'ready',details:{runtime_mode:'minimal',models:{stt:{loaded:true},tts:{loaded:true},llm:{loaded:false}},pipeline_llm:{pipeline:'local_hybrid',provider:'native_llm',local:false,builtin_llm_needed:false}}};
+ mount({catalog:uncertain,snapshot:data});
+ const llm=screen.getByRole('button',{name:/LLM Model name unavailable/});
+ expect(llm).not.toHaveTextContent('Not used');
+ fireEvent.click(llm);
+ expect(screen.getByText(/Model usage is not available/)).toBeVisible();
 });

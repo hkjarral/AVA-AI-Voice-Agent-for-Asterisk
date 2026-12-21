@@ -18,7 +18,7 @@ function show(details: Record<string, unknown>) {
 }
 
 it('shows the pipeline LLM and its limits instead of the unused built-in LLM in minimal mode', async () => {
-  show({ runtime_mode: 'minimal', models, pipeline_llm: { pipeline: 'local_hybrid', provider: 'native_llm', local: false, model: 'big-model', max_tokens: 200, context: null, check: 'ok' } });
+  show({ runtime_mode: 'minimal', models, pipeline_llm: { pipeline: 'local_hybrid', provider: 'native_llm', local: false, model: 'big-model', max_tokens: 200, context: null, builtin_llm_needed: false } });
   expect(await screen.findByText('native_llm')).toBeTruthy();
   expect(screen.getByText('Pipeline: local_hybrid')).toBeTruthy();
   expect(screen.getByText('big-model · max 200 tokens · context is set on the LLM server')).toBeTruthy();
@@ -26,13 +26,13 @@ it('shows the pipeline LLM and its limits instead of the unused built-in LLM in 
 });
 
 it('keeps the built-in LLM row when another enabled pipeline needs it', async () => {
-  show({ runtime_mode: 'minimal', models, pipeline_llm: { pipeline: 'local_hybrid', provider: 'native_llm', local: false, check: 'ok', builtin_llm_needed: true } });
+  show({ runtime_mode: 'minimal', models, pipeline_llm: { pipeline: 'local_hybrid', provider: 'native_llm', local: false, builtin_llm_needed: true } });
   expect(await screen.findByText('phi-3-mini.gguf')).toBeTruthy();
   expect(screen.queryByText('Pipeline: local_hybrid')).toBeNull();
 });
 
 it('keeps the built-in LLM row in full mode', async () => {
-  show({ runtime_mode: 'full', models, pipeline_llm: { pipeline: 'local_hybrid', provider: 'native_llm', local: false, check: 'ok' } });
+  show({ runtime_mode: 'full', models, pipeline_llm: { pipeline: 'local_hybrid', provider: 'native_llm', local: false, builtin_llm_needed: false } });
   expect(await screen.findByText('phi-3-mini.gguf')).toBeTruthy();
   expect(screen.queryByText('Pipeline: local_hybrid')).toBeNull();
 });

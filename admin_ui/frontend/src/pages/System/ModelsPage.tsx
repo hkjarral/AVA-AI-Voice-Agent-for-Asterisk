@@ -15,7 +15,7 @@ import { formatBytes, relativeTime } from './systemFormat';
 import HelpTooltip from '../../components/ui/HelpTooltip';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import { useLiveStatus, type LiveStatusComponent } from '../../hooks/useLiveStatus';
-import { pipelineLLMCheck, pipelineLLMInUse, pipelineLLMLimits, type PipelineLLM } from '../../utils/liveStatus';
+import { savedPipelineLLM, pipelineLLMLimits, type PipelineLLM } from '../../utils/liveStatus';
 import { RebuildBackendDialog } from '../../components/models/RebuildBackendDialog';
 import { CustomModelsPanel } from '../../components/models/CustomModelsPanel';
 import axios from 'axios';
@@ -223,7 +223,7 @@ const ModelsPage = () => {
         setCheckedAt(Date.now());
         setRuntimeGpu((details?.gpu || null) as RuntimeGpuStatus | null);
         setRuntimeMode((details?.config?.runtime_mode || details?.runtime_mode || null) as string | null);
-        setPipelineLLM(pipelineLLMInUse(details));
+        setPipelineLLM(savedPipelineLLM(details));
         setActiveModels({
             stt: {
                 backend: details?.models?.stt?.backend || 'unknown',
@@ -1414,8 +1414,8 @@ const ModelsPage = () => {
                                         {runtimeMode === 'minimal' && <span className="rounded-md bg-brand-muted px-2 py-0.5 text-xs font-medium text-brand-text">Minimal mode</span>}
                                     </h3>
                                     {runtimeMode === 'minimal' && pipelineLLM && (
-                                        <div className={`mb-3 rounded border border-border bg-surface-2 px-2 py-1.5 text-xs ${pipelineLLM.check === 'error' ? 'text-danger' : 'text-muted-foreground'}`}>
-                                            Calls use the <code>{pipelineLLM.provider}</code> LLM of pipeline <code>{pipelineLLM.pipeline}</code>: {pipelineLLMLimits(pipelineLLM)}. {pipelineLLMCheck(pipelineLLM)}. The built-in LLM is not loaded in minimal mode and is not used, so the settings below have no effect.
+                                        <div className={`mb-3 rounded border border-border bg-surface-2 px-2 py-1.5 text-xs text-muted-foreground`}>
+                                            Saved configuration: <code>{pipelineLLM.provider}</code> LLM of pipeline <code>{pipelineLLM.pipeline}</code>: {pipelineLLMLimits(pipelineLLM)}. Saved configuration; active engine settings are not verified. The built-in LLM is not loaded in minimal mode and is not used, so the settings below have no effect.
                                         </div>
                                     )}
                                     {runtimeMode === 'minimal' && !pipelineLLM && (
