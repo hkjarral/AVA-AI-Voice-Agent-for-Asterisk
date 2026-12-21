@@ -55,6 +55,9 @@ class _FakeServer:
     def _mark_live_session(self, session):
         self.live_sessions.add(id(session))
 
+    def _reset_stt_session(self, session):
+        session.stt_segment_cancel_generation += 1
+
     def _release_live_session(self, session):
         self.live_sessions.discard(id(session))
 
@@ -95,6 +98,12 @@ async def test_full_provider_setup_protects_live_session_before_audio(message):
         **message, "call_id": "full-provider-call",
     }))
     assert server.live_sessions == {id(session)}
+    if message["type"] in {"tts_request", "llm_request"}:
+        await protocol.handle_json_message(None, session, json.dumps({
+            "type": "barge_in", "reason": "stop_session", "call_id": "full-provider-call",
+        }))
+        assert server.cancel_calls == [{"call_id": "full-provider-call", "reason": "stop_session"}]
+        assert not server.live_sessions
 
 
 @pytest.mark.asyncio
@@ -128,6 +137,7 @@ async def test_stop_session_releases_admission_and_next_call_reserves_it():
             "llm_config": {"system_prompt": "hello"},
         }))
     await start("first")
+    session.stt_audio_owner = "first"
     await protocol.handle_json_message(None, session, json.dumps({
         "type": "barge_in", "call_id": "first", "reason": "stop_session",
     }))
@@ -138,6 +148,8 @@ async def test_stop_session_releases_admission_and_next_call_reserves_it():
         "type": "barge_in", "call_id": "first", "reason": "stop_session",
     }))
     assert server.live_sessions == {id(session)}
+    assert session.stt_segment_cancel_generation == 1
+    assert len(server.cancel_calls) == 1
     await protocol.handle_json_message(None, session, json.dumps({
         "type": "barge_in", "call_id": "second", "reason": "stop_session",
     }))
@@ -245,7 +257,7 @@ async def test_set_mode_negotiates_per_session_tts_output():
 async def test_ws_protocol_handles_barge_in_and_returns_ack():
     ws_protocol_mod, session_mod, _constants_mod = _load_ws_protocol_modules()
     protocol = ws_protocol_mod.WebSocketProtocol(_FakeServer())
-    session = session_mod.SessionContext(call_id="seed")
+    session = session_mod.SessionContext()
 
     await protocol.handle_json_message(
         websocket=None,
@@ -266,7 +278,7 @@ async def test_ws_protocol_handles_barge_in_and_returns_ack():
 async def test_ws_protocol_normalizes_hyphenated_barge_type():
     ws_protocol_mod, session_mod, _constants_mod = _load_ws_protocol_modules()
     protocol = ws_protocol_mod.WebSocketProtocol(_FakeServer())
-    session = session_mod.SessionContext(call_id="seed")
+    session = session_mod.SessionContext()
 
     await protocol.handle_json_message(
         websocket=None,
@@ -407,3 +419,30 @@ def test_protocol_version_is_single_source_of_truth():
     assert "protocol_version" in server_src
     assert server_src.count('"protocol_version": PROTOCOL_VERSION') >= 2
     assert isinstance(constants_mod.PROTOCOL_VERSION, int)
+
+
+@pytest.mark.asyncio
+async def test_old_barge_and_tool_result_cannot_claim_replacement_session():
+    ws, session_mod, _ = _load_ws_protocol_modules()
+    server = _FakeServer()
+    protocol = ws.WebSocketProtocol(server)
+    session = session_mod.SessionContext(call_id="first")
+
+    async def send(kind, call_id, **kwargs):
+        await protocol.handle_json_message(None, session, json.dumps({
+            "type": kind, "call_id": call_id, **kwargs,
+        }))
+
+    await send("barge_in", "first", reason="stop_session")
+    await send("tool_result", "first", result={})
+    assert not server.live_sessions
+    await send("set_mode", "second", mode="full")
+    await send("barge_in", "first", rollback_assistant=True)
+    await send("tool_result", "first", result={})
+    assert session.call_id == "second"
+    assert session.stt_barge_generation == 0
+    assert not server.rollback_calls
+    assert len(server.cancel_calls) == 1
+    await send("barge_in", "second")
+    assert session.stt_barge_generation == 1
+    assert len(server.cancel_calls) == 2
