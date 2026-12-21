@@ -375,16 +375,23 @@ class PipelineOrchestrator:
             if current is None:
                 continue  # Never infer cloud success without its startup observation.
             local_adapters = {}
+            build_failures = []
             for role in ("stt", "llm", "tts"):
                 key = getattr(entry, role)
                 options = dict((getattr(entry, "options", None) or {}).get(role, {}))
-                adapter = self._build_component(key, options)
+                try:
+                    adapter = self._build_component(key, options)
+                except Exception as exc:
+                    build_failures.append(dict(component=role, key=key,
+                                               error=f"Component unavailable: {type(exc).__name__}", details={}))
+                    continue
                 if isinstance(adapter, (LocalSTTAdapter, LocalLLMAdapter, LocalTTSAdapter)):
                     local_adapters[role] = (key, options, adapter)
-            if not local_adapters:
+            if not local_adapters and not build_failures:
                 continue
             failures = [failure for failure in current.get("failures", [])
                         if failure.get("component") not in local_adapters]
+            failures.extend(build_failures)
             for role, (key, options, adapter) in local_adapters.items():
                 try:
                     effective = adapter._compose_options(options)
