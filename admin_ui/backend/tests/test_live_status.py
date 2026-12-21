@@ -201,6 +201,10 @@ def _example_shaped_results(default):
             "local_only": {"stt": "local_stt", "llm": "local_llm", "tts": "local_tts"},
         },
     }
+    # This fixture describes one enabled route. Exercise additional enabled
+    # consumers separately with catalog and saved config in agreement.
+    for name, entry in results["config"]["pipelines"].items():
+        entry["enabled"] = name == default
     return results
 
 
@@ -1044,3 +1048,11 @@ def test_old_producer_degradation_is_normalized_only_when_optional_llm_is_the_so
     assert local["state"] == ("degraded" if problem else "ready")
     if not problem:
         assert local["metrics"]["models_total"] == 2
+
+@pytest.mark.parametrize("other", ["local", None, {"provider": "local"}, {"llm": "local_llm"}])
+def test_missing_nondefault_catalog_entry_preserves_builtin_requirement(monkeypatch, other):
+    results = _minimal_mode_results()
+    results["config"]["pipelines"]["secondary"] = other
+    for local in (live_status.normalize_probe_results(results)["local_ai_server"], _push_local(monkeypatch, results)):
+        assert local["state"] == "degraded"
+        assert local["details"]["pipeline_llm"]["builtin_llm_needed"] is True

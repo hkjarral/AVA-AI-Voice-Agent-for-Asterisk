@@ -13,8 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Keep default pipeline readiness authoritative when a registered LLM is healthy but its pipeline is unavailable; report pipeline provider readiness for Admin status (#1049, thanks @nemesistms).
-- Stop reporting Local AI Server as degraded in `LOCAL_AI_MODE=minimal` only because its built-in LLM is not loaded when the default pipeline uses another LLM. An unloaded STT or TTS model, startup errors, a server-reported degraded state or a default route that needs the built-in LLM still warn. In that setup Models, Dashboard and the Local provider panel show that LLM with its model, reply limit and context, and mark the built-in LLM as not used instead of advising `LOCAL_AI_MODE=full`. Providers shows a pipeline default as a pipeline and labels full-agent latency as full-agent calls only. A pipeline whose LLM is the built-in `local_llm` (such as the stock `local_only` example) keeps the built-in LLM required; remove that pipeline if it is not used (#995, #1047, thanks @olliemaller).
+- Report readiness for the entire selected pipeline and refresh Local AI connectivity after startup without repeating cloud checks (#1049, thanks @nemesistms).
+- Show the saved default pipeline LLM and its limits in Admin. In minimal mode an unloaded built-in LLM alone no longer causes a warning when no enabled route needs it. Unknown usage, missing speech models and startup errors still warn (#995, #1047, thanks @olliemaller).
 - Keep modular pipeline calls answering after barge-in interrupts a playback drain, and retire interrupted filler and tool continuation turns. Thanks to @olliemaller (#1051).
 - Keep storage verification available on Docker hosts that cannot bind individual procfs Unix socket tables. The isolated helper retries startup once with read-only, nonrecursive daemon network metadata and verifies the same evidence.
 

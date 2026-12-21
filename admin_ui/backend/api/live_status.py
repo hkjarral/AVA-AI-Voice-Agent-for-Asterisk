@@ -154,14 +154,23 @@ def _read_topology_catalog() -> dict | None:
         return None
 
 
-def _builtin_llm_needed(catalog: Any) -> bool:
+def _builtin_llm_needed(catalog: Any, pipelines: dict | None = None, default_name: str | None = None) -> bool:
     """Same rule as the Dashboard (localRuntimeHealth): an enabled pipeline or local full agent needs the built-in LLM."""
-    if not isinstance(catalog, dict) or catalog.get("state") != "ready":
+    if (not isinstance(catalog, dict) or catalog.get("state") != "ready"
+            or any(not isinstance(catalog.get(field), list) for field in ("agents", "providers", "pipelines"))):
         return True  # Usage unknown (e.g. agents DB unreadable): keep the built-in LLM required.
 
     def rows(field):
         return [row for row in catalog.get(field) or [] if isinstance(row, dict)]
 
+    # Shorthand entries can be absent from the topology catalog. The saved
+    # default alone cannot establish what other enabled pipelines require.
+    covered = {p["name"] for p in rows("pipelines")
+               if p.get("enabled") is not False and isinstance(p.get("name"), str)}
+    if any(name != default_name and (not isinstance(entry, dict) or (
+        entry.get("enabled") is not False and name not in covered
+    )) for name, entry in (pipelines or {}).items()):
+        return True
     if any(a.get("enabled") and (not isinstance(a.get("route"), dict) or a["route"].get("kind") == "unresolved") for a in rows("agents")):
         return True
     if any(p.get("enabled") is not False and (
@@ -191,7 +200,7 @@ def _default_pipeline_llm(config: Any, catalog: Any = None) -> dict | None:
     pipeline = pipelines.get(name) if isinstance(name, str) else None
     if isinstance(pipeline, str):
         pipeline = {"provider": pipeline}
-    elif name in pipelines and pipeline is None:
+    elif isinstance(name, str) and name in pipelines and pipeline is None:
         pipeline = {"provider": default}
     if not isinstance(pipeline, dict):
         return None
@@ -247,7 +256,7 @@ def _default_pipeline_llm(config: Any, catalog: Any = None) -> dict | None:
         "max_tokens": max_tokens,
         "temperature": first((options, provider), "temperature"),
         "context": context,
-        "builtin_llm_needed": _builtin_llm_needed(catalog),
+        "builtin_llm_needed": _builtin_llm_needed(catalog, pipelines, name),
     }
 
 
