@@ -626,8 +626,12 @@ async def publish_live_status(payload: Dict[str, Any], authorization: str | None
         # Local AI does not know the pipeline config; add the default pipeline LLM and apply the probe's rule.
         try:
             engine = (await status_hub.snapshot())["components"].get("ai_engine") or {}
+            # A Local AI heartbeat cannot renew an old engine check.
+            engine_pipelines = (engine.get("details") or {}).get("pipelines") if (
+                engine.get("freshness") == "fresh" and engine.get("state") in {"ready", "degraded"}
+            ) else None
             pipeline_llm = _default_pipeline_llm(
-                await asyncio.to_thread(_read_pipeline_config), (engine.get("details") or {}).get("pipelines"),
+                await asyncio.to_thread(_read_pipeline_config), engine_pipelines,
                 await asyncio.to_thread(_read_topology_catalog),
             )
         except Exception:

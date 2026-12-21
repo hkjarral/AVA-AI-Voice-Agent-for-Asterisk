@@ -951,3 +951,43 @@ def test_probe_lifecycle_is_owned_and_stopped_by_its_event_loop(monkeypatch):
                 await asyncio.gather(*tasks, return_exceptions=True)
             loop.run_until_complete(drain())
             loop.close()
+
+
+@pytest.mark.parametrize("age,state,expected", [
+    (0, "ready", "ok"), (0, "degraded", "ok"),
+    (6, "ready", "unknown"), (11, "ready", "unknown"),
+    (0, "unreachable", "unknown"), (0, "unknown", "unknown"),
+])
+def test_local_push_preserves_engine_check_freshness(monkeypatch, age, state, expected):
+    original_snapshot = StatusHub.snapshot
+    async def snapshot(hub):
+        result = await original_snapshot(hub)
+        engine = result["components"].get("ai_engine")
+        if engine:
+            engine["state"] = state
+            engine["freshness"] = "expired" if age > 10 else "stale" if age else "fresh"
+        return result
+    monkeypatch.setattr(StatusHub, "snapshot", snapshot)
+    local = _push_local(monkeypatch, _minimal_mode_results())
+    assert local["freshness"] == "fresh"
+    assert local["details"]["pipeline_llm"]["check"] == expected
+
+
+@pytest.mark.parametrize("age,freshness", [(6, "stale"), (11, "expired")])
+def test_engine_push_preserves_local_freshness(monkeypatch, age, freshness):
+    monkeypatch.setenv("LIVE_STATUS_PUSH_TOKEN", "push-secret")
+    monkeypatch.setattr(live_status.system_api, "_dotenv_value", lambda key: None)
+    now = [100.0]
+    hub = StatusHub(stale_after_seconds=5, unreachable_after_seconds=10, monotonic_clock=lambda: now[0])
+    monkeypatch.setattr(live_status, "status_hub", hub)
+    asyncio.run(hub.upsert_components({"local_ai_server": component(state="ready", summary="Local AI ready")}))
+    now[0] += age
+    before = asyncio.run(hub.snapshot())["components"]["local_ai_server"]
+    app = FastAPI()
+    app.include_router(live_status.publish_router, prefix="/api/system")
+    response = TestClient(app).post("/api/system/live-status/publish", headers={"Authorization": "Bearer push-secret"},
+        json={"source": "ai_engine", "components": {"ai_engine": {"state": "ready", "summary": "Engine ready"}}})
+    assert response.status_code == 200
+    local = asyncio.run(hub.snapshot())["components"]["local_ai_server"]
+    assert local == before
+    assert local["freshness"] == freshness
