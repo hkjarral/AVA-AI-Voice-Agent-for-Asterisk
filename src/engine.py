@@ -3664,7 +3664,7 @@ class Engine:
             logger.debug("Local warm loop exited", exc_info=True)
 
     async def _pipeline_readiness_refresh_loop(self, interval_sec: float = 15.0) -> None:
-        """Refresh local pipeline readiness after Local AI Server startup races."""
+        """Keep local pipeline connectivity observations current without cloud probes."""
         refresh = getattr(self.pipeline_orchestrator, "refresh_unhealthy_local_pipelines", None)
         if not callable(refresh):
             return
@@ -3672,12 +3672,10 @@ class Engine:
             while True:
                 await asyncio.sleep(max(1.0, float(interval_sec)))
                 try:
-                    remaining = int(await refresh())
+                    await refresh()
                 except Exception:
                     logger.debug("Pipeline readiness refresh pass failed", exc_info=True)
                     continue
-                if remaining == 0:
-                    return
         except asyncio.CancelledError:
             raise
         except Exception:

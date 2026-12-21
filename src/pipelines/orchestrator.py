@@ -358,12 +358,10 @@ class PipelineOrchestrator:
         )
 
     async def refresh_unhealthy_local_pipelines(self) -> int:
-        """Retry startup connectivity checks for valid local-component pipelines.
+        """Refresh only local connectivity, including previously successful checks.
 
-        Local AI Server commonly becomes reachable after the engine. Static
-        validation errors remain unavailable, and cloud-only pipelines are not
-        polled in the background. Returns the number of local pipelines that
-        are still unhealthy after the refresh.
+        Cloud checks remain startup observations: polling a mixed pipeline must
+        never replay cloud generation or other potentially billable validation.
         """
         if not self._started:
             return 0
@@ -373,9 +371,24 @@ class PipelineOrchestrator:
         for name, entry in pipelines.items():
             if name in self._invalid_pipelines or not self._uses_local_component(entry):
                 continue
-            current = self._pipeline_validation_results.get(name, {})
-            if not current.get("healthy", False):
-                self._pipeline_validation_results[name] = await self._validate_pipeline_connectivity(name, entry)
+            current = self._pipeline_validation_results.get(name)
+            if current is None:
+                continue  # Never infer cloud success without its startup observation.
+            local_roles = {role for role in ("stt", "llm", "tts")
+                           if str(getattr(entry, role, "")).startswith("local_")}
+            failures = [failure for failure in current.get("failures", [])
+                        if failure.get("component") not in local_roles]
+            for role in sorted(local_roles):
+                key = getattr(entry, role)
+                options = dict((getattr(entry, "options", None) or {}).get(role, {}))
+                try:
+                    adapter = self._build_component(key, options)
+                    result = await asyncio.wait_for(adapter.validate_connectivity(options), timeout=5.0)
+                    if not result.get("healthy"):
+                        failures.append(dict(component=role, key=key, error=result.get("error"), details={}))
+                except Exception as exc:
+                    failures.append(dict(component=role, key=key, error=f"Local connectivity check failed: {type(exc).__name__}", details={}))
+            self._pipeline_validation_results[name] = dict(healthy=not failures, failures=failures)
             if not self._pipeline_validation_results.get(name, {}).get("healthy", False):
                 remaining += 1
         return remaining

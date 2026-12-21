@@ -114,16 +114,20 @@ async def test_local_pipeline_connectivity_can_recover_after_startup(monkeypatch
 
     calls = []
 
-    async def now_healthy(name, entry):
-        calls.append((name, entry))
-        return {"healthy": True, "failures": []}
+    class Adapter:
+        async def validate_connectivity(self, options):
+            return {"healthy": True}
 
-    monkeypatch.setattr(orchestrator, "_validate_pipeline_connectivity", now_healthy)
+    def build(key, options):
+        calls.append(key)
+        return Adapter()
+
+    monkeypatch.setattr(orchestrator, "_build_component", build)
 
     remaining = await orchestrator.refresh_unhealthy_local_pipelines()
 
     assert remaining == 0
-    assert calls == [("local_stack", local_entry)]
+    assert sorted(calls) == ["local_stt", "local_tts"]
     assert orchestrator.pipeline_status()["local_stack"]["healthy"] is True
 
 
@@ -143,3 +147,45 @@ async def test_cloud_only_pipeline_is_not_background_polled(monkeypatch):
     monkeypatch.setattr(orchestrator, "_validate_pipeline_connectivity", should_not_run)
 
     assert await orchestrator.refresh_unhealthy_local_pipelines() == 0
+
+
+@pytest.mark.asyncio
+async def test_local_health_refresh_invalidates_and_recovers_without_cloud_calls(monkeypatch):
+    orchestrator = PipelineOrchestrator(_build_app_config_with_one_invalid_pipeline())
+    entry = SimpleNamespace(stt="local_stt", llm="openai_llm", tts="local_tts", options={})
+    orchestrator.config.pipelines = {"mixed": entry}
+    orchestrator._started = True
+    orchestrator._pipeline_validation_results = {"mixed": {"healthy": True, "failures": []}}
+    available = True
+    class Adapter:
+        async def validate_connectivity(self, options):
+            return {"healthy": available}
+    def build(key, options):
+        assert key.startswith("local_"), "Background refresh must never build cloud adapters"
+        return Adapter()
+    monkeypatch.setattr(orchestrator, "_build_component", build)
+    assert await orchestrator.refresh_unhealthy_local_pipelines() == 0
+    available = False
+    assert await orchestrator.refresh_unhealthy_local_pipelines() == 1
+    assert not orchestrator.is_pipeline_ready("mixed")
+    available = True
+    assert await orchestrator.refresh_unhealthy_local_pipelines() == 0
+    assert orchestrator.is_pipeline_ready("mixed")
+    cloud_failure = dict(component="llm", key="openai_llm", error="cloud unavailable")
+    orchestrator._pipeline_validation_results["mixed"] = dict(healthy=False, failures=[cloud_failure])
+    assert await orchestrator.refresh_unhealthy_local_pipelines() == 1
+    assert orchestrator.pipeline_status()["mixed"]["failures"] == [cloud_failure]
+
+@pytest.mark.asyncio
+async def test_local_health_exception_invalidates_previous_success(monkeypatch):
+    orchestrator = PipelineOrchestrator(_build_app_config_with_one_invalid_pipeline())
+    orchestrator.config.pipelines = {"local": SimpleNamespace(stt="local_stt", llm="native_llm", tts="local_tts", options={})}
+    orchestrator._started = True
+    orchestrator._pipeline_validation_results = {"local": dict(healthy=True, failures=[])}
+    class Adapter:
+        async def validate_connectivity(self, options):
+            raise OSError("server stopped")
+    monkeypatch.setattr(orchestrator, "_build_component", lambda *args: Adapter())
+    assert await orchestrator.refresh_unhealthy_local_pipelines() == 1
+    assert not orchestrator.is_pipeline_ready("local")
+    assert {row["component"] for row in orchestrator.pipeline_status()["local"]["failures"]} == {"stt", "tts"}
