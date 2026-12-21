@@ -4,7 +4,7 @@ import {fireEvent,render,screen,within} from '@testing-library/react';
 import {it,expect,vi} from 'vitest';
 import {MemoryRouter} from 'react-router-dom';
 import {TopologyTechnicalCards} from './DashboardTopology';
-import type {LiveStatusSnapshot} from '../hooks/useLiveStatus';
+import {ageLiveSnapshot, type LiveStatusSnapshot} from '../hooks/useLiveStatus';
 import {catalog} from '../tests/fixtures/topology';
 vi.mock('../components/dashboard/DashboardHealth',()=>({useDashboardHealth:()=>({snapshot:null,isStale:true})}));
 const component=(state:string,details={},metrics={})=>({state,freshness:'fresh',summary:'sample',source:'engine',updated_at:'2026-01-01T00:00:00Z',details,metrics,warnings:[],errors:[]});
@@ -44,4 +44,14 @@ it('offers ARI recovery when the engine connection is down although Asterisk ans
  const data={...snapshot,components:{...snapshot.components,asterisk:component('ready'),directories:component('ready'),ai_engine:component('degraded',{ari_connected:false})}};
  render(<MemoryRouter><TopologyTechnicalCards catalog={catalog} snapshot={data} isStale={false} isAdmin recovery={{handleReconnectAri:vi.fn(),handleFixDirectories:vi.fn(),reconnectingAri:false,fixingDirectories:false}}/></MemoryRouter>);
  expect(screen.getByRole('button',{name:'Reconnect ARI'})).toBeVisible();expect(screen.queryByRole('button',{name:'Fix directories'})).toBeNull();
+});
+
+it('withdraws unused LLM claims when the local usage TTL expires',()=>{
+ const remote={...catalog,agents:[catalog.agents[0]],pipelines:[]};
+ const data={...snapshot,components:{...snapshot.components,local_ai_server:component('ready',{runtime_mode:'minimal',models:{llm:{loaded:false}},pipeline_llm:{builtin_llm_needed:false,usage_valid_for_ms:1000}})}};
+ const view=render(<MemoryRouter><TopologyTechnicalCards catalog={remote} snapshot={data} isStale={false}/></MemoryRouter>);
+ expect(screen.getByText('Not used by any agent')).toBeVisible();
+ view.rerender(<MemoryRouter><TopologyTechnicalCards catalog={remote} snapshot={ageLiveSnapshot(data,1000)} isStale={false}/></MemoryRouter>);
+ expect(screen.queryByText('Not used by any agent')).toBeNull();
+ expect(screen.getByText('Language model unavailable')).toBeVisible();
 });

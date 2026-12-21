@@ -83,7 +83,7 @@ class _TextTTS(_ByteTTS):
 async def _run(
     monkeypatch, llm, tools, *, streaming=True, context_tools=ALLOWED, settle=0.3, verified=True,
     tts=None, tts_options=None, tools_cfg=None, transcript="My PIN is ready", play_result=None,
-    real_stream=False,
+    real_stream=False, drain_hook=None, filler=False, watchdog=None, legacy_transcript=False,
 ):
     engine = Engine(
         AppConfig(
@@ -96,6 +96,10 @@ async def _run(
             audio_transport="audiosocket",
         )
     )
+    if watchdog is not None:
+        engine.no_input_watchdog = watchdog
+    engine.config.streaming.pipeline_filler_enabled = filler
+    engine.config.streaming.pipeline_filler_phrases = ["Please wait."]
     engine.pipeline_orchestrator._started = True
     stt = _ResultStreamingStubSTT()
     resolution = _StubResolution(
@@ -150,6 +154,11 @@ async def _run(
             return "owned-stream"
 
         async def stop_stream(call_id, **kwargs):
+            if drain_hook is not None and kwargs.get("drain"):
+                result = await drain_hook(engine, session)
+                if result is not None:
+                    manager.test_queue = None
+                    return result
             if manager.test_queue is None:
                 return
             while not manager.test_queue.empty():
@@ -157,6 +166,7 @@ async def _run(
                 if chunk:
                     spoken.append(chunk)
             manager.test_queue = None
+            return True
 
         monkeypatch.setattr(manager, "start_streaming_playback", start_stream)
         monkeypatch.setattr(manager, "stop_streaming_playback", stop_stream)
@@ -185,9 +195,12 @@ async def _run(
     await engine._ensure_pipeline_runner(session, forced=True)
     await asyncio.wait_for(stt.started.wait(), timeout=2)
     # A plain streaming STT final carries no speech generation (verified=False).
-    engine._queue_pipeline_transcript(
-        session, transcript, session.pipeline_speech_generation if verified else None
-    )
+    if legacy_transcript:
+        engine._pipeline_transcript_queues[CALL].put_nowait(transcript)
+    else:
+        engine._queue_pipeline_transcript(
+            session, transcript, session.pipeline_speech_generation if verified else None
+        )
     # Let the turn and all continuations finish (the scripted LLM answers immediately).
     for _ in range(int(settle / 0.02)):
         await asyncio.sleep(0.02)
@@ -1251,3 +1264,289 @@ async def test_only_blocked_hangup_allows_one_answer_without_tools(monkeypatch, 
         assert [r["result"] for r in _records(session, "hangup_call")] == ["blocked"]
     finally:
         await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("filler", [False, True])
+@pytest.mark.parametrize("verified", [False, True])
+async def test_interrupted_drain_retires_only_old_turn_and_worker_answers_next(monkeypatch, filler, verified):
+    interrupted = False
+    ended = 123456.0
+
+    async def drain(engine, session):
+        nonlocal interrupted
+        if not interrupted:
+            interrupted = True
+            session.pipeline_speech_generation += 1
+            session.tts_ended_ts = ended
+            if filler:
+                session.conversation_history.append({"role": "assistant", "content": "Deferred announcement."})
+            return False
+        return None
+
+    pin = _ok_pin()
+    read = _Tool("read_messages", {"status": "success", "message": "One message."})
+    llm = _ScriptedLLM(
+        *([] if filler else [LLMResponse(tool_calls=[_call("check_pin", "a")])]),
+        LLMResponse(text="Old response."),
+        LLMResponse(tool_calls=[_call("read_messages", "fresh")]),
+        LLMResponse(text="Fresh response."),
+    )
+    engine, session = await _run(
+        monkeypatch, llm, [pin, read], real_stream=True, filler=filler,
+        drain_hook=drain, verified=verified,
+    )
+    try:
+        assert interrupted
+        if filler:
+            assert session.tts_ended_ts == ended
+            assert [m["content"] for m in session.conversation_history] == ["Deferred announcement.", "My PIN is ready"]
+            caller_entries = [m for m in session.transcript.slice()["messages"] if m["role"] == "caller"]
+            assert [m["text"] for m in caller_entries] == ["My PIN is ready"]
+        assert len(llm.requests) == (0 if filler else 2)
+        assert len(pin.calls) == (0 if filler else 1)
+        assert read.calls == []
+        assert engine.spoken == []
+        engine._queue_pipeline_transcript(session, "Please answer my new question.", session.pipeline_speech_generation)
+        await asyncio.sleep(1.0)
+        assert len(llm.requests) == (1 if filler else 4)
+        assert engine.spoken
+        if filler:
+            assert sum(m.get("content") == "My PIN is ready" for m in session.conversation_history) == 1
+            assert any(m.get("content") == "My PIN is ready" for m in llm.requests[0]["context"]["prior_messages"])
+        assert len(pin.calls) == (0 if filler else 1)
+        assert len(read.calls) == (0 if filler else 1)
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+async def test_continuation_drain_teardown_propagates_and_stops_owned_stream():
+    engine = object.__new__(Engine)
+    draining = asyncio.Event()
+
+    async def stop(call_id, **kwargs):
+        if kwargs.get("drain"):
+            draining.set()
+            await asyncio.Future()
+        return True
+
+    manager = SimpleNamespace(
+        start_streaming_playback=AsyncMock(return_value="owned-stream"),
+        stop_streaming_playback=AsyncMock(side_effect=stop),
+        is_stream_active=lambda *_: True,
+    )
+    engine.streaming_playback_manager = manager
+    engine._pipeline_tts_source_format = lambda _: ("mulaw", 8000)
+    engine._put_pipeline_stream_chunk = AsyncMock()
+    pipeline = SimpleNamespace(tts_adapter=_ByteTTS(), tts_options={})
+    waiter = asyncio.create_task(engine._stream_pipeline_tts_text(
+        CALL, CallSession(call_id=CALL, caller_channel_id=CALL), pipeline,
+        "Goodbye", owner_check=lambda: True,
+    ))
+    await asyncio.wait_for(draining.wait(), 1)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    assert waiter.cancelled()
+    assert manager.stop_streaming_playback.await_count == 2
+    assert manager.stop_streaming_playback.await_args_list[-1].kwargs == {}
+
+
+@pytest.mark.asyncio
+async def test_ari_keypad_during_prompt_queues_one_reply_and_cleanup_retires_timer(monkeypatch):
+    """DTMF completes a queued turn; speech barge-in separately owns playback cancellation."""
+    from src.engine import KEYPAD_DONE_NOTE
+
+    draining = asyncio.Event()
+    release = asyncio.Event()
+
+    async def drain(engine, session):
+        if not draining.is_set():
+            draining.set()
+            await release.wait()
+        return None
+
+    pin = _ok_pin()
+    read = _Tool("read_messages", {"status": "success", "message": "One message."})
+    llm = _ScriptedLLM(
+        LLMResponse(tool_calls=[_call("check_pin", "initial")]),
+        LLMResponse(text="Please enter your PIN."),
+        LLMResponse(tool_calls=[_call("read_messages", "keypad-result")]),
+        LLMResponse(text="Your message is ready."),
+    )
+    engine, session = await _run(
+        monkeypatch, llm, [pin, read], real_stream=True, drain_hook=drain,
+        tools_cfg={"keypad_input": {"enabled": True, "pause_sec": 0.5}}, settle=0.1,
+    )
+    async def digit(value):
+        await engine._handle_dtmf_received({"channel": {"id": CALL}, "digit": value})
+
+    try:
+        await asyncio.wait_for(draining.wait(), 1)
+        generation = session.pipeline_speech_generation
+        await digit("1")
+        first_timer = engine._keypad_timers[CALL]
+        await digit("#")
+        assert first_timer.cancelled()
+        await asyncio.sleep(0.05)
+        assert CALL not in engine._keypad_timers
+        assert session.pipeline_speech_generation == generation
+        assert len(llm.requests) == 2  # Current prompt still owns the worker.
+        assert read.calls == []
+        release.set()
+        for _ in range(100):
+            if len(llm.requests) == 4:
+                break
+            await asyncio.sleep(0.02)
+        assert len(llm.requests) == 4
+        assert llm.requests[2]["transcript"] == KEYPAD_DONE_NOTE
+        assert len(pin.calls) == len(read.calls) == 1
+        await asyncio.sleep(0.6)  # Replaced digit timer cannot inject a second turn.
+        assert len(llm.requests) == 4
+        await digit("2")
+        pending = engine._keypad_timers[CALL]
+        await engine._cleanup_call(CALL)
+        assert pending.cancelled() and CALL not in engine._keypad_timers
+        assert await engine.session_store.get_by_call_id(CALL) is None
+        assert CALL not in engine._pipeline_transcript_queues
+        await asyncio.sleep(0.6)
+        assert len(llm.requests) == 4
+    finally:
+        release.set()
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retired", ["cleanup", "replaced"])
+async def test_interrupted_filler_does_not_write_retired_call_history_or_guard(monkeypatch, retired):
+    async def drain(engine, session):
+        session.tts_ended_ts = 123456.0
+        session.pipeline_speech_generation += 1
+        if retired == "cleanup":
+            session.cleanup_in_progress = True
+        else:
+            replacement = CallSession(call_id=CALL, caller_channel_id=CALL)
+            await engine.session_store.upsert_call(replacement)
+        return False
+
+    llm = _ScriptedLLM(LLMResponse(text="Must not run."))
+    engine, session = await _run(monkeypatch, llm, [], real_stream=True, filler=True, drain_hook=drain)
+    try:
+        assert llm.requests == []
+        assert session.tts_ended_ts == 123456.0
+        assert session.conversation_history == []
+        current = await engine.session_store.get_by_call_id(CALL)
+        assert current.conversation_history == []
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("coordinated", [False, True])
+@pytest.mark.parametrize("replacement", [False, True])
+async def test_pipeline_barge_cleanup_preserves_new_output_and_reused_token(monkeypatch, coordinated, replacement):
+    from src.core.models import PlaybackRef
+
+    engine, session = await _run(monkeypatch, _ScriptedLLM(), [], settle=0.1)
+    session.media_rx_confirmed = True
+    if not coordinated:
+        engine.conversation_coordinator = None
+    store = engine.session_store
+    for token in ("old-only", "reused"):
+        await store.set_gating_token(CALL, token)
+    def ref(pid):
+        return PlaybackRef(pid, CALL, CALL, None, "sound:test", "/tmp/fake-media")
+    await store.add_playback(ref("old-file"))
+    await store.add_playback(ref("old-kept"))
+    stopped = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def stop(*args, **kwargs):
+        stopped.set()
+        await resume.wait()
+        return True
+
+    monkeypatch.setattr(engine.streaming_playback_manager, "stop_streaming_playback", stop)
+    engine.ari_client.stop_playback = AsyncMock()
+    action = asyncio.create_task(engine._apply_barge_in_action(CALL, source="talkdetect", reason="test"))
+    try:
+        await asyncio.wait_for(stopped.wait(), 1)
+        if replacement:
+            current = CallSession(call_id=CALL, caller_channel_id=CALL)
+            await store.upsert_call(current)
+        else:
+            current = session
+            await store.clear_gating_token(CALL, "reused")
+        await store.set_gating_token(CALL, "reused")
+        await store.set_gating_token(CALL, "next-turn")
+        await store.pop_playback("old-file")
+        await store.add_playback(ref("old-file"))
+        await store.add_playback(ref("new-file"))
+        fresh_stream = {"stream_id": "next-stream"}
+        engine.streaming_playback_manager.active_streams[CALL] = fresh_stream
+        resume.set()
+        await asyncio.wait_for(action, 1)
+        assert current.tts_tokens == {"reused", "next-turn"}
+        assert current.tts_active_count == 2
+        assert current.tts_playing and not current.audio_capture_enabled
+        assert engine.streaming_playback_manager.active_streams[CALL] is fresh_stream
+        if replacement:
+            engine.ari_client.stop_playback.assert_not_awaited()
+        else:
+            engine.ari_client.stop_playback.assert_awaited_once_with("old-kept")
+    finally:
+        resume.set()
+        await action
+        engine.streaming_playback_manager.active_streams.pop(CALL, None)
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("old_output,queued_final", [
+    (True, None), (True, "   "), (False, None), (True, "Here is my correction"),
+])
+async def test_silent_or_failed_pipeline_turn_releases_only_protected_processing(monkeypatch, failed, legacy, old_output, queued_final):
+    from src.core.no_input_watchdog import NoInputPolicy, NoInputWatchdog
+
+    watchdog = NoInputWatchdog(AsyncMock(return_value=True), AsyncMock())
+    await watchdog.register(CALL, NoInputPolicy(initial_timeout_sec=30), is_outbound=False)
+    await watchdog.mark_ready(CALL)
+    if old_output:
+        await watchdog.note_agent_output_start(CALL)
+
+    started, resume = asyncio.Event(), asyncio.Event()
+    observed = []
+
+    class EndOldOutput(_ScriptedLLM):
+        async def generate(self, *args):
+            started.set()
+            await resume.wait()
+            if old_output and not observed:
+                await watchdog.note_agent_output_end(CALL)
+            observed.append((watchdog.snapshot(CALL)["processing"], watchdog._states[CALL].deadline))
+            if failed:
+                raise RuntimeError("synthetic generation failure")
+            return await super().generate(*args)
+
+    engine, session = await _run(monkeypatch, EndOldOutput(LLMResponse(text="")), [],
+                                 settle=0.02, watchdog=watchdog, legacy_transcript=legacy)
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        expected = 2 if (queued_final or "").strip() else 1
+        if queued_final is not None:
+            engine._queue_pipeline_transcript(session, queued_final, None)
+        resume.set()
+        for _ in range(100):
+            if len(observed) == expected and not watchdog.snapshot(CALL)["processing"]:
+                break
+            await asyncio.sleep(0.01)
+        assert observed == [(True, None)] * expected
+        assert not watchdog.snapshot(CALL)["processing"]
+        assert watchdog._states[CALL].deadline is not None
+    finally:
+        resume.set()
+        await engine._cleanup_call(CALL)
+        await watchdog.stop(CALL)

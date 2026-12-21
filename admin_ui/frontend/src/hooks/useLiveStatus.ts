@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { compareLiveObservations, agePipelineUsage } from '../utils/liveStatus';
 import { useAuth } from '../auth/AuthContext';
 
 export interface LiveStatusComponent {
@@ -19,6 +20,7 @@ export interface LiveStatusSnapshot {
     event_id: number;
     observation_cadence_seconds?: number;
     generated_at: string;
+    observed_at_monotonic_ms?: number;
     summary: {
         state: 'ready' | 'degraded' | 'error' | 'unknown' | string;
         component_count: number;
@@ -48,13 +50,21 @@ function staleAfterMs(snapshot: LiveStatusSnapshot): number {
         ? Math.max(15_000, cadence * 2_500) : 15_000;
 }
 
+/** The HTTP request began before its snapshot was generated. Compare elapsed
+ * durations on each side of the stream, never browser and server wall clocks. */
+export function streamDeliveryAge(reference: LiveStatusSnapshot, frame: LiveStatusSnapshot, elapsedMs: number): number {
+    const serverElapsed = Date.parse(frame.generated_at) - Date.parse(reference.generated_at);
+    if (!Number.isFinite(serverElapsed) || serverElapsed < 0) return Infinity;
+    return Math.max(0, elapsedMs - serverElapsed);
+}
+
 /** Age observations locally even when a connected stream sends no new frames. */
-export function ageLiveSnapshot(snapshot: LiveStatusSnapshot, elapsedMs: number): LiveStatusSnapshot {
+export function ageLiveSnapshot(snapshot: LiveStatusSnapshot, elapsedMs: number, usageElapsedMs = elapsedMs): LiveStatusSnapshot {
     const staleMs = staleAfterMs(snapshot);
     const components = Object.fromEntries(Object.entries(snapshot.components).map(([key, value]) => {
         const age = Math.max(0, Number.isFinite(value.age_seconds) ? value.age_seconds! : 0) + Math.max(0, elapsedMs) / 1000;
         const freshness = age * 1000 >= staleMs * 3 ? 'expired' : age * 1000 >= staleMs && value.freshness === 'fresh' ? 'stale' : value.freshness;
-        return [key, {...value, age_seconds: age, freshness}];
+        return [key, {...value, details: agePipelineUsage(value.details || {}, usageElapsedMs), age_seconds: age, freshness}];
     }));
     return {...snapshot, ...components, components};
 }
@@ -104,10 +114,11 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
     const [error, setError] = useState<string | null>(null);
     const [receivedAt, setReceivedAt] = useState<number | null>(null);
     const [snapshotToken, setSnapshotToken] = useState<string | null>(null);
-    const [clock, setClock] = useState(Date.now);
+    const [clock, setClock] = useState(() => performance.now());
     const [readFailed, setReadFailed] = useState(false);
 
-    const fetchSnapshot = useCallback(async (signal: AbortSignal): Promise<LiveStatusSnapshot> => {
+    const fetchSnapshot = useCallback(async (signal: AbortSignal): Promise<{snapshot: LiveStatusSnapshot; started: number}> => {
+        const started = performance.now();
         const request = new AbortController();
         const abort = () => request.abort();
         signal.addEventListener('abort', abort, {once: true});
@@ -117,7 +128,11 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
                 (async () => {
                     const response = await fetch(SNAPSHOT_URL, {headers: authHeaders(token), signal: request.signal});
                     if (!response.ok) throw new Error(`live-status snapshot failed: HTTP ${response.status}`);
-                    return await response.json();
+                    const data = await response.json();
+                    if (!data?.components || typeof data.components !== 'object' || Array.isArray(data.components) ||
+                            Object.values(data.components).some(value => !value || typeof value !== 'object' || Array.isArray(value)))
+                        throw new Error('Invalid live-status observation');
+                    return {snapshot: ageLiveSnapshot(data, 0, performance.now() - started), started};
                 })(),
                 new Promise<never>((_, reject) => {
                     timeout = setTimeout(() => {
@@ -139,8 +154,9 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
         const controller = new AbortController();
         let pollTimer: ReturnType<typeof setTimeout> | null = null;
         let stopped = false;
+        let acceptedSnapshot: LiveStatusSnapshot | null = null;
         let streamReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
-        let lastSnapshotAt = Date.now();
+        let lastSnapshotAt = performance.now();
         let expiresAfterMs = 45_000;
         let requestInFlight = false;
         let watchdog: ReturnType<typeof setInterval> | null = null;
@@ -154,7 +170,7 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
         if (!token) return;
         const tick = () => {
             if (document.hidden) return;
-            const now = Date.now();
+            const now = performance.now();
             setClock(now);
             // A silent stream must eventually reconnect; heartbeat comments do
             // not make an old session observation fresh.
@@ -174,20 +190,23 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
         };
         startClock();
 
-        const applySnapshot = (next: LiveStatusSnapshot) => {
+        const applySnapshot = (next: LiveStatusSnapshot, usageElapsedMs = 0) => {
             if (stopped || controller.signal.aborted) return;
             if (!next || typeof next.components !== 'object' || next.components === null || Array.isArray(next.components) ||
                 Object.values(next.components).some(value => !value || typeof value !== 'object' || Array.isArray(value))) {
                 setReadFailed(true);
                 throw new Error('Invalid live-status observation');
             }
-            lastSnapshotAt = Date.now();
+            const observed = {...ageLiveSnapshot(next, 0, usageElapsedMs), observed_at_monotonic_ms: performance.now()};
+            if (acceptedSnapshot && compareLiveObservations(observed, acceptedSnapshot) < 0) return;
+            acceptedSnapshot = observed;
+            lastSnapshotAt = observed.observed_at_monotonic_ms;
             expiresAfterMs = staleAfterMs(next) * 3;
             setReceivedAt(lastSnapshotAt);
             setClock(lastSnapshotAt);
             setSnapshotToken(token);
             setReadFailed(false);
-            setSnapshot(next);
+            setSnapshot(observed);
             setError(null);
             setLoading(false);
         };
@@ -205,7 +224,7 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
             pollTimer = setTimeout(pollOnce, pollIntervalMs);
         };
 
-        const openStream = async () => {
+        const openStream = async (reference: LiveStatusSnapshot, requestStarted: number) => {
             if (stopped || controller.signal.aborted) return;
             const connection = new AbortController();
             const abort = () => connection.abort();
@@ -241,7 +260,9 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
                     for (const message of parsed.messages) {
                         if (message.event === 'snapshot') {
                             try {
-                                applySnapshot(JSON.parse(message.data));
+                                const frame: LiveStatusSnapshot = JSON.parse(message.data);
+                                const delay = streamDeliveryAge(reference, frame, performance.now() - requestStarted);
+                                applySnapshot(frame, delay);
                             } catch {
                                 if (!stopped && !controller.signal.aborted) setReadFailed(true);
                                 throw new Error('Invalid live-status observation');
@@ -264,8 +285,9 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
             setMode('poll');
             setConnected(false);
             try {
-                applySnapshot(await fetchSnapshot(controller.signal));
-                await openStream();
+                const {snapshot, started} = await fetchSnapshot(controller.signal);
+                applySnapshot(snapshot);
+                await openStream(snapshot, started);
             } catch (err: any) {
                 if (controller.signal.aborted || stopped) return;
                 setError(err?.message || 'live-status snapshot failed');
@@ -281,8 +303,9 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
         const start = async () => {
             requestInFlight = true;
             try {
-                applySnapshot(await fetchSnapshot(controller.signal));
-                await openStream();
+                const {snapshot, started} = await fetchSnapshot(controller.signal);
+                applySnapshot(snapshot);
+                await openStream(snapshot, started);
             } catch (err: any) {
                 if (controller.signal.aborted || stopped) return;
                 setError(err?.message || 'live-status stream failed');
@@ -316,6 +339,15 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
             document.removeEventListener('visibilitychange', onVisibility);
         };
     }, [fetchSnapshot, pollIntervalMs, token]);
+
+    // Expire the bounded usage proof at its own deadline, even between normal clock ticks.
+    useEffect(() => {
+        if (snapshotToken !== token || receivedAt === null) return;
+        const ttl = snapshot?.components?.local_ai_server?.details?.pipeline_llm?.usage_valid_for_ms;
+        if (typeof ttl !== 'number' || !Number.isFinite(ttl) || ttl <= 0) return;
+        const timer = setTimeout(() => setClock(performance.now()), Math.max(0, receivedAt + ttl - performance.now()));
+        return () => clearTimeout(timer);
+    }, [snapshot, snapshotToken, token, receivedAt]);
 
     const current = snapshotToken === token ? snapshot : null;
     const elapsed = receivedAt === null ? Infinity : Math.max(0, clock - receivedAt);

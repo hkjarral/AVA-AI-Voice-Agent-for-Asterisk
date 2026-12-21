@@ -286,7 +286,7 @@ context. All contributions still require appropriate testing and review.
 <tr>
 <td align="center"><a href="https://github.com/comedianhhh"><img src="https://github.com/comedianhhh.png" width="60" alt="comedianhhh"><br><sub><b>comedianhhh</b></sub></a><br>SenseVoice STT</td>
 <td align="center"><a href="https://github.com/LauraGPT"><img src="https://github.com/LauraGPT.png" width="60" alt="LauraGPT"><br><sub><b>LauraGPT</b></sub></a><br>SenseVoice Proposal</td>
-<td align="center"><a href="https://github.com/olliemaller"><img src="https://github.com/olliemaller.png" width="60" alt="olliemaller"><br><sub><b>olliemaller</b></sub></a><br>Local AI Audio, Kokoro GPU, Vault and Speech Filtering</td>
+<td align="center"><a href="https://github.com/olliemaller"><img src="https://github.com/olliemaller.png" width="60" alt="olliemaller"><br><sub><b>olliemaller</b></sub></a><br>Local AI Audio, Kokoro GPU, Vault and Speech Filtering, Pipeline Barge-In, Pipeline Status, Whisper Recovery</td>
 <td align="center"><a href="https://github.com/Max-SVC"><img src="https://github.com/Max-SVC.png" width="60" alt="Max-SVC"><br><sub><b>Max-SVC</b></sub></a><br>Completion Destinations Proposal</td>
 <td align="center"><a href="https://github.com/mgmarino54-afk"><img src="https://github.com/mgmarino54-afk.png" width="60" alt="mgmarino54-afk"><br><sub><b>mgmarino54-afk</b></sub></a><br>Semantic VAD Proposal</td>
 </tr>
@@ -295,6 +295,10 @@ context. All contributions still require appropriate testing and review.
 <td align="center"><a href="https://github.com/abhisheksharma001"><img src="https://github.com/abhisheksharma001.png" width="60" alt="abhisheksharma001"><br><sub><b>Abhishek Sharma</b></sub></a><br>Transcript Search, Setup Transport, .env Quoting</td>
 <td align="center"><a href="https://github.com/Anandb71"><img src="https://github.com/Anandb71.png" width="60" alt="Anandb71"><br><sub><b>Anand Biju</b></sub></a><br>OpenAI Webhook Summaries</td>
 <td align="center"><a href="https://github.com/phloya"><img src="https://github.com/phloya.png" width="60" alt="phloya"><br><sub><b>phloya</b></sub></a><br>Gemini 4 Live Report</td>
+<td align="center"><a href="https://github.com/mohamed-younis-eg"><img src="https://github.com/mohamed-younis-eg.png" width="60" alt="mohamed-younis-eg"><br><sub><b>mohamed-younis-eg</b></sub></a><br>Docker Upgrade Diagnosis</td>
+</tr>
+<tr>
+<td align="center"><a href="https://github.com/nemesistms"><img src="https://github.com/nemesistms.png" width="60" alt="nemesistms"><br><sub><b>nemesistms</b></sub></a><br>Pipeline Readiness</td>
 </tr>
 </table>
 

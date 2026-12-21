@@ -142,6 +142,8 @@ class ConversationCoordinator:
         reason: str = "playback-finished",
         *,
         notify_no_input: bool = True,
+        expected_session: Optional[CallSession] = None,
+        expected_generation: Optional[int] = None,
     ) -> bool:
         """Re-enable capture and optionally report caller-facing output completion."""
         logger.info(
@@ -150,7 +152,10 @@ class ConversationCoordinator:
             playback_id=playback_id,
             reason=reason,
         )
-        success = await self._session_store.clear_gating_token(call_id, playback_id)
+        guards = {}
+        if expected_session is not None:
+            guards = dict(expected_session=expected_session, expected_generation=expected_generation)
+        success = await self._session_store.clear_gating_token(call_id, playback_id, **guards)
         if success:
             session = await self._session_store.get_by_call_id(call_id)
             tts_gated = False
