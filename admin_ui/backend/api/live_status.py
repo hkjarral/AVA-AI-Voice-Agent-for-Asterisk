@@ -162,6 +162,13 @@ def _builtin_llm_needed(catalog: Any) -> bool:
     def rows(field):
         return [row for row in catalog.get(field) or [] if isinstance(row, dict)]
 
+    if any(a.get("enabled") and (not isinstance(a.get("route"), dict) or a["route"].get("kind") == "unresolved") for a in rows("agents")):
+        return True
+    if any(p.get("enabled") is not False and (
+        not isinstance(p.get("local_components"), list)
+        or isinstance(p.get("component_kinds"), dict) and any(p["component_kinds"].get(role) is None for role in ("stt", "llm", "tts"))
+    ) for p in rows("pipelines")):
+        return True
     local_agents = {p.get("name") for p in rows("providers") if p.get("kind") == "local" and p.get("full_agent")}
     return any(
         p.get("enabled") is not False and "llm" in (p.get("local_components") or []) for p in rows("pipelines")
@@ -171,8 +178,8 @@ def _builtin_llm_needed(catalog: Any) -> bool:
     )
 
 
-def _default_pipeline_llm(config: Any, engine_pipelines: Any, catalog: Any = None) -> dict | None:
-    """The default pipeline's LLM with its configured limits and the engine's last check."""
+def _default_pipeline_llm(config: Any, catalog: Any = None) -> dict | None:
+    """The saved default pipeline LLM configuration; runtime checks stay on the engine observation."""
     if not isinstance(config, dict):
         return None
     pipelines = config.get("pipelines") if isinstance(config.get("pipelines"), dict) else {}
@@ -182,9 +189,13 @@ def _default_pipeline_llm(config: Any, engine_pipelines: Any, catalog: Any = Non
         return None  # The default route is a full agent, not a pipeline.
     name = default if isinstance(default, str) and default in pipelines else config.get("active_pipeline")
     pipeline = pipelines.get(name) if isinstance(name, str) else None
+    if isinstance(pipeline, str):
+        pipeline = {"provider": pipeline}
+    elif name in pipelines and pipeline is None:
+        pipeline = {"provider": default}
     if not isinstance(pipeline, dict):
         return None
-    key = pipeline.get("llm")
+    key = pipeline.get("llm") or f"{pipeline.get('provider') or default}_llm"
     key = key.get("provider") if isinstance(key, dict) else key
     if not key or not isinstance(key, str):
         return None
@@ -194,8 +205,17 @@ def _default_pipeline_llm(config: Any, engine_pipelines: Any, catalog: Any = Non
     if resolved is None:
         return None  # Unknown provider: do not assume the built-in LLM is unused.
     provider = providers[resolved]
+    if key == "openai_llm" and isinstance(providers.get("openai"), dict) and providers["openai"].get("enabled") is not False:
+        provider = {**providers["openai"], **provider}
+    if provider.get("enabled") is False:
+        return None
     # The orchestrator binds an untyped local_llm block to the built-in adapter and lower-cases explicit types.
     kind = str(provider.get("type") or "").strip().lower() or prefix
+    if kind not in {"local", "openai", "ollama", "google", "telnyx", "telenyx", "minimax"}:
+        return None
+    if kind == "openai":
+        from src.utils.provider_catalog import provider_default
+        provider = {"chat_model": provider_default("openai", "chat_model"), "max_tokens": 200, **provider}
     options = (pipeline.get("options") or {}).get("llm") if isinstance(pipeline.get("options"), dict) else None
     options = options if isinstance(options, dict) else {}
 
@@ -218,17 +238,6 @@ def _default_pipeline_llm(config: Any, engine_pipelines: Any, catalog: Any = Non
         token_fields = ("max_completion_tokens", "max_tokens")
         tokens = options if any(f in options for f in token_fields) else provider
         max_tokens = first((tokens,), *token_fields)
-    check, error = "unknown", None
-    status = (engine_pipelines or {}).get(name) if isinstance(engine_pipelines, dict) else None
-    if isinstance(status, dict):
-        failures = status.get("failures") if isinstance(status.get("failures"), list) else []
-        failure = next((f for f in failures if isinstance(f, dict) and f.get("component") == "llm"), None)
-        if status.get("valid") is False:
-            error = "Pipeline configuration is invalid"
-        elif failure:
-            check, error = "error", "LLM connectivity check failed"
-        elif status.get("healthy") is True or failures:
-            check = "ok"  # Other components failed; the LLM passed its own check.
     return {
         "pipeline": name,
         "provider": key,
@@ -238,8 +247,6 @@ def _default_pipeline_llm(config: Any, engine_pipelines: Any, catalog: Any = Non
         "max_tokens": max_tokens,
         "temperature": first((options, provider), "temperature"),
         "context": context,
-        "check": check,
-        "error": error,
         "builtin_llm_needed": _builtin_llm_needed(catalog),
     }
 
@@ -314,7 +321,7 @@ def normalize_probe_results(results: Dict[str, Any]) -> Dict[str, dict]:
         startup_errors = local_config.get("startup_errors") or {}
         models = local_details.get("models") or {}
         runtime_mode = local_config.get("runtime_mode")
-        pipeline_llm = _default_pipeline_llm(results.get("config"), ai_details.get("pipelines"), results.get("catalog"))
+        pipeline_llm = _default_pipeline_llm(results.get("config"), results.get("catalog"))
         required = {
             name: value for name, value in models.items()
             if isinstance(value, dict) and (name != "llm" or _builtin_llm_required(runtime_mode, pipeline_llm))
@@ -625,13 +632,8 @@ async def publish_live_status(payload: Dict[str, Any], authorization: str | None
     if local is not None:
         # Local AI does not know the pipeline config; add the default pipeline LLM and apply the probe's rule.
         try:
-            engine = (await status_hub.snapshot())["components"].get("ai_engine") or {}
-            # A Local AI heartbeat cannot renew an old engine check.
-            engine_pipelines = (engine.get("details") or {}).get("pipelines") if (
-                engine.get("freshness") == "fresh" and engine.get("state") in {"ready", "degraded"}
-            ) else None
             pipeline_llm = _default_pipeline_llm(
-                await asyncio.to_thread(_read_pipeline_config), engine_pipelines,
+                await asyncio.to_thread(_read_pipeline_config),
                 await asyncio.to_thread(_read_topology_catalog),
             )
         except Exception:
@@ -642,6 +644,22 @@ async def publish_live_status(payload: Dict[str, Any], authorization: str | None
         config = details.get("config") if isinstance(details.get("config"), dict) else {}
         llm = (details.get("models") or {}).get("llm") if isinstance(details.get("models"), dict) else None
         runtime_mode = details.get("runtime_mode") or config.get("runtime_mode")
+        # Accept only the old producer's exact model-count-only degradation.
+        models = details.get("models") or {}
+        metrics = local.get("metrics") or {}
+        if (local["state"] == "degraded" and runtime_mode == "minimal"
+                and not _builtin_llm_required(runtime_mode, pipeline_llm)
+                and isinstance(models, dict) and set(models) == {"stt", "llm", "tts"}
+                and all(isinstance(models.get(role), dict) for role in models)
+                and models["llm"].get("loaded") is False
+                and all(models[role].get("loaded") is True for role in ("stt", "tts"))
+                and config.get("degraded") is False and not config.get("startup_errors")
+                and not local.get("warnings") and not local.get("errors")
+                and metrics == {"models_loaded": 2, "models_total": 3, "runtime_mode": "minimal"}
+                and local["summary"] == "Local AI degraded, 2/3 models loaded"):
+            local["state"] = "ready"
+            local["summary"] = "Local AI ready, 2/2 models loaded (built-in LLM off in minimal mode)"
+            local["metrics"] = {**metrics, "models_loaded": 2, "models_total": 2}
         if (local["state"] == "ready" and isinstance(llm, dict) and llm.get("loaded") is not True
                 and _builtin_llm_required(runtime_mode, pipeline_llm)):
             local["state"] = "degraded"

@@ -143,7 +143,7 @@ def test_minimal_mode_unloaded_builtin_llm_is_not_degraded():
     assert local["summary"] == "Local AI connected, 2/2 models loaded (built-in LLM off in minimal mode)"
     assert local["details"]["pipeline_llm"] == {
         "pipeline": "local_hybrid_ollama", "provider": "native_llm", "type": "openai", "local": False,
-        "model": "big-model", "max_tokens": 200, "temperature": 0.7, "context": None, "check": "ok", "error": None,
+        "model": "big-model", "max_tokens": 200, "temperature": 0.7, "context": None,
         "builtin_llm_needed": False,
     }
 
@@ -172,7 +172,8 @@ def test_pipeline_llm_reports_its_own_check_and_provider_limits():
 
     llm = live_status.normalize_probe_results(results)["local_ai_server"]["details"]["pipeline_llm"]
 
-    assert (llm["model"], llm["max_tokens"], llm["check"], llm["error"]) == ("provider-model", 64, "error", "LLM connectivity check failed")
+    assert (llm["model"], llm["max_tokens"]) == ("provider-model", 64)
+    assert "check" not in llm and "error" not in llm
     assert "private" not in str(llm)
     assert "api_key" not in llm
     results["config"]["default_provider"] = "openai_realtime"
@@ -606,7 +607,7 @@ def test_live_status_publish_adds_pipeline_llm_to_local_ai_push(monkeypatch):
 
     assert response.status_code == 200
     llm = asyncio.run(hub.snapshot())["components"]["local_ai_server"]["details"]["pipeline_llm"]
-    assert (llm["provider"], llm["model"], llm["max_tokens"], llm["check"]) == ("native_llm", "big-model", 200, "ok")
+    assert (llm["provider"], llm["model"], llm["max_tokens"]) == ("native_llm", "big-model", 200)
 
 
 def _push_local(monkeypatch, results, *, details=None):
@@ -970,7 +971,8 @@ def test_local_push_preserves_engine_check_freshness(monkeypatch, age, state, ex
     monkeypatch.setattr(StatusHub, "snapshot", snapshot)
     local = _push_local(monkeypatch, _minimal_mode_results())
     assert local["freshness"] == "fresh"
-    assert local["details"]["pipeline_llm"]["check"] == expected
+    assert "check" not in local["details"]["pipeline_llm"]
+    assert "error" not in local["details"]["pipeline_llm"]
 
 
 @pytest.mark.parametrize("age,freshness", [(6, "stale"), (11, "expired")])
@@ -991,3 +993,54 @@ def test_engine_push_preserves_local_freshness(monkeypatch, age, freshness):
     local = asyncio.run(hub.snapshot())["components"]["local_ai_server"]
     assert local == before
     assert local["freshness"] == freshness
+
+
+def test_unknown_catalog_usage_keeps_builtin_required():
+    for catalog in (
+        _catalog(agents=[{"enabled": True, "route": {"kind": "unresolved"}}]),
+        _catalog(pipelines=[{"enabled": True, "local_components": [], "component_kinds": {"stt": "local", "llm": None, "tts": "local"}}]),
+        _catalog(pipelines=[{"enabled": True}]),
+    ):
+        assert live_status._builtin_llm_needed(catalog) is True
+    assert live_status._builtin_llm_needed(_catalog()) is False
+
+
+@pytest.mark.parametrize("entry", ["openai", {"provider": "openai"}, {"llm": "openai_llm"}])
+def test_saved_pipeline_shorthand_and_inherited_openai_limits(entry):
+    config = {"default_provider": "p", "pipelines": {"p": entry}, "providers": {
+        "openai": {"chat_model": "inherited", "max_tokens": 87}, "openai_llm": {"enabled": True},
+    }}
+    llm = live_status._default_pipeline_llm(config, _catalog())
+    assert (llm["model"], llm["max_tokens"]) == ("inherited", 87)
+    config["providers"]["openai_llm"].update(chat_model="override", max_tokens=99)
+    assert live_status._default_pipeline_llm(config, _catalog())["max_tokens"] == 99
+
+
+@pytest.mark.parametrize("problem", [None, "warning", "error", "startup", "config", "tts", "summary", "metrics"])
+def test_old_producer_degradation_is_normalized_only_when_optional_llm_is_the_sole_gap(monkeypatch, problem):
+    results = _minimal_mode_results()
+    monkeypatch.setenv("LIVE_STATUS_PUSH_TOKEN", "push-secret")
+    monkeypatch.setattr(live_status.system_api, "_dotenv_value", lambda key: None)
+    monkeypatch.setattr(live_status, "_read_pipeline_config", lambda: results["config"])
+    monkeypatch.setattr(live_status, "_read_topology_catalog", lambda: results["catalog"])
+    hub = StatusHub()
+    monkeypatch.setattr(live_status, "status_hub", hub)
+    raw = {"state": "degraded", "summary": "Local AI degraded, 2/3 models loaded",
+        "details": results["health"]["local_ai_server"]["details"],
+        "metrics": {"models_loaded": 2, "models_total": 3, "runtime_mode": "minimal"}}
+    if problem == "warning": raw["warnings"] = ["other issue"]
+    if problem == "error": raw["errors"] = ["other issue"]
+    if problem == "startup": raw["details"]["config"]["startup_errors"] = {"tts": "failed"}
+    if problem == "config": raw["details"]["config"]["degraded"] = True
+    if problem == "tts": raw["details"]["models"]["tts"]["loaded"] = False
+    if problem == "summary": raw["summary"] = "Other degradation"
+    if problem == "metrics": raw["metrics"]["models_loaded"] = 1
+    app = FastAPI()
+    app.include_router(live_status.publish_router, prefix="/api/system")
+    response = TestClient(app).post("/api/system/live-status/publish", headers={"Authorization": "Bearer push-secret"},
+        json={"source": "local_ai_server", "components": {"local_ai_server": raw}})
+    assert response.status_code == 200
+    local = asyncio.run(hub.snapshot())["components"]["local_ai_server"]
+    assert local["state"] == ("degraded" if problem else "ready")
+    if not problem:
+        assert local["metrics"]["models_total"] == 2
