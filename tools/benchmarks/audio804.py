@@ -4,14 +4,17 @@ PYTHONPATH=. .venv/bin/python tools/benchmarks/audio804.py
 No services, network, or audio devices are accessed.
 """
 import pathlib
-import subprocess
+import argparse
 import time
 import statistics
 import numpy as np
 from src.audio.resampler import resample_audio
 
 # Freeze the pre-optimization reference from the parent commit.
-source = subprocess.check_output(['git', 'show', 'feeda17a:src/audio/resampler.py'], text=True)
+parser = argparse.ArgumentParser()
+parser.add_argument('--baseline', required=True, help='Unmodified resampler.py from the compared revision')
+args = parser.parse_args()
+source = pathlib.Path(args.baseline).read_text()
 namespace = {}
 exec(compile(source, '<baseline>', 'exec'), namespace)
 reference = namespace['resample_audio']
