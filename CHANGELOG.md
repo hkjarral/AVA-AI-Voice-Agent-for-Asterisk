@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Avoid preparing provider per-frame DEBUG events when the effective logger level disables them; runtime logging changes remain effective. 
+
 ## [8.0.3] - 2026-12-21
 
 ### Security
