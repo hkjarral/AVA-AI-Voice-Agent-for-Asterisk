@@ -10,6 +10,8 @@ import pytest
 
 from src.audio.resampler import convert_pcm16le_to_target_format
 from src.config import AppConfig, OpenAIProviderConfig
+from src.core.assistant_model import AssistantTurn
+from src.pipelines.base import LLMResponse
 from src.pipelines.openai import OpenAISTTAdapter, OpenAILLMAdapter, OpenAITTSAdapter
 from src.pipelines.orchestrator import PipelineOrchestrator
 from src.tools.base import ToolPhase
@@ -194,6 +196,49 @@ async def test_openai_llm_adapter_chat_completion(monkeypatch):
     assert request["json"]["messages"][-1] == {"role": "user", "content": "hello"}
 
 
+async def _generate_tool_calls(arguments):
+    app_config = _build_app_config()
+    tool_call = {"id": "call_1", "type": "function", "function": {"name": "hangup_call", "arguments": arguments}}
+    message = {"role": "assistant", "content": None, "tool_calls": [tool_call]}
+    body = json.dumps({"choices": [{"finish_reason": "tool_calls", "message": message}]}).encode("utf-8")
+    adapter = OpenAILLMAdapter(
+        "openai_llm",
+        app_config,
+        OpenAIProviderConfig(**app_config.providers["openai"]),
+        {"use_realtime": False},
+        session_factory=lambda: _FakeSession(body),
+    )
+    await adapter.start()
+    result = await adapter.generate("call-1", "hello", {}, {})
+    assert result.metadata["had_tool_calls"] is True
+    assert bool(result.metadata.get("rejected_tool_calls")) == (not result.tool_calls)
+    return result.tool_calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("arguments", "parameters"),
+    [
+        ("", {}),
+        (None, {}),
+        ("null", {}),
+        ({}, {}),
+        ({"reason": "done"}, {"reason": "done"}),
+        ('{"reason": "done"}', {"reason": "done"}),
+    ],
+)
+async def test_openai_llm_generate_keeps_tool_calls_with_lenient_arguments(arguments, parameters):
+    assert await _generate_tool_calls(arguments) == [
+        {"id": "call_1", "name": "hangup_call", "parameters": parameters, "type": "function"}
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", ["[]", "{not json"])
+async def test_openai_llm_generate_drops_tool_calls_without_an_arguments_object(arguments):
+    assert await _generate_tool_calls(arguments) == []
+
+
 @pytest.mark.asyncio
 async def test_openai_llm_uses_captured_registry_for_tool_schemas(monkeypatch):
     app_config = _build_app_config()
@@ -277,6 +322,75 @@ async def test_openai_llm_stream_leaves_non_in_call_tools_out_of_the_request():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    ("model", "phase", "effort"),
+    [
+        ("gpt-6.2-mini", ToolPhase.POST_CALL, "low"),
+        ("gpt-6.2-mini", ToolPhase.PRE_CALL, "low"),
+        ("gpt-6-luna", ToolPhase.POST_CALL, "low"),
+        ("gpt-6-luna", ToolPhase.IN_CALL, "none"),
+    ],
+)
+async def test_openai_llm_model_tool_limits_only_count_the_tools_it_sends(model, phase, effort, stream):
+    app_config = _build_app_config()
+    if stream:
+        fake_session = _FakeStreamingSession(_SSEStream([{"choices": [{"delta": {"content": "ok"}}]}]))
+    else:
+        fake_session = _FakeSession(json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode("utf-8"))
+    adapter = OpenAILLMAdapter(
+        "openai_llm",
+        app_config,
+        OpenAIProviderConfig(**app_config.providers["openai"]),
+        {"use_realtime": False},
+        session_factory=lambda: fake_session,
+    )
+    registry = MagicMock()
+    registry.get.side_effect = {"notify": _tool_with_phase("notify", phase)}.get
+    adapter.bind_tool_registry(registry)
+    options = {"chat_model": model, "tools": ["notify"], "reasoning_effort": "low"}
+
+    await adapter.start()
+    if stream:
+        _ = [chunk async for chunk in adapter.generate_stream("call-1", "hello", {}, options)]
+    else:
+        await adapter.generate("call-1", "hello", {}, options)
+
+    request = fake_session.requests[0]["json"]
+    assert request["reasoning_effort"] == effort
+    assert ("tools" in request) is (phase is ToolPhase.IN_CALL)
+
+
+@pytest.mark.asyncio
+async def test_openai_llm_model_tool_limits_count_the_tools_of_an_assistant_turn(monkeypatch):
+    app_config = _build_app_config()
+    adapter = OpenAILLMAdapter(
+        "openai_llm",
+        app_config,
+        OpenAIProviderConfig(**app_config.providers["openai"]),
+        {"use_realtime": False},
+        session_factory=lambda: _FakeSession(b"{}"),
+    )
+    registry = MagicMock()
+    registry.get.return_value = None
+    adapter.bind_tool_registry(registry)
+    sent = []
+
+    async def _send(_turn, _session, _url, payload, **_kwargs):
+        sent.append(payload)
+
+    monkeypatch.setattr(AssistantTurn, "send", _send)
+    turn = AssistantTurn([{"role": "user", "content": "hello"}], {"inline": {"type": "function"}}, 512)
+
+    await adapter.start()
+    await adapter.generate(
+        "call-1", "", turn, {"chat_model": "gpt-6-luna", "tools": ["inline"], "reasoning_effort": "low"}
+    )
+
+    assert sent[0]["reasoning_effort"] == "none"
+
+
+@pytest.mark.asyncio
 async def test_openai_llm_stream_timeout_returns_empty_for_serial_fallback():
     app_config = _build_app_config()
     provider_config = OpenAIProviderConfig(**app_config.providers["openai"])
@@ -290,12 +404,13 @@ async def test_openai_llm_stream_timeout_returns_empty_for_serial_fallback():
     )
 
     await adapter.start()
-    chunks = [chunk async for chunk in adapter.generate_stream("call-1", "hello", {"system_prompt": "You are helpful."}, {})]
+    result = LLMResponse()
+    chunks = [chunk async for chunk in adapter.generate_stream("call-1", "hello", {"system_prompt": "You are helpful."}, {}, stream_result=result)]
 
     assert chunks == []
     assert fake_session.requests[0]["json"]["stream"] is True
     assert fake_session.requests[0]["timeout"] == 1.5
-    assert adapter._pending_tool_calls_by_call["call-1"] == []
+    assert result.tool_calls == []
 
 
 class _SSEStream:
@@ -311,7 +426,42 @@ class _SSEStream:
         return self._lines.pop(0)
 
 
-async def _stream_tool_calls(tool_call_deltas):
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newer_first", [False, True])
+@pytest.mark.parametrize("arguments", ["{", '{"query":"hours"}'])
+async def test_overlapping_streams_keep_same_call_results_separate(newer_first, arguments):
+    config = _build_app_config()
+    session = _FakeStreamingSession(_SSEStream([
+        {"choices": [{"delta": {"content": "<think>hidden</think>"}}]},
+        {"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "id": "old", "function": {"name": "lookup", "arguments": arguments}},
+        ]}}]},
+    ]))
+    adapter = OpenAILLMAdapter(
+        "openai_llm", config, OpenAIProviderConfig(**config.providers["openai"]),
+        {"use_realtime": False}, session_factory=lambda: session,
+    )
+    await adapter.start()
+    old, new = LLMResponse(), LLMResponse()
+    older = adapter.generate_stream("same", "hours", {}, {}, stream_result=old)
+    assert await anext(older) == "<think>hidden</think>"
+    session._content = _SSEStream([{"choices": [{
+        "delta": {"content": "I'll transfer you to sales."}, "finish_reason": "stop",
+    }]}])
+    newer = adapter.generate_stream("same", "sales", {}, {}, stream_result=new)
+    assert await anext(newer) == "I'll transfer you to sales."
+    for stream in ((newer, older) if newer_first else (older, newer)):
+        assert [chunk async for chunk in stream] == []
+    assert new.metadata["finish_reason"] == "stop"
+    assert new.tool_calls == []
+    if arguments == "{":
+        assert old.metadata["finish_reason"] == "tool_calls"
+        assert old.tool_calls == []
+    else:
+        assert [call["id"] for call in old.tool_calls] == ["old"]
+
+
+async def _stream_tool_calls(tool_call_deltas, *, rejected=False):
     app_config = _build_app_config()
     provider_config = OpenAIProviderConfig(**app_config.providers["openai"])
     events = [{"choices": [{"delta": {"tool_calls": deltas}}]} for deltas in tool_call_deltas]
@@ -323,8 +473,50 @@ async def _stream_tool_calls(tool_call_deltas):
         session_factory=lambda: _FakeStreamingSession(_SSEStream(events)),
     )
     await adapter.start()
-    _ = [chunk async for chunk in adapter.generate_stream("call-1", "hello", {"system_prompt": "You are helpful."}, {})]
-    return adapter._pending_tool_calls_by_call["call-1"]
+    result = LLMResponse()
+    _ = [chunk async for chunk in adapter.generate_stream("call-1", "hello", {"system_prompt": "You are helpful."}, {}, stream_result=result)]
+    if rejected:
+        assert result.metadata["finish_reason"] == "tool_calls"
+    return result.tool_calls
+
+
+@pytest.mark.asyncio
+async def test_malformed_stream_retains_attempt_without_executable_call():
+    assert await _stream_tool_calls(
+        [[{"index": 0, "function": {"name": "hangup_call", "arguments": "{"}}]], rejected=True,
+    ) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", ["", "  ", None, "null", {}])
+async def test_openai_llm_stream_tool_call_parameters_are_always_a_dict(arguments):
+    calls = await _stream_tool_calls(
+        [[{"index": 0, "id": "call_1", "function": {"name": "hangup_call", "arguments": arguments}}]]
+    )
+
+    assert [call["parameters"] for call in calls] == [{}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", ["[]", "{not json", "false", "123", [], [1], False, 0, 1])
+async def test_openai_stream_invalid_arguments_do_not_run_or_break_another_tool(invalid):
+    calls = await _stream_tool_calls([
+        [{"index": 0, "id": "bad", "function": {"name": "hangup_call", "arguments": invalid}},
+         {"index": 1, "id": "good", "function": {"name": "lookup", "arguments": '{"ext":'}}],
+        [{"index": 1, "function": {"arguments": '"100"}'}}],
+    ])
+    assert [(c["id"], c["parameters"]) for c in calls] == [("good", {"ext": "100"})]
+
+
+@pytest.mark.asyncio
+async def test_openai_llm_stream_accepts_object_tool_call_arguments():
+    calls = await _stream_tool_calls([
+        [{"index": 0, "id": "call_1", "function": {"name": "hangup_call", "arguments": {"reason": "done"}}},
+         {"index": 1, "id": "call_2", "function": {"name": "transfer", "arguments": {}}}],
+        [{"index": 1, "function": {"arguments": "{\"to\":\"100\"}"}}],
+    ])
+
+    assert [call["parameters"] for call in calls] == [{"reason": "done"}, {"to": "100"}]
 
 
 @pytest.mark.asyncio
@@ -697,3 +889,65 @@ async def test_speech_retry_respects_native_retirement(monkeypatch, host, day, m
     with pytest.raises(RuntimeError, match="OpenAI TTS request failed"):
         _ = [chunk async for chunk in adapter.synthesize("test", "Hello", {})]
     assert [(r["url"], r["json"]["model"]) for r in session.requests] == [(url, m) for m in models]
+
+
+@pytest.mark.asyncio
+async def test_prefill_ignores_disabled_unknown_and_out_of_call_tools():
+    session = _FakeSession(b"{}")
+    adapter = _prefill_adapter(session, True, base_url="https://api.openai.com/v1")
+    disabled = _tool_with_phase("off", ToolPhase.IN_CALL)
+    disabled.is_enabled = False
+    registry = MagicMock()
+    registry.get.side_effect = {"off": disabled, "after": _tool_with_phase("after", ToolPhase.POST_CALL)}.get
+    adapter.bind_tool_registry(registry)
+    await adapter.start()
+    options = {"tools": ["missing", "after", "off"], "chat_model": "gpt-6.2-mini", "reasoning_effort": "low"}
+    await adapter._prefill_prompt("prefill", adapter._compose_options(options))
+    payload = session.requests[0]["json"]
+    assert "tools" not in payload and "tool_choice" not in payload
+    assert payload["reasoning_effort"] == "low"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["generate", "stream", "assistant"])
+async def test_openai_62_rejects_real_tool_schemas_before_sending(path):
+    session = _FakeSession(b"{}")
+    adapter = _prefill_adapter(session, False, base_url="https://api.openai.com/v1")
+    registry = MagicMock()
+    registry.get.return_value = _tool_with_phase("lookup", ToolPhase.IN_CALL)
+    adapter.bind_tool_registry(registry)
+    await adapter.start()
+    opts = {"chat_model": "gpt-6.2-mini", "reasoning_effort": "low", "tools": ["lookup"]}
+    with pytest.raises(ValueError, match="Responses API"):
+        if path == "stream":
+            _ = [chunk async for chunk in adapter.generate_stream("call", "hello", {}, opts)]
+        elif path == "assistant":
+            turn = AssistantTurn([{"role": "user", "content": "hello"}], {"lookup": {"type": "function"}}, 512)
+            await adapter.generate("call", "", turn, {**opts, "tools": []})
+        else:
+            await adapter.generate("call", "hello", {}, opts)
+    assert not session.requests
+
+
+@pytest.mark.asyncio
+async def test_openai_luna_retry_without_tools_restores_reasoning():
+    class RetrySession(_FakeSession):
+        def post(self, url, **kwargs):
+            self.requests.append(kwargs["json"])
+            if len(self.requests) == 1:
+                return _FakeResponse(b"failed_generation", 400)
+            return _FakeResponse(b'{"choices":[{"message":{"content":"ok"}}]}')
+
+    session = RetrySession(b"")
+    adapter = _prefill_adapter(session, False, base_url="https://api.openai.com/v1")
+    registry = MagicMock()
+    registry.get.return_value = _tool_with_phase("lookup", ToolPhase.IN_CALL)
+    adapter.bind_tool_registry(registry)
+    await adapter.start()
+    await adapter.generate("call", "hello", {}, {
+        "chat_model": "gpt-6-luna", "tools": ["lookup"], "reasoning_effort": "low",
+    })
+    initial, retry = session.requests
+    assert initial["tools"] and initial["reasoning_effort"] == "none"
+    assert "tools" not in retry and "tool_choice" not in retry
+    assert retry["reasoning_effort"] == "low"

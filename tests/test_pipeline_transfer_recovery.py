@@ -606,13 +606,18 @@ async def test_generate_stream_records_finish_reason():
     events = [{"choices": [{"delta": {"content": "hi"}}]}, {"choices": [{"delta": {}, "finish_reason": "stop"}]}]
     adapter = _adapter(_FakeStreamingSession(_SSEStream(events)))
     await adapter.start()
-    _ = [chunk async for chunk in adapter.generate_stream("c1", "hello", {"system_prompt": "x"}, {})]
-    assert adapter._finish_reason_by_call["c1"] == "stop"
+    result = LLMResponse()
+    _ = [chunk async for chunk in adapter.generate_stream("c1", "hello", {"system_prompt": "x"}, {}, stream_result=result)]
+    assert result.metadata["finish_reason"] == "stop"
 
 
 @pytest.mark.asyncio
-async def test_recovery_request_keeps_the_turns_tools_and_forces_blind_transfer():
-    body = {"choices": [{"message": {"tool_calls": [{"id": "x", "type": "function", "function": _blind("sales")}]}}]}
+@pytest.mark.parametrize("object_arguments", [False, True])
+async def test_recovery_request_keeps_the_turns_tools_and_forces_blind_transfer(object_arguments):
+    function = _blind("sales")
+    if object_arguments:
+        function["arguments"] = {"destination": "sales"}
+    body = {"choices": [{"message": {"tool_calls": [{"id": "x", "type": "function", "function": function}]}}]}
     session = _FakeSession(json.dumps(body).encode())
     adapter = _adapter(session)
     adapter.bind_tool_registry(_blind_transfer_registry())
@@ -622,6 +627,8 @@ async def test_recovery_request_keeps_the_turns_tools_and_forces_blind_transfer(
         "c1", "sales please", {"system_prompt": "x"}, {"tools": turn_tools}, "blind_transfer"
     )
     assert calls == [_blind("sales")]
+    assert Engine._validated_transfer_recovery_call(calls, "sales", TRANSFER)
+    assert Engine._validated_transfer_recovery_call(calls, "support", TRANSFER) is None
     payload = session.requests[0]["json"]
     # The same tools, order and schemas as a normal turn, so a self-hosted server can reuse its prompt cache.
     assert payload["tools"] == adapter._in_call_tool_schemas(adapter._compose_options({"tools": turn_tools}))
@@ -1777,9 +1784,10 @@ async def test_timeout_after_a_tool_delta_clears_recovery_finish_reason():
     adapter = _adapter(_FakeStreamingSession(stream))
     adapter.bind_tool_registry(_blind_transfer_registry())
     await adapter.start()
-    assert [chunk async for chunk in adapter.generate_stream("c", ASK, {}, {"tools": TOOLS})] == [SHORT_REPLY]
-    assert adapter._finish_reason_by_call["c"] is None
-    assert adapter._pending_tool_calls_by_call["c"] == []
+    result = LLMResponse()
+    assert [chunk async for chunk in adapter.generate_stream("c", ASK, {}, {"tools": TOOLS}, stream_result=result)] == [SHORT_REPLY]
+    assert result.metadata["finish_reason"] is None
+    assert result.tool_calls == []
 
 
 def test_unicode_qualifiers_remain_part_of_the_exact_destination():

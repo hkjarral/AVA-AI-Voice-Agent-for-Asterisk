@@ -745,9 +745,13 @@ async def test_replaced_session_during_follow_up_never_receives_old_output(monke
 async def test_streamed_tool_only_turn_checks_ownership_before_first_follow_up_chunk(monkeypatch, interrupted):
     class StreamLLM(_ScriptedLLM):
         supports_streaming = True
+        supports_stream_result = True
 
-        async def generate_stream(self, call_id, transcript, context, options):
-            self._pending_tool_calls_by_call = {call_id: [_call("check_pin", "a")]}
+        async def generate_stream(self, call_id, transcript, context, options, *, stream_result):
+            # The adapter also uses this finish reason after dropping an
+            # invalid sibling. The surviving call must keep its authority.
+            stream_result.metadata["finish_reason"] = "tool_calls"
+            stream_result.tool_calls = [_call("check_pin", "a")]
             yield ""
 
     llm = StreamLLM(
@@ -760,7 +764,6 @@ async def test_streamed_tool_only_turn_checks_ownership_before_first_follow_up_c
         tts_options={"streaming_overlap": True}, real_stream=True,
     )
     try:
-        assert llm._pending_tool_calls_by_call == {}
         assert len(llm.requests) == 2 and llm.requests[0]["options"]["tools"] == ALLOWED
         assert read.calls == [{}]
         assert engine.spoken == ([] if interrupted else [b"\x7f" * 160])
@@ -918,6 +921,137 @@ async def test_balanced_braces_allow_speech_before_the_next_token(monkeypatch):
         assert observed == [first, "Ready."]
         assert tts.texts == [first, "Ready.", "Next."]
         assert _assistant(session) == [first + " Ready. Next."]
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+def test_blank_final_does_not_invalidate_stream_or_displace_real_input():
+    queue = asyncio.Queue(maxsize=1)
+    engine = SimpleNamespace(_pipeline_transcript_queues={CALL: queue})
+    session = CallSession(call_id=CALL, caller_channel_id=CALL)
+    Engine._queue_pipeline_transcript(engine, session, "  ", None)
+    assert queue.empty()
+    Engine._queue_pipeline_transcript(engine, session, "Sales", None)
+    generation = session.pipeline_transcript_generation
+    Engine._queue_pipeline_transcript(engine, session, "", None)
+    assert session.pipeline_transcript_generation == generation
+    assert queue.get_nowait() == ("Sales", None, generation)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["completion", "playback"])
+async def test_interrupted_stream_cannot_dispatch_its_retained_call(monkeypatch, when):
+    tts = _TextTTS()
+
+    class StreamLLM(_ScriptedLLM):
+        supports_streaming = True
+        supports_stream_result = True
+
+        async def generate_stream(self, call_id, transcript, context, options, *, stream_result):
+            stream_result.tool_calls = [_call("check_pin", "a")]
+            stream_result.metadata["finish_reason"] = "tool_calls"
+            if when == "completion":
+                tts.session.barge_in_count += 1
+                yield ""
+            else:
+                asyncio.get_running_loop().call_later(0.1, setattr, tts.session, "barge_in_count", 1)
+                yield "Okay."
+
+    pin = _ok_pin()
+    llm = StreamLLM()
+    engine, session = await _run(
+        monkeypatch, llm, [pin], tts=tts, tts_options={"streaming_overlap": True},
+        real_stream=True, settle=0.7,
+    )
+    try:
+        assert session.barge_in_count == 1
+        assert pin.calls == [] and llm.requests == []
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["serial", "stream", "silent_stream", "mixed_stream", "mixed_serial"])
+async def test_rejected_tool_is_not_a_farewell_omission(monkeypatch, mode):
+    farewell = "Thank you for calling. Goodbye!"
+
+    class RejectedLLM(_ScriptedLLM):
+        supports_streaming = not mode.endswith("serial")
+        supports_stream_result = True
+
+        async def generate_stream(self, call_id, transcript, context, options, *, stream_result):
+            stream_result.metadata["finish_reason"] = "tool_calls"
+            if mode == "mixed_stream":
+                stream_result.tool_calls = [_call("read_messages", "denied")]
+            if mode in ("stream", "mixed_stream"):
+                yield farewell
+
+    fallback = AsyncMock()
+    monkeypatch.setattr(Engine, "_is_pipeline_farewell_without_tool", staticmethod(lambda *_: True))
+    monkeypatch.setattr(Engine, "_terminate_call_after_audio", fallback)
+    reply = LLMResponse(text=farewell, metadata={"had_tool_calls": True})
+    if mode == "mixed_serial":
+        reply.tool_calls = [_call("read_messages", "denied")]
+        reply.metadata["rejected_tool_calls"] = True
+    if mode == "silent_stream":
+        reply = LLMResponse(text=farewell, tool_calls=[_call("hangup_call", "retry")])
+    llm = RejectedLLM(reply)
+    hangup = _Tool("hangup_call", {"status": "success"})
+    tts = _TextTTS()
+    engine, session = await _run(
+        monkeypatch, llm, [hangup], context_tools=["hangup_call"], transcript="Thanks, goodbye",
+        tts=tts, tts_options={"streaming_overlap": True}, real_stream=True,
+    )
+    try:
+        assert _assistant(session) == ([] if mode == "silent_stream" else [farewell])
+        assert not hangup.calls
+        fallback.assert_not_awaited()
+        engine.ari_client.hangup_channel.assert_not_awaited()
+        if mode == "silent_stream":
+            assert llm.requests[0]["options"]["tools_enabled"] is False
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["followup", "answer", "mixed"])
+async def test_invalid_followup_cannot_announce_action(monkeypatch, case):
+    claim = LLMResponse(
+        text="Done, I sent it.",
+        tool_calls=[_call("read_messages", "b")] if case == "mixed" else [],
+        metadata={"had_tool_calls": True, "rejected_tool_calls": True},
+    )
+    llm = _ScriptedLLM(
+        LLMResponse(tool_calls=[_call("check_pin", "a")]),
+        *([LLMResponse(metadata={"had_tool_calls": True})] if case == "answer" else []),
+        claim,
+        LLMResponse(text="One message."),
+    )
+    read = _Tool("read_messages", {"status": "success", "message": "One message."})
+    engine, session = await _run(monkeypatch, llm, [_ok_pin(), read])
+    try:
+        assert read.calls == ([{}] if case == "mixed" else [])
+        assert engine.spoken == _assistant(session) == (["One message."] if case == "mixed" else [])
+        assert len(llm.requests) == (2 if case == "followup" else 3)
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+async def test_rejected_tool_only_followup_retries_once_with_result_and_no_tools(monkeypatch):
+    pin = _ok_pin()
+    llm = _ScriptedLLM(
+        LLMResponse(tool_calls=[_call("check_pin", "a")]),
+        LLMResponse(metadata={"had_tool_calls": True}),
+        LLMResponse(text="Verified."),
+    )
+    engine, session = await _run(monkeypatch, llm, [pin])
+    try:
+        assert len(pin.calls) == 1
+        assert len(llm.requests) == 3
+        assert llm.requests[1]["context"] == llm.requests[2]["context"]
+        assert llm.requests[2]["options"]["tools"] == []
+        assert engine.spoken == ["Verified."]
     finally:
         await engine._cleanup_call(CALL)
 

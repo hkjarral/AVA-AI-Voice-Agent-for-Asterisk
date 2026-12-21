@@ -33,7 +33,7 @@ from ..audio import (
 from ..config import AppConfig, OpenAIProviderConfig, resolve_openai_tts_transport
 from ..utils.provider_catalog import provider_default, provider_models
 from ..logging_config import get_logger
-from .base import LLMComponent, STTComponent, TTSComponent, LLMResponse
+from .base import LLMComponent, STTComponent, TTSComponent, LLMResponse, parse_tool_call_arguments
 from .openai_realtime_tts import RealtimeTTSPool
 from ..tools.registry import tool_registry
 from ..core.no_input_watchdog import _coerce_bool
@@ -443,7 +443,7 @@ class OpenAILLMAdapter(LLMComponent):
     """# Milestone7: OpenAI LLM adapter supporting Chat Completions and Realtime."""
 
     supports_streaming = True
-    _pending_tool_calls_by_call: dict  # call_id -> list of tool calls
+    supports_stream_result = True
 
     def __init__(
         self,
@@ -461,9 +461,6 @@ class OpenAILLMAdapter(LLMComponent):
         self._session_factory = session_factory
         self._session: Optional[aiohttp.ClientSession] = None
         self._default_timeout = float(self._pipeline_defaults.get("response_timeout_sec", provider_config.response_timeout_sec))
-        self._pending_tool_calls_by_call: dict = {}
-        # call_id -> finish_reason of the last streamed response (None if the stream never said)
-        self._finish_reason_by_call: dict = {}
         # call_id -> background request that loads the system prompt into a self-hosted server's cache
         self._prefill_by_call: dict = {}
         self._prefill_warned: set = set()
@@ -514,10 +511,10 @@ class OpenAILLMAdapter(LLMComponent):
             await self._ensure_session()
             assert self._session
             # Same system prompt and tools as a real turn, so the server's cached prefix matches it.
-            payload = self._build_chat_payload(".", {}, merged)
+            tool_schemas = self._in_call_tool_schemas(merged, tool_registry)
+            payload = self._build_chat_payload(".", {}, merged, has_tools=bool(tool_schemas))
             payload.pop("max_completion_tokens", None)
             payload["max_tokens"] = 1
-            tool_schemas = self._in_call_tool_schemas(merged, tool_registry)
             if tool_schemas:
                 payload["tools"] = tool_schemas
                 payload["tool_choice"] = "auto"
@@ -588,15 +585,16 @@ class OpenAILLMAdapter(LLMComponent):
         await self._ensure_session()
         assert self._session
         await self._await_prefill(call_id)
-        payload = self._build_chat_payload(transcript, context, merged)
-        
         if isinstance(context, AssistantTurn):
+            # It sends its own tools, which may not be in the registry.
+            payload = self._build_chat_payload(transcript, context, merged, has_tools=bool(context.schemas))
             return await context.send(self._session, merged["chat_base_url"].rstrip("/") + "/chat/completions",
                                       payload, headers=_make_http_headers(merged))
 
         # Tool support: tool allowlists are resolved per-context by the engine and passed in via `merged["tools"]`.
         # Do not gate tools by provider-level flags; contexts are the source of truth for tool availability.
         tool_schemas = self._in_call_tool_schemas(merged, tool_registry)
+        payload = self._build_chat_payload(transcript, context, merged, has_tools=bool(tool_schemas))
         if tool_schemas:
             payload["tools"] = tool_schemas
             payload["tool_choice"] = "auto"
@@ -640,9 +638,9 @@ class OpenAILLMAdapter(LLMComponent):
                             and attempt < retries
                         ):
                             tools_stripped = True
-                            payload = dict(payload)
-                            payload.pop("tools", None)
-                            payload.pop("tool_choice", None)
+                            # Restore the configured reasoning effort when
+                            # retrying without the model's tool constraints.
+                            payload = self._build_chat_payload(transcript, context, merged, has_tools=False)
                             logger.warning(
                                 "Tool calling failed; retrying chat completion without tools",
                                 call_id=call_id,
@@ -688,10 +686,12 @@ class OpenAILLMAdapter(LLMComponent):
                                 parsed_tool_calls.append({
                                     "id": tc.get("id"),
                                     "name": name,
-                                    "parameters": json.loads(args),
+                                    "parameters": parse_tool_call_arguments(args),
                                     "type": tc.get("type", "function")
                                 })
                             except Exception as e:
+                                # Preserve denial even when valid siblings survive.
+                                metadata["rejected_tool_calls"] = True
                                 logger.warning("Failed to parse tool call", error=str(e))
                         
                         logger.info("OpenAI chat completion received with tools", **log_ctx)
@@ -781,17 +781,17 @@ class OpenAILLMAdapter(LLMComponent):
         transcript: str,
         context: Dict[str, Any],
         options: Dict[str, Any],
+        *,
+        stream_result: Optional[LLMResponse] = None,
     ) -> AsyncIterator[str]:
-        """Stream tokens from OpenAI Chat Completions API.
+        """Yield speech and write tool calls and completion status to this turn's result.
 
-        Tool calls detected in the stream are accumulated per-call in
-        ``self._pending_tool_calls_by_call[call_id]`` so the engine can
-        retrieve them after streaming completes (thread-safe for concurrent calls).
-
-        Falls back to non-streaming generate() for realtime transport mode.
+        Two timer-driven turns on the same call can overlap during playback.
+        Their results must stay independent, including on timeout or cancellation.
         """
-        self._pending_tool_calls_by_call[call_id] = []
-        self._finish_reason_by_call[call_id] = None
+        turn = stream_result if stream_result is not None else LLMResponse()
+        turn.tool_calls = []
+        turn.metadata = {"finish_reason": None}
         merged = self._compose_options(options)
         if not merged["api_key"]:
             raise RuntimeError("OpenAI LLM requires an API key")
@@ -807,11 +807,11 @@ class OpenAILLMAdapter(LLMComponent):
         await self._ensure_session()
         assert self._session
         await self._await_prefill(call_id)
-        payload = self._build_chat_payload(transcript, context, merged)
+        tool_schemas = self._in_call_tool_schemas(merged, tool_registry)
+        payload = self._build_chat_payload(transcript, context, merged, has_tools=bool(tool_schemas))
         payload["stream"] = True
 
         # Include tools in streaming request so the LLM can return tool calls
-        tool_schemas = self._in_call_tool_schemas(merged, tool_registry)
         if tool_schemas:
             payload["tools"] = tool_schemas
             payload["tool_choice"] = "auto"
@@ -841,7 +841,7 @@ class OpenAILLMAdapter(LLMComponent):
                         choices = chunk.get("choices", [])
                         if choices:
                             if choices[0].get("finish_reason"):
-                                self._finish_reason_by_call[call_id] = choices[0]["finish_reason"]
+                                turn.metadata["finish_reason"] = choices[0]["finish_reason"]
                             delta = choices[0].get("delta", {})
                             content = delta.get("content")
                             if content:
@@ -869,8 +869,14 @@ class OpenAILLMAdapter(LLMComponent):
                                 func = tc_delta.get("function", {})
                                 if func.get("name"):
                                     entry["name"] = func["name"]
-                                if func.get("arguments"):
-                                    entry["arguments"] += func["arguments"]
+                                arguments = func.get("arguments")
+                                if isinstance(arguments, dict):  # the whole object, not a piece of its JSON text
+                                    arguments = json.dumps(arguments) if arguments else ""
+                                if isinstance(arguments, str):
+                                    entry["arguments"] += arguments
+                                elif arguments is not None:
+                                    # A list, scalar or boolean is not an empty call.
+                                    entry["invalid_arguments"] = True
                     except json.JSONDecodeError:
                         continue
 
@@ -879,10 +885,17 @@ class OpenAILLMAdapter(LLMComponent):
                 for idx in sorted(_tool_call_accum):
                     entry = _tool_call_accum[idx]
                     try:
-                        params = json.loads(entry["arguments"]) if entry["arguments"] else {}
-                    except json.JSONDecodeError:
-                        params = {}
-                    self._pending_tool_calls_by_call[call_id].append({
+                        params = parse_tool_call_arguments(entry["arguments"])
+                    except (ValueError, TypeError, RecursionError):
+                        entry["invalid_arguments"] = True
+                    if entry.get("invalid_arguments"):
+                        # Substituting {} here could execute a malformed hangup.
+                        # Keep independent, well-formed calls from this stream.
+                        # Preserve the attempt even if no executable calls remain.
+                        turn.metadata["finish_reason"] = "tool_calls"
+                        logger.warning("Skipping invalid streamed tool arguments", call_id=call_id)
+                        continue
+                    turn.tool_calls.append({
                         "id": entry["id"],
                         "name": entry["name"],
                         "parameters": params,
@@ -891,13 +904,13 @@ class OpenAILLMAdapter(LLMComponent):
                 logger.info(
                     "OpenAI streaming detected tool calls",
                     call_id=call_id,
-                    tool_count=len(self._pending_tool_calls_by_call[call_id]),
-                    tools=[tc["name"] for tc in self._pending_tool_calls_by_call[call_id]],
+                    tool_count=len(turn.tool_calls),
+                    tools=[tc["name"] for tc in turn.tool_calls],
                 )
 
         except asyncio.TimeoutError as e:
             if _tool_call_accum:
-                self._finish_reason_by_call[call_id] = None
+                turn.metadata["finish_reason"] = None
             logger.warning(
                 "OpenAI streaming timed out; falling back to serial path",
                 call_id=call_id,
@@ -906,7 +919,7 @@ class OpenAILLMAdapter(LLMComponent):
             )
         except aiohttp.ClientError as e:
             if _tool_call_accum:
-                self._finish_reason_by_call[call_id] = None
+                turn.metadata["finish_reason"] = None
             logger.error("OpenAI streaming connection error", call_id=call_id, error=str(e))
 
     async def recover_tool_call(
@@ -920,7 +933,8 @@ class OpenAILLMAdapter(LLMComponent):
         """One non-streaming request with the turn's own tools and messages that requires the model to call ``tool_name``.
 
         Used by the engine's opt-in transfer recovery. It has its own policy: no retry, no fallback without
-        tools, no prose. Returns the raw tool calls (``name`` and ``arguments`` as sent), or None when the
+        tools, no prose. Object arguments are serialized for the engine's strict JSON
+        validators. Other arguments pass through unchanged. Returns None when the
         request fails, is refused (for example a provider without named ``tool_choice``) or times out.
         """
         merged = self._compose_options(options)
@@ -935,7 +949,7 @@ class OpenAILLMAdapter(LLMComponent):
         await self._ensure_session()
         assert self._session
         await self._await_prefill(call_id)
-        payload = self._build_chat_payload(transcript, context, merged)
+        payload = self._build_chat_payload(transcript, context, merged, has_tools=True)
         payload["tools"] = schemas
         payload["tool_choice"] = {"type": "function", "function": {"name": tool_name}}
         url = merged["chat_base_url"].rstrip("/") + "/chat/completions"
@@ -965,7 +979,14 @@ class OpenAILLMAdapter(LLMComponent):
             and isinstance(tc.get("function"), dict) for tc in tool_calls
         ):
             return None  # one malformed entry voids the whole answer
-        return [{"name": tc["function"].get("name"), "arguments": tc["function"].get("arguments")} for tc in tool_calls]
+        calls = []
+        for tc in tool_calls:
+            function = tc["function"]
+            arguments = function.get("arguments")
+            if isinstance(arguments, dict):
+                arguments = json.dumps(arguments)
+            calls.append({"name": function.get("name"), "arguments": arguments})
+        return calls
 
     async def _ensure_session(self) -> None:
         if self._session and not self._session.closed:
@@ -1104,7 +1125,12 @@ class OpenAILLMAdapter(LLMComponent):
                     logger.warning("Tool not found in registry", tool=tool_name)
         return tool_schemas
 
-    def _build_chat_payload(self, transcript: str, context: Dict[str, Any], merged: Dict[str, Any]) -> Dict[str, Any]:
+    def _build_chat_payload(
+        self, transcript: str, context: Dict[str, Any], merged: Dict[str, Any], has_tools: Optional[bool] = None
+    ) -> Dict[str, Any]:
+        # `merged["tools"]` can also list pre- and post-call tools, which are not sent.
+        if has_tools is None:
+            has_tools = bool(merged.get("tools"))
         messages = self._coalesce_messages(transcript, context, merged)
         payload: Dict[str, Any] = {
             "model": merged["chat_model"],
@@ -1115,12 +1141,12 @@ class OpenAILLMAdapter(LLMComponent):
         modern_openai = official_openai and model.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4"))
         effort = merged.get("reasoning_effort")
         if modern_openai and model.startswith("gpt-6.2-"):
-            if merged.get("tools"):
+            if has_tools:
                 raise ValueError("This OpenAI model requires the Responses API for tools; select gpt-6-luna or another Chat Completions tool-capable model")
             if effort == "none":
                 raise ValueError("GPT-6.2 does not support reasoning_effort none; omit it or select a supported reasoning effort")
         # Luna supports function calls on Chat Completions only with reasoning off.
-        if modern_openai and model.startswith("gpt-6-luna") and merged.get("tools"):
+        if modern_openai and model.startswith("gpt-6-luna") and has_tools:
             effort = "none"
         if effort is not None and (modern_openai or not official_openai):
             payload["reasoning_effort"] = effort

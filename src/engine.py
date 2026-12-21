@@ -20572,6 +20572,10 @@ class Engine:
         return _PipelineAudioFrame(pcm16, session.pipeline_speech_generation if len(pcm16) <= 640 and len(pcm16) % 2 == 0 else None)
 
     def _queue_pipeline_transcript(self, session: CallSession, text: str, speech_generation: Optional[int]) -> None:
+        # The dialog worker ignores blank finals. They must not retire an
+        # active stream or displace a real transcript from a full queue.
+        if not (text or "").strip():
+            return
         session.pipeline_transcript_generation += 1
         item = (text, speech_generation, session.pipeline_transcript_generation)
         queue = self._pipeline_transcript_queues.get(session.call_id)
@@ -21447,6 +21451,8 @@ class Engine:
                     tool_calls = []
                     _streaming_handled = False  # Set True when streaming overlap played audio + recorded history
                     _stream_retry = False
+                    attempted_tool_call = False
+                    stream_result = None
                     # Leaked <tool_call>/<think> markup is kept out of TTS; bare "name {...}" is stripped only for these tools.
                     from src.tools.parser import StreamingMarkupFilter, StreamingSentenceBuffer, extract_text_without_tools
                     from src.tools.registry import ToolRegistry
@@ -21591,6 +21597,12 @@ class Engine:
                             policy_source=_overlap_source,
                             tools_configured=bool((llm_options or {}).get("tools")),
                         )
+                        # Timer-driven turns may overlap on one call. Give each
+                        # stream its own result, including while TTS drains.
+                        stream_result = (
+                            LLMResponse() if getattr(pipeline.llm_adapter, "supports_stream_result", False) is True
+                            else None
+                        )
                         sentences = StreamingSentenceBuffer()
                         streamed_chars = 0
                         markup_filter = StreamingMarkupFilter()
@@ -21700,6 +21712,7 @@ class Engine:
 
                             async for token in pipeline.llm_adapter.generate_stream(
                                 call_id, transcript_text, context_for_llm, llm_options,
+                                **({"stream_result": stream_result} if stream_result is not None else {}),
                             ):
                                 if token and not session.stage_events.seen_model_output:
                                     session.stage_events.mark("model_output_first", source="provider")
@@ -21773,17 +21786,52 @@ class Engine:
                             except Exception:
                                 pass
 
-                        # A stream error clears the count so the serial retry still runs.
-                        if streamed_chars and spoken_text.strip():
+                        # Speech already delivered belongs to the original conversation
+                        # even when new input prevents another live action. Append to
+                        # current history, never overwrite a newer exchange with our copy.
+                        if streamed_chars and spoken_text.strip() and self.session_store.is_current_call(session):
                             response_text = spoken_text.strip()
                             _streaming_handled = True
-                            append_history(session, "user", transcript_text, history=conversation_history)
-                            append_history(session, "assistant", response_text, history=conversation_history)
-                            session.conversation_history = list(conversation_history)
-                            await self.session_store.upsert_call(session)
+                            append_history(session, "user", transcript_text)
+                            append_history(session, "assistant", response_text)
+                            conversation_history = list(session.conversation_history)
+                            await self.session_store.upsert_call(session, require_current=True)
 
+                        if stream_result is not None:
+                            _pending_tools = stream_result.tool_calls
+                            finish_reason = stream_result.metadata.get("finish_reason")
+                            if not continuation_current("stream-result"):
+                                # New input retires live actions. A completed spoken
+                                # save claim still needs the original turn's opt-in,
+                                # owner-checked background recovery.
+                                if streamed_chars and spoken_text.strip() and not _pending_tools and finish_reason == "stop":
+                                    self._pipeline_message_recovery(
+                                        call_id=call_id,
+                                        session=session,
+                                        pipeline=pipeline,
+                                        transcript_text=transcript_text,
+                                        context_for_llm=context_for_llm,
+                                        llm_options=llm_options,
+                                        response_text=spoken_text.strip(),
+                                        finish_reason=finish_reason,
+                                    )
+                                return
+                        else:
+                            # Preserve the original interface for older adapters.
+                            pending = getattr(pipeline.llm_adapter, "_pending_tool_calls_by_call", {})
+                            _pending_tools = pending.pop(call_id, None) if pending.get(call_id) else []
+                            finish_reason = None
+                            if streamed_chars and spoken_text.strip() and not _pending_tools:
+                                finish_reason = getattr(
+                                    pipeline.llm_adapter, "_finish_reason_by_call", {}
+                                ).pop(call_id, None)
+                        # Preserve the attempt before authorization filters siblings.
+                        attempted_tool_call = bool(_pending_tools) or finish_reason == "tool_calls"
+                        # A stream error clears the count so the serial retry still runs.
+                        if streamed_chars and spoken_text.strip():
+                            if not _streaming_handled:
+                                return
                             # Check for tool calls detected during streaming
-                            _pending_tools = getattr(pipeline.llm_adapter, "_pending_tool_calls_by_call", {}).get(call_id) or []
                             if _pending_tools:
                                 logger.info(
                                     "Streaming path executing pending tool calls",
@@ -21792,16 +21840,12 @@ class Engine:
                                     tools=[tc.get("name") for tc in _pending_tools],
                                 )
                                 tool_calls = list(_pending_tools)
-                                pipeline.llm_adapter._pending_tool_calls_by_call.pop(call_id, None)
                                 # Jump to tool execution (reuse serial path's tool handling)
                                 # by setting response_text and tool_calls, then breaking out
                             else:
                                 tools_cfg = (
                                     self._tool_config_for_session(session).get("tools") or {}
                                 )
-                                finish_reason = getattr(
-                                    pipeline.llm_adapter, "_finish_reason_by_call", {}
-                                ).pop(call_id, None)
                                 recovery = await self._pipeline_transfer_recovery(
                                     call_id=call_id,
                                     session=session,
@@ -21872,7 +21916,7 @@ class Engine:
                                     return
                                 elif recovery and recovery.get("stale"):
                                     return
-                                elif self._is_pipeline_farewell_without_tool(
+                                elif not attempted_tool_call and self._is_pipeline_farewell_without_tool(
                                     transcript_text,
                                     response_text,
                                     resolve_hangup_policy(tools_cfg),
@@ -21894,10 +21938,8 @@ class Engine:
                         else:
                             # Streaming produced no speakable text — likely a tool-call-only response.
                             _stream_retry = True
-                            _pending_tools = getattr(pipeline.llm_adapter, "_pending_tool_calls_by_call", {}).get(call_id) or []
                             if _pending_tools:
                                 tool_calls = list(_pending_tools)
-                                pipeline.llm_adapter._pending_tool_calls_by_call.pop(call_id, None)
                                 response_text = ""
                                 logger.info(
                                     "Streaming produced tool calls only; executing",
@@ -21921,7 +21963,8 @@ class Engine:
                                 call_id,
                                 transcript_text,
                                 context_for_llm,  # Include conversation history
-                                llm_options,  # Use context-injected options (includes system_prompt)
+                                {**(llm_options or {}), "tools": [], "tools_enabled": False}
+                                if attempted_tool_call else llm_options,
                             )
                         except Exception as exc:
                             session.stage_events.error("reply_generated", exc)
@@ -21937,6 +21980,11 @@ class Engine:
                         if isinstance(llm_result, LLMResponse):
                             response_text = (llm_result.text or "").strip()
                             tool_calls = llm_result.tool_calls
+                            attempted = bool(tool_calls or (llm_result.metadata or {}).get("had_tool_calls"))
+                            if attempted_tool_call and attempted:
+                                # A text-only retry may not announce or execute another attempt.
+                                return
+                            attempted_tool_call = attempted_tool_call or attempted
                         else:
                             response_text = (str(llm_result) or "").strip()
                             tool_calls = []
@@ -21944,10 +21992,7 @@ class Engine:
                             response_text = clean_stream_reply(response_text)
 
                         if response_text and not tool_calls and isinstance(llm_result, LLMResponse):
-                            finish_reason = (
-                                (llm_result.metadata or {}).get("finish_reason")
-                                if not (llm_result.metadata or {}).get("had_tool_calls") else None
-                            )
+                            finish_reason = None if attempted_tool_call else (llm_result.metadata or {}).get("finish_reason")
                             recovery = await self._pipeline_transfer_recovery(
                                 call_id=call_id,
                                 session=session,
@@ -22369,7 +22414,7 @@ class Engine:
                                 except Exception:
                                     logger.error("Pipeline playback exception", call_id=call_id, exc_info=True)
 
-                    if response_text and not tool_calls:
+                    if response_text and not tool_calls and not attempted_tool_call:
                         tools_cfg = (
                             self._tool_config_for_session(session).get("tools") or {}
                         )
@@ -22513,7 +22558,13 @@ class Engine:
                             if not llm_response:
                                 return False
                             next_calls = list(getattr(llm_response, "tool_calls", None) or [])
+                            metadata = getattr(llm_response, "metadata", None) or {}
+                            rejected_batch = not next_calls and metadata.get("had_tool_calls")
                             response_text = str(getattr(llm_response, "text", None) or "").strip()
+                            if rejected_batch or metadata.get("rejected_tool_calls"):
+                                # Do not announce an action we couldn't validate. Valid
+                                # siblings still pass through their normal authorization.
+                                response_text = ""
                             if response_text and (_stream_retry or _streaming_handled):
                                 response_text = clean_stream_reply(response_text)
                             # A repeated invocation has already been handled or is pending in the
@@ -22903,7 +22954,8 @@ class Engine:
                             # A rejected tool-only answer can otherwise leave a completed
                             # lookup silent. Reuse its exact context once, without tools.
                             if (
-                                not spoken and not limited and pending_calls
+                                not spoken and not limited
+                                and (pending_calls or rejected_batch)
                                 and not str(llm_response.text or "").strip()
                                 and all(blocked or canonical not in allowed_tools_canonical
                                         for _, canonical, blocked in pending_calls)
@@ -22914,7 +22966,8 @@ class Engine:
                                         pipeline.llm_adapter, call_id, "", result_context,
                                         {**continuation_options, "tools": [], "tools_enabled": False},
                                     )
-                                    if answer and not answer.tool_calls:
+                                    if (answer and not answer.tool_calls
+                                            and not (getattr(answer, "metadata", None) or {}).get("had_tool_calls")):
                                         response_text = str(answer.text or "").strip()
                                         if response_text and (_stream_retry or _streaming_handled):
                                             response_text = clean_stream_reply(response_text)
@@ -22926,6 +22979,8 @@ class Engine:
 
                         dispatched = set()
                         for tool_call in tool_calls:
+                            if stream_result is not None and not continuation_current("stream-tool-dispatch"):
+                                return
                             name = tool_call.get("name")
                             args = tool_call.get("parameters") or {}
                             function_call_id = tool_call["id"]
