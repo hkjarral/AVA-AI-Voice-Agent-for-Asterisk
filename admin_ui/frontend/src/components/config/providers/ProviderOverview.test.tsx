@@ -47,6 +47,12 @@ it('shows the full-agent inventory, tinted health figures and attention chips fr
  expect(screen.getByLabelText('Latency by provider')).toHaveTextContent('Last 7 days');
  expect(within(health).queryByRole('radiogroup')).toBeNull();
 });
+it('names a pipeline default as a pipeline instead of a full agent',()=>{
+ render(<ProviderOverview {...base} tab="full" cost={null} config={{default_provider:'local_hybrid',pipelines:{local_hybrid:{stt:'local_stt',llm:'native_llm',tts:'local_tts'}}}}/>);
+ expect(within(screen.getByLabelText('Full agents')).getByText('Default: pipeline local_hybrid · see the Modular tab')).toBeVisible();
+ expect(screen.queryByText(/Default full agent/)).toBeNull();
+ expect(screen.getByLabelText('Latency by provider')).toHaveTextContent('Full-agent calls only');
+});
 it('places the period chips in the latency card, not the fixed 24-hour health card',()=>{
  const onPeriodChange=vi.fn();
  const view=render(<ProviderOverview {...base} tab="full" period="30d" cost={null} onPeriodChange={onPeriodChange}/>);

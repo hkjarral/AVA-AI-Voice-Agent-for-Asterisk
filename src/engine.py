@@ -3664,7 +3664,7 @@ class Engine:
             logger.debug("Local warm loop exited", exc_info=True)
 
     async def _pipeline_readiness_refresh_loop(self, interval_sec: float = 15.0) -> None:
-        """Refresh local pipeline readiness after Local AI Server startup races."""
+        """Refresh local connectivity and retry failed stages on mixed pipelines."""
         refresh = getattr(self.pipeline_orchestrator, "refresh_unhealthy_local_pipelines", None)
         if not callable(refresh):
             return
@@ -3672,12 +3672,10 @@ class Engine:
             while True:
                 await asyncio.sleep(max(1.0, float(interval_sec)))
                 try:
-                    remaining = int(await refresh())
+                    await refresh()
                 except Exception:
                     logger.debug("Pipeline readiness refresh pass failed", exc_info=True)
                     continue
-                if remaining == 0:
-                    return
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -6072,11 +6070,14 @@ class Engine:
             return max(1, default_ms)
 
     def _assign_session_provider(self, session: CallSession, provider_name: str) -> None:
+        previous = getattr(session, "provider_name", None)
         session.provider_name = provider_name
         try:
             session.provider_kind = self._get_provider_kind(provider_name) or provider_name
         except Exception:
             session.provider_kind = provider_name
+        if previous != provider_name:
+            self._publish_live_status_soon("provider_changed")
 
     async def _load_providers(self):
         """Load and initialize AI providers from the configuration."""
@@ -29200,6 +29201,17 @@ class Engine:
         # detailed readiness contract.
         return bool(orchestrator and getattr(orchestrator, "started", False))
 
+    def _local_full_agent_in_use(self, sessions) -> bool:
+        """Include live dialplan overrides as well as a local full-agent default."""
+        default = getattr(self.config, "default_provider", None)
+        if default in (self.providers or {}) and self._get_provider_kind(default) == "local":
+            return True
+        return any(
+            not getattr(session, "pipeline_name", None)
+            and self._get_provider_kind(getattr(session, "provider_name", None)) == "local"
+            for session in sessions
+        )
+
     async def _build_live_status_components(self) -> Dict[str, Dict[str, Any]]:
         """Build Admin UI live-status components from the engine's in-memory state."""
         await self._refresh_websocket_modules()
@@ -29268,6 +29280,7 @@ class Engine:
             "audio_transport": getattr(self.config, "audio_transport", None),
             "transport_ok": transport_ok,
             "default_target": default_target,
+            "local_full_agent_in_use": self._local_full_agent_in_use(active_sessions),
             "default_ready": default_ready,
             "active_calls": len(active_sessions),
             "active_sessions": len(active_sessions),
@@ -29466,6 +29479,8 @@ class Engine:
                 "config_loaded_at": config_loaded_at,
                 "providers": providers_info,
                 "pipelines": pipelines_info,
+                "default_target": default_target,
+                "local_full_agent_in_use": self._local_full_agent_in_use(active_sessions),
                 "rtp_server": {},
                 "audiosocket": {
                     "listening": audiosocket_listening,
@@ -29545,6 +29560,9 @@ class Engine:
                     provider_ok = True
             elif self.config and hasattr(self.config, "pipelines") and default_target in (self.config.pipelines or {}):
                 pipeline_ok = self._pipeline_is_ready(default_target)
+                # Legacy clients read provider_ok for the selected route. A
+                # single LLM cannot establish readiness for the whole pipeline.
+                provider_ok = pipeline_ok
 
             default_ok = provider_ok or pipeline_ok
             is_ready = ari_connected and transport_ok and default_ok

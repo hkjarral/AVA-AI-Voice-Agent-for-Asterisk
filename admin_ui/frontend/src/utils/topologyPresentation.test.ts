@@ -88,3 +88,11 @@ describe('legacy activity compatibility',()=>{
   expect(localRuntimeHealth(remote,[{...legacy,route_roles:{stt:'cloud',llm:'cloud',tts:'cloud'}}],{state:'unreachable',details:{models:{stt:{loaded:false}}}})).toMatchObject({required:[],issue:false,label:'Not used by any agent'});
  });
 });
+
+it('requires built-in LLM conservatively when usage proof expires or is missing',()=>{
+ const remote={...catalog,agents:[catalog.agents[0]],pipelines:[]};
+ for(const ttl of [0,undefined,-1,NaN,Infinity]){
+  const health=localRuntimeHealth(remote,[],{state:'ready',details:{models:{llm:{loaded:false}},pipeline_llm:{builtin_llm_needed:false,usage_valid_for_ms:ttl}}});
+  expect(health.required).toContain('llm');expect(health.usageKnown).toBe(false);expect(health.missing).toContain('llm');
+ }
+});

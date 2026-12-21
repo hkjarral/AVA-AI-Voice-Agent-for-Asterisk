@@ -313,6 +313,7 @@ class PipelineOrchestrator:
         self._active_pipeline_name: Optional[str] = getattr(config, "active_pipeline", None)
         self._invalid_pipelines: Dict[str, str] = {}
         self._pipeline_validation_results: Dict[str, Dict[str, Any]] = {}
+        self._background_nonlocal_factories = set()
 
     @property
     def started(self) -> bool:
@@ -339,6 +340,7 @@ class PipelineOrchestrator:
             status[name] = {
                 "valid": True,
                 "healthy": bool(result.get("healthy", False)),
+                "uses_builtin_llm": result.get("uses_builtin_llm"),
                 "error": None,
                 "failures": list(result.get("failures", [])),
             }
@@ -357,27 +359,109 @@ class PipelineOrchestrator:
             for component in (entry.stt, entry.llm, entry.tts)
         )
 
-    async def refresh_unhealthy_local_pipelines(self) -> int:
-        """Retry startup connectivity checks for valid local-component pipelines.
+    @staticmethod
+    async def _validate_disposable_adapter(adapter: Component, options: Dict[str, Any]) -> Dict[str, Any]:
+        """Startup and recovery probes own their temporary adapter, even on cancellation."""
+        try:
+            return await adapter.validate_connectivity(options)
+        finally:
+            stop = getattr(adapter, "stop", None)
+            if callable(stop):
+                try:
+                    await stop()
+                except Exception as exc:
+                    logger.warning("Pipeline probe cleanup failed", error_type=type(exc).__name__)
 
-        Local AI Server commonly becomes reachable after the engine. Static
-        validation errors remain unavailable, and cloud-only pipelines are not
-        polled in the background. Returns the number of local pipelines that
-        are still unhealthy after the refresh.
+    async def refresh_unhealthy_local_pipelines(self) -> int:
+        """Refresh local connectivity, including previously successful checks.
+
+        Preserve retry of failed cloud stages for mixed routes that already
+        retried at startup. Never replay a successful cloud check.
         """
         if not self._started:
             return 0
 
         pipelines = getattr(self.config, "pipelines", {}) or {}
         remaining = 0
+        nonlocal_factories = set()
+        endpoint_results = {}  # One bounded handshake per effective URL per pass.
         for name, entry in pipelines.items():
-            if name in self._invalid_pipelines or not self._uses_local_component(entry):
+            if name in self._invalid_pipelines:
                 continue
-            current = self._pipeline_validation_results.get(name, {})
-            if not current.get("healthy", False):
-                self._pipeline_validation_results[name] = await self._validate_pipeline_connectivity(name, entry)
+            current = self._pipeline_validation_results.get(name)
+            if current is None:
+                continue  # Never infer cloud success without its startup observation.
+            uses_builtin_llm = current.get("uses_builtin_llm")
+            local_adapters = {}
+            failed_cloud = {}
+            retry_roles = {f.get("component") for f in current.get("failures", [])} if self._uses_local_component(entry) else set()
+            build_failures = []
+            for role in ("stt", "llm", "tts"):
+                key = getattr(entry, role)
+                options = dict((getattr(entry, "options", None) or {}).get(role, {}))
+                factory = self._registry.get(key)
+                identity = (key, id(factory), repr(options))
+                if (role not in retry_roles and factory is not None
+                        and (identity in self._background_nonlocal_factories or identity in nonlocal_factories)):
+                    nonlocal_factories.add(identity)
+                    if role == "llm":
+                        uses_builtin_llm = False
+                    continue
+                try:
+                    adapter = self._build_component(key, options)
+                except Exception as exc:
+                    if role == "llm":
+                        uses_builtin_llm = None
+                    build_failures.append(dict(component=role, key=key,
+                                               error=f"Component unavailable: {type(exc).__name__}", details={}))
+                    continue
+                if role == "llm":
+                    uses_builtin_llm = isinstance(adapter, LocalLLMAdapter)
+                if isinstance(adapter, (LocalSTTAdapter, LocalLLMAdapter, LocalTTSAdapter)):
+                    local_adapters[role] = (key, options, adapter)
+                else:
+                    if role in retry_roles:
+                        failed_cloud[role] = (adapter, options)
+                    if factory is not None:
+                        nonlocal_factories.add(identity)
+            if not local_adapters and not build_failures and not failed_cloud:
+                current["uses_builtin_llm"] = uses_builtin_llm
+                continue
+            replaced_roles = set(local_adapters) | {failure["component"] for failure in build_failures}
+            failures = [failure for failure in current.get("failures", [])
+                        if failure.get("component") not in replaced_roles]
+            failures.extend(build_failures)
+            for role, (key, options, adapter) in local_adapters.items():
+                try:
+                    effective = adapter._compose_options(options)
+                    url = effective["ws_url"]
+                    if url not in endpoint_results:
+                        try:
+                            endpoint_results[url] = await asyncio.wait_for(
+                                adapter._test_websocket_connection(url), timeout=5.0)
+                        except Exception as exc:
+                            endpoint_results[url] = dict(healthy=False, error=f"Local connectivity check failed: {type(exc).__name__}")
+                    result = endpoint_results[url]
+                    if not result.get("healthy"):
+                        failures.append(dict(component=role, key=key, error=result.get("error"), details={}))
+                except Exception as exc:
+                    failures.append(dict(component=role, key=key, error=f"Local connectivity check failed: {type(exc).__name__}", details={}))
+            # Keep the original failure until the exact failed stage recovers.
+            # Do not spend cloud requests while a local dependency is down.
+            if failed_cloud and not any(f.get("component") in replaced_roles for f in failures):
+                for role, (adapter, options) in failed_cloud.items():
+                    try:
+                        # Preserve the adapter's own startup validation deadline.
+                        result = await self._validate_disposable_adapter(adapter, options)
+                        if result.get("healthy") is True:
+                            failures = [f for f in failures if f.get("component") != role]
+                    except Exception:
+                        logger.debug("Pipeline stage retry failed", pipeline=name, component=role)
+            self._pipeline_validation_results[name] = dict(
+                healthy=not failures, failures=failures, uses_builtin_llm=uses_builtin_llm)
             if not self._pipeline_validation_results.get(name, {}).get("healthy", False):
                 remaining += 1
+        self._background_nonlocal_factories = nonlocal_factories
         return remaining
 
     async def start(self) -> None:
@@ -2367,7 +2451,7 @@ class PipelineOrchestrator:
         try:
             stt_options = dict(options_map.get("stt", {}))
             stt_adapter = self._build_component(entry.stt, stt_options)
-            result = await stt_adapter.validate_connectivity(stt_options)
+            result = await self._validate_disposable_adapter(stt_adapter, stt_options)
             if not result.get("healthy"):
                 failures.append({
                     "component": "stt",
@@ -2396,11 +2480,13 @@ class PipelineOrchestrator:
                 exc_info=True,
             )
         
-        # Validate LLM
+        # Classify the instantiated adapter, including aliases and retyped providers.
+        uses_builtin_llm = None
         try:
             llm_options = dict(options_map.get("llm", {}))
             llm_adapter = self._build_component(entry.llm, llm_options)
-            result = await llm_adapter.validate_connectivity(llm_options)
+            uses_builtin_llm = isinstance(llm_adapter, LocalLLMAdapter)
+            result = await self._validate_disposable_adapter(llm_adapter, llm_options)
             if not result.get("healthy"):
                 failures.append({
                     "component": "llm",
@@ -2433,7 +2519,7 @@ class PipelineOrchestrator:
         try:
             tts_options = dict(options_map.get("tts", {}))
             tts_adapter = self._build_component(entry.tts, tts_options)
-            result = await tts_adapter.validate_connectivity(tts_options)
+            result = await self._validate_disposable_adapter(tts_adapter, tts_options)
             if not result.get("healthy"):
                 failures.append({
                     "component": "tts",
@@ -2470,7 +2556,7 @@ class PipelineOrchestrator:
                 components={"stt": entry.stt, "llm": entry.llm, "tts": entry.tts},
             )
         
-        return {"healthy": healthy, "failures": failures}
+        return {"healthy": healthy, "failures": failures, "uses_builtin_llm": uses_builtin_llm}
 
     def _build_resolution(
         self,

@@ -2,11 +2,11 @@ import {ProviderFormSection} from './ProviderSettingsSections';
 import { InheritedField } from '@/components/config/SetPerAgentNotice';
 import { ProviderCredentialGuide } from './ProviderCredentialGuide';
 import { Field, Select, TextArea, TextInput, Toggle } from '@/components/ui';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import axios from 'axios';
 import { Link } from 'react-router-dom';
 import { AlertCircle, RefreshCw } from 'lucide-react';
-import { localAIStatusFromLiveSnapshot } from '../../../utils/liveStatus';
+import { localAIStatusFromLiveSnapshot, savedPipelineLLM, pipelineLLMLimits, useExpiringPipelineLLM } from '../../../utils/liveStatus';
 import { KOKORO_LANGUAGE_OPTIONS, KOKORO_VOICES } from '../../../config/kokoroVoices';
 
 interface LocalProviderFormProps {
@@ -27,6 +27,8 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
     // Current status from Local AI Server
     const [currentStatus, setCurrentStatus] = useState<any>(null);
     const [statusLoading, setStatusLoading] = useState(true);
+    const statusRequest = useRef(0);
+    const statusPending = useRef(false);
     const installedKokoroVoices = Object.keys(modelCatalog.tts.find((model: any) => model.id === 'kokoro_82m')?.voice_files || {});
     const kokoroVoices = installedKokoroVoices.length ? installedKokoroVoices : KOKORO_VOICES.map(voice => voice.id);
     const kokoroDisplayedVoice = currentStatus?.kokoro?.voice || config.kokoro_voice || 'af_heart';
@@ -63,36 +65,47 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
     }, []);
 
     const fetchCurrentStatus = useCallback(async () => {
+        const owner = ++statusRequest.current;
+        statusPending.current = true;
+        const started = performance.now();
         setStatusLoading(true);
         try {
             const [liveStatusRes, healthRes] = await Promise.allSettled([
-                axios.get('/api/system/live-status'),
-                axios.get('/api/system/health'),
+                axios.get('/api/system/live-status', {timeout: 30000}),
+                axios.get('/api/system/health', {timeout: 30000}),
             ]);
+            if (owner !== statusRequest.current) return;
             if (liveStatusRes.status === 'fulfilled') {
-                const liveLocalAI = localAIStatusFromLiveSnapshot(liveStatusRes.value.data);
+                const liveLocalAI = localAIStatusFromLiveSnapshot(liveStatusRes.value.data, performance.now() - started);
                 if (liveLocalAI?.connected) {
                     setCurrentStatus(liveLocalAI.details);
                     return;
                 }
             }
             if (healthRes.status === 'fulfilled' && healthRes.value.data?.local_ai_server?.status === 'connected') {
-                setCurrentStatus(healthRes.value.data.local_ai_server.details);
+                setCurrentStatus({...healthRes.value.data.local_ai_server.details, pipeline_llm: null});
             } else {
                 setCurrentStatus(null);
             }
         } catch (err) {
+            if (owner !== statusRequest.current) return;
+            setCurrentStatus(null);
             console.error("Failed to fetch current status", err);
         } finally {
-            setStatusLoading(false);
+            if (owner === statusRequest.current) {
+                statusPending.current = false;
+                setStatusLoading(false);
+            }
         }
     }, []);
 
     // Fetch status on mount and every 15s to stay fresh
     useEffect(() => {
         fetchCurrentStatus();
-        const interval = setInterval(fetchCurrentStatus, 15000);
-        return () => clearInterval(interval);
+        const interval = setInterval(() => {
+            if (!statusPending.current) void fetchCurrentStatus();
+        }, 15000);
+        return () => { ++statusRequest.current; clearInterval(interval); };
     }, [fetchCurrentStatus]);
 
     const numericInputValue = (value: any, fallback: number) => {
@@ -122,6 +135,7 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
 
     const name = (config?.name || '').toLowerCase();
     const caps = config?.capabilities || [];
+    const pipelineLLM = useExpiringPipelineLLM(savedPipelineLLM(currentStatus));
     const isFullAgent = (caps.includes('stt') && caps.includes('llm') && caps.includes('tts'));
 
     // For modular providers, detect role by name or capability
@@ -236,7 +250,19 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                             )}
                         </div>
 
-                        {/* LLM Status */}
+                        {/* Saved default-pipeline LLM configuration in minimal mode */}
+                        {pipelineLLM ? (
+                        <div className="py-2.5">
+                            <div className="flex items-center gap-2">
+                                <span className="text-[10px] uppercase tracking-wider text-muted-foreground w-8 flex-shrink-0">LLM</span>
+                                <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 bg-muted-foreground`}></span>
+                                <span className="text-sm font-medium truncate">{pipelineLLM.provider}</span>
+                                <span className="text-[10px] px-1.5 py-0.5 bg-blue-100 dark:bg-blue-900/30 text-blue-600 rounded-full">Pipeline: {pipelineLLM.pipeline}</span>
+                            </div>
+                            <div className="ml-8 text-xs text-muted-foreground mt-0.5 truncate">{pipelineLLMLimits(pipelineLLM)}</div>
+                            <div className="ml-8 text-xs text-muted-foreground truncate">Saved configuration; active engine settings are not verified · built-in LLM not used (minimal mode)</div>
+                        </div>
+                        ) : (
                         <div className="py-2.5">
                             <div className="flex items-center gap-2">
                                 <span className="text-[10px] uppercase tracking-wider text-muted-foreground w-8 flex-shrink-0">LLM</span>
@@ -257,6 +283,7 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                 )}
                             </div>
                         </div>
+                        )}
 
                         {/* TTS Status */}
                         <div className="py-2.5 last:pb-0">

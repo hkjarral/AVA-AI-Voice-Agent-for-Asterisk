@@ -2,7 +2,7 @@
 import '@testing-library/jest-dom/vitest';
 import yaml from 'js-yaml';
 import {MemoryRouter} from 'react-router-dom';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import axios from 'axios';
 import { beforeEach, expect, it, vi } from 'vitest';
 import LLMPage from './LLMPage';
@@ -76,4 +76,26 @@ it('hosts only the local controls and preserves hidden fallback text when saving
  expect(axios.post).toHaveBeenCalledWith('/api/config/env',{LOCAL_LLM_CHAT_FORMAT:'gemma',LOCAL_LLM_VOICE_PREAMBLE:'Speak clearly'});
  const body=vi.mocked(axios.post).mock.calls.find(([url])=>url==='/api/config/yaml')![1] as {content:string};
  expect(yaml.load(body.content)).toEqual({...original,providers:{local:{...original.providers.local,tool_call_policy:'strict'}}});
+});
+
+it('withdraws optional runtime health after the direct observation expires', async () => {
+    const details = {
+        runtime_mode: 'minimal', models: {llm: {loaded: false}},
+        pipeline_llm: {provider: 'remote', local: false, builtin_llm_needed: false, usage_valid_for_ms: 500},
+    };
+    vi.mocked(axios.get).mockImplementation(async url => ({data:
+        url.endsWith('/live-status') ? {components: {local_ai_server: {state: 'ready', freshness: 'fresh', details}}}
+        : url.endsWith('/yaml') ? {content: 'providers: {local: {enabled: true}}'} : {}
+    }));
+    vi.useFakeTimers();
+    try {
+        const view = render(<MemoryRouter><LLMPage scope="local" /></MemoryRouter>);
+        await act(async () => {});
+        expect(screen.queryByText('usage unconfirmed')).toBeNull();
+        await act(async () => { await vi.advanceTimersByTimeAsync(501); });
+        expect(screen.getByText('usage unconfirmed')).toBeInTheDocument();
+        view.unmount();
+    } finally {
+        vi.useRealTimers();
+    }
 });

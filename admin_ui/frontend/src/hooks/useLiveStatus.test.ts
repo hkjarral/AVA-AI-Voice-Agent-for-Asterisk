@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { parseSseMessages, useLiveStatus, type LiveStatusSnapshot } from './useLiveStatus';
+import { streamDeliveryAge, ageLiveSnapshot, parseSseMessages, useLiveStatus, type LiveStatusSnapshot } from './useLiveStatus';
 
 const auth = vi.hoisted(() => ({token: 'test-token' as string | null}));
 vi.mock('../auth/AuthContext', () => ({useAuth: () => auth}));
@@ -388,4 +388,42 @@ describe('useLiveStatus', () => {
 
     unmount();
   });
+});
+
+it('ages usage proof in both component aliases without changing unrelated observation age', () => {
+  const value = snapshot(1);
+  value.components.local_ai_server = {...value.components.ai_engine, details: {pipeline_llm: {builtin_llm_needed: false, usage_valid_for_ms: 1000}}};
+  const delayed = ageLiveSnapshot(value, 0, 500);
+  expect(delayed.components.local_ai_server.details.pipeline_llm.usage_valid_for_ms).toBe(500);
+  expect(delayed.components.ai_engine.freshness).toBe(value.components.ai_engine.freshness);
+  const expired = ageLiveSnapshot(delayed, 500);
+  expect(expired.local_ai_server?.details.pipeline_llm.usage_valid_for_ms).toBe(0);
+  expect(value.components.local_ai_server.details.pipeline_llm.usage_valid_for_ms).toBe(1000);
+});
+
+it('rejects a delayed older SSE frame and accepts a new backend epoch', async () => {
+  const encoder=new TextEncoder();
+  let writer!:ReadableStreamDefaultController<Uint8Array>;
+  const stream=new ReadableStream<Uint8Array>({start(controller){writer=controller;}});
+  const current={...snapshot(100),generated_at:'2026-12-21T10:00:02Z'};
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValueOnce({ok:true,json:async()=>current}).mockResolvedValueOnce({ok:true,body:stream}));
+  const view=renderHook(()=>useLiveStatus());
+  try {
+    await waitFor(()=>expect(view.result.current.connected).toBe(true));
+    await act(async()=>{writer.enqueue(encoder.encode(`event: snapshot\ndata: ${JSON.stringify({...snapshot(200),generated_at:'2026-12-21T10:00:01Z'})}\n\n`));});
+    expect(view.result.current.snapshot?.event_id).toBe(100);
+    await act(async()=>{writer.enqueue(encoder.encode(`event: snapshot\ndata: ${JSON.stringify({...snapshot(0),generated_at:'2026-12-21T10:00:03Z'})}\n\n`));});
+    await waitFor(()=>expect(view.result.current.snapshot?.event_id).toBe(0));
+  } finally {view.unmount();}
+});
+
+it('deducts stream delay from usage evidence without comparing browser and server time', () => {
+    const http = {...snapshot(1), generated_at: '2026-12-21T10:00:00Z'};
+    const frame = {...snapshot(2), generated_at: '2026-12-21T10:00:03Z'};
+    frame.components.local_ai_server = {...frame.components.ai_engine, details: {pipeline_llm: {usage_valid_for_ms: 1000}}};
+    const age = streamDeliveryAge(http, frame, 5000);
+    expect(age).toBe(2000);
+    expect(ageLiveSnapshot(frame, 0, age).components.local_ai_server.details.pipeline_llm.usage_valid_for_ms).toBe(0);
+    expect(streamDeliveryAge(http, frame, 3500)).toBe(500);
+    expect(streamDeliveryAge(http, {...frame, generated_at: ''}, 3500)).toBe(Infinity);
 });

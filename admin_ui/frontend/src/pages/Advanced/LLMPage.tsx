@@ -12,7 +12,7 @@ import { ConfigSection } from '../../components/ui/ConfigSection';
 import { ConfigCard } from '../../components/ui/ConfigCard';
 import { FormInput } from '../../components/ui/FormComponents';
 import { sanitizeConfigForSave } from '../../utils/configSanitizers';
-import { localAIStatusFromLiveSnapshot } from '../../utils/liveStatus';
+import { localAIStatusFromLiveSnapshot, savedPipelineLLM, useExpiringPipelineLLM, type PipelineLLM } from '../../utils/liveStatus';
 import { useRestartRequired } from '../../hooks/useRestartRequired';
 
 import {PageHeader} from '../../components/ui/PageHeader';
@@ -59,6 +59,9 @@ const LLMPage = ({scope = 'all', agentCount}: {scope?: 'all' | 'defaults' | 'loc
     const [localCapability, setLocalCapability] = useState<any>(null);
     const [localConnected, setLocalConnected] = useState(false);
     const [localAIState, setLocalAIState] = useState('unknown');
+    const [optionalLLM, setOptionalLLM] = useState<PipelineLLM | null>(null);
+    const inTime = useExpiringPipelineLLM(optionalLLM);
+    const unconfirmed = optionalLLM && !inTime;
 
     const form = useSettingsForm<Draft>({
         load: readSettings,
@@ -85,6 +88,7 @@ const LLMPage = ({scope = 'all', agentCount}: {scope?: 'all' | 'defaults' | 'loc
     }
 
     async function readSettings(): Promise<Draft> {
+        const started = performance.now();
         const [yamlRes, liveStatusRes, healthRes, envRes] = await Promise.allSettled([
             axios.get('/api/config/yaml'), scope === 'defaults' ? Promise.resolve({data:{}}) : axios.get('/api/system/live-status'),
             scope === 'defaults' ? Promise.resolve({data:{}}) : axios.get('/api/system/health'), scope === 'defaults' ? Promise.resolve({data:{}}) : axios.get('/api/config/env'),
@@ -92,10 +96,14 @@ const LLMPage = ({scope = 'all', agentCount}: {scope?: 'all' | 'defaults' | 'loc
         if (yamlRes.status !== 'fulfilled' || envRes.status !== 'fulfilled') {
             throw new Error('Could not load LLM configuration. Try again.');
         }
-        const live = liveStatusRes.status === 'fulfilled' ? localAIStatusFromLiveSnapshot(liveStatusRes.value.data) : null;
+        const live = liveStatusRes.status === 'fulfilled' ? localAIStatusFromLiveSnapshot(liveStatusRes.value.data, performance.now() - started) : null;
         const local = healthRes.status === 'fulfilled' ? healthRes.value.data?.local_ai_server : undefined;
         setLocalConnected(live?.connected === true || local?.status === 'connected');
-        setLocalAIState(live?.connected ? live.state : local?.status ?? live?.state ?? 'unknown');
+        const proof = live?.connected ? savedPipelineLLM(live.details) : null;
+        setOptionalLLM(proof);
+        const expired = live?.details?.pipeline_llm?.builtin_llm_needed === false
+            && live.details.models?.llm?.loaded === false && !proof;
+        setLocalAIState(live?.connected ? (expired ? 'degraded' : live.state) : local?.status ?? live?.state ?? 'unknown');
         setLocalCapability((live?.connected ? live.details : local?.details)?.models?.llm?.tool_capability ?? null);
         setYamlError(yamlRes.value.data.yaml_error ?? null);
         const values = envRes.value.data ?? {};
@@ -435,8 +443,8 @@ const LLMPage = ({scope = 'all', agentCount}: {scope?: 'all' | 'defaults' | 'loc
                         <div className="rounded-md border border-border bg-muted/20 p-3 text-xs space-y-1">
                             <div className="flex items-center justify-between gap-2">
                                 <span className="text-muted-foreground">Local AI Server</span>
-                                <span className={`font-mono ${localConnected && localAIState !== 'degraded' ? 'text-green-600' : 'text-yellow-600'}`}>
-                                    {localConnected ? (localAIState === 'degraded' ? 'degraded' : 'connected') : 'not-connected'}
+                                <span className={`font-mono ${localConnected && !unconfirmed && localAIState !== 'degraded' ? 'text-green-600' : 'text-yellow-600'}`}>
+                                    {unconfirmed ? 'usage unconfirmed' : localConnected ? (localAIState === 'degraded' ? 'degraded' : 'connected') : 'not-connected'}
                                 </span>
                             </div>
                             <div className="flex items-center justify-between gap-2">

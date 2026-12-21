@@ -316,7 +316,7 @@ class _LocalAdapterBase:
     def _compose_options(self, runtime_options: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         merged = _merge_dicts(dict(self._provider_defaults or {}), self._pipeline_defaults)
         merged = _merge_dicts(merged, runtime_options)
-        merged.setdefault("ws_url", merged.get("ws_url") or _DEFAULT_WS_URL)
+        merged["ws_url"] = merged.get("ws_url") or _DEFAULT_WS_URL
         merged.setdefault("connect_timeout_sec", merged.get("connect_timeout_sec", 5.0))
         merged.setdefault("response_timeout_sec", merged.get("response_timeout_sec", 5.0))
         merged.setdefault("mode", merged.get("mode", self._default_mode))
