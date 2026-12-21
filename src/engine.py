@@ -23225,12 +23225,12 @@ class Engine:
                     finally:
                         try:
                             watchdog = getattr(self, "no_input_watchdog", None)
+                            # Only an admitted nonempty transcript can take over
+                            # processing. A queued blank final can advance the STT
+                            # generation without ever starting a caller turn.
                             if (watchdog is not None
                                     and self.session_store.is_current_call(session)
-                                    and caller_transcripts == turn_transcript_count
-                                    and transcript_queue.empty()
-                                    and (transcript_generation is None
-                                         or transcript_generation == session.pipeline_transcript_generation)):
+                                    and caller_transcripts == turn_transcript_count):
                                 await watchdog.finish_protected_processing(call_id)
                         finally:
                             if turn_task is not None:

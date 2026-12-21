@@ -1505,7 +1505,8 @@ async def test_pipeline_barge_cleanup_preserves_new_output_and_reused_token(monk
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failed", [False, True])
 @pytest.mark.parametrize("legacy", [False, True])
-async def test_silent_or_failed_pipeline_turn_releases_only_protected_processing(monkeypatch, failed, legacy):
+@pytest.mark.parametrize("empty_final", [None, "   "])
+async def test_silent_or_failed_pipeline_turn_releases_only_protected_processing(monkeypatch, failed, legacy, empty_final):
     from src.core.no_input_watchdog import NoInputPolicy, NoInputWatchdog
 
     watchdog = NoInputWatchdog(AsyncMock(return_value=True), AsyncMock())
@@ -1513,19 +1514,34 @@ async def test_silent_or_failed_pipeline_turn_releases_only_protected_processing
     await watchdog.mark_ready(CALL)
     await watchdog.note_agent_output_start(CALL)
 
+    started, resume = asyncio.Event(), asyncio.Event()
+    observed = []
+
     class EndOldOutput(_ScriptedLLM):
         async def generate(self, *args):
+            started.set()
+            await resume.wait()
             await watchdog.note_agent_output_end(CALL)
-            assert watchdog.snapshot(CALL)["processing"]
-            assert watchdog._states[CALL].deadline is None
+            observed.append((watchdog.snapshot(CALL)["processing"], watchdog._states[CALL].deadline))
             if failed:
                 raise RuntimeError("synthetic generation failure")
             return await super().generate(*args)
 
-    engine, session = await _run(monkeypatch, EndOldOutput(LLMResponse(text="")), [], watchdog=watchdog, legacy_transcript=legacy)
+    engine, session = await _run(monkeypatch, EndOldOutput(LLMResponse(text="")), [],
+                                 settle=0.02, watchdog=watchdog, legacy_transcript=legacy)
     try:
+        await asyncio.wait_for(started.wait(), 2)
+        if empty_final is not None:
+            engine._queue_pipeline_transcript(session, empty_final, None)
+        resume.set()
+        for _ in range(100):
+            if observed and not watchdog.snapshot(CALL)["processing"]:
+                break
+            await asyncio.sleep(0.01)
+        assert observed == [(True, None)]
         assert not watchdog.snapshot(CALL)["processing"]
         assert watchdog._states[CALL].deadline is not None
     finally:
+        resume.set()
         await engine._cleanup_call(CALL)
         await watchdog.stop(CALL)
