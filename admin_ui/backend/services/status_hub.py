@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import math
+from weakref import WeakSet
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Optional
 
@@ -88,6 +89,17 @@ def _check_running_llm_usage(components: Dict[str, Component], probed: frozenset
         metrics["models_total"] = len(models)
 
 
+class EngineProbe:
+    """One request's evidence can only narrow while its HTTP result is pending."""
+
+    def __init__(self, started: float):
+        self.started = started
+        self.allowed: frozenset[str] | None = None
+
+    def narrow(self, routes: frozenset[str]) -> None:
+        self.allowed = routes if self.allowed is None else self.allowed & routes
+
+
 class StatusHub:
     """Small async-safe status registry with bounded subscriber queues."""
 
@@ -111,8 +123,8 @@ class StatusHub:
         # exemption, but only a direct engine probe can establish or renew it.
         self._probed_external: frozenset[str] = frozenset()
         self._engine_probe_at = float("-inf")
-        self._engine_revoked_at = float("-inf")
-        self._last_push_routes: frozenset[str] = frozenset()
+        # Cancelled probes need no explicit deregistration.
+        self._pending_probes: WeakSet[EngineProbe] = WeakSet()
         self._event_id = 0
         self._lock = asyncio.Lock()
         self._subscribers: set[asyncio.Queue[dict]] = set()
@@ -126,11 +138,13 @@ class StatusHub:
         self.stale_after_seconds=max(15.0,2.5*seconds)
         self.unreachable_after_seconds=max(45.0,3*self.stale_after_seconds)
 
-    def probe_clock(self) -> float:
-        return self._monotonic_clock()
+    def begin_engine_probe(self) -> EngineProbe:
+        probe = EngineProbe(self._monotonic_clock())
+        self._pending_probes.add(probe)
+        return probe
 
     async def upsert_components(
-        self, components: Dict[str, Component], *, engine_probe_started_at: float | None = None,
+        self, components: Dict[str, Component], *, engine_probe: EngineProbe | None = None,
     ) -> Snapshot:
         """Merge component updates and broadcast the resulting snapshot."""
         now_mono = self._monotonic_clock()
@@ -140,23 +154,24 @@ class StatusHub:
                 normalized = copy.deepcopy(component)
                 normalized.setdefault("updated_at", now_wall)
                 normalized.setdefault("source", "probe")
-                if name == "ai_engine" and normalized["source"] == "probe":
-                    started = now_mono if engine_probe_started_at is None else min(now_mono, engine_probe_started_at)
-                    # An in-flight result cannot undo a newer revocation. Do
-                    # not renew the prior proof's expiry on a late arrival.
-                    if started >= max(self._engine_revoked_at, self._engine_probe_at):
-                        self._probed_external = _confirmed_external_pipelines(normalized)
-                        self._engine_probe_at = started
+                if name == "ai_engine":
+                    routes = _confirmed_external_pipelines(normalized)
+                    if normalized["source"] == "probe":
+                        probe = engine_probe or EngineProbe(now_mono)
+                        self._pending_probes.discard(probe)
+                        if probe.allowed is not None:
+                            routes &= probe.allowed
+                        if probe.started >= self._engine_probe_at:
+                            self._probed_external = routes
+                            self._engine_probe_at = probe.started
+                        else:
+                            self._probed_external &= routes
                     else:
-                        self._probed_external &= _confirmed_external_pipelines(normalized)
-                elif name == "ai_engine":
-                    pushed = _confirmed_external_pipelines(normalized)
-                    # A heartbeat confirming the same routes must not starve
-                    # in-flight direct probes. Only a loss invalidates them.
-                    if not pushed or (self._last_push_routes | self._probed_external) - pushed:
-                        self._engine_revoked_at = now_mono
-                    self._last_push_routes = pushed
-                    self._probed_external &= pushed
+                        self._probed_external &= routes
+                        # Intersect every intervening push, including the first
+                        # after startup. Confirming heartbeats preserve proof.
+                        for pending in self._pending_probes:
+                            pending.narrow(routes)
                 if self._should_keep_existing_locked(name, normalized, now_mono):
                     continue
                 self._components[name] = normalized

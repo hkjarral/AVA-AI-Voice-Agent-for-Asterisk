@@ -492,7 +492,7 @@ async def probe_live_status() -> Dict[str, Any]:
         names = {"ai_engine", "local_ai_server"} if name == "health" else {name}
         # Start the direct evidence clock before the concurrent health checks.
         # Neither slower siblings nor config reads should extend its lifetime.
-        started = status_hub.probe_clock() if name == "health" else None
+        started = status_hub.begin_engine_probe() if name == "health" else None
         try:
             result = await probe()
             # Missing siblings are pending; never replace their observations.
@@ -508,7 +508,7 @@ async def probe_live_status() -> Dict[str, Any]:
             normalized = {key: _exception_component(key, exc) for key in names}
         await status_hub.upsert_components(
             {key: value for key, value in normalized.items() if key in names},
-            engine_probe_started_at=started,
+            engine_probe=started,
         )
         return name, result
 

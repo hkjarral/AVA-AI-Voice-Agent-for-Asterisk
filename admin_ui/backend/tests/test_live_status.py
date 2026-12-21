@@ -1214,15 +1214,15 @@ async def test_delayed_direct_probe_cannot_restore_revoked_proof():
     engine = data["ai_engine"]
     pushed = {**engine, "source": "push"}
     await hub.upsert_components(data)
-    started = hub.probe_clock()
+    started = hub.begin_engine_probe()
     now[0] += 1
     await hub.upsert_components({"ai_engine": {**pushed, "details": {**pushed["details"], "local_full_agent_in_use": True}}})
     now[0] += 1
-    await hub.upsert_components(data, engine_probe_started_at=started)
+    await hub.upsert_components(data, engine_probe=started)
     snapshot = await hub.upsert_components({"ai_engine": pushed})
     assert snapshot["components"]["local_ai_server"]["state"] == "degraded"
     now[0] += 1
-    snapshot = await hub.upsert_components(data, engine_probe_started_at=hub.probe_clock())
+    snapshot = await hub.upsert_components(data, engine_probe=hub.begin_engine_probe())
     assert snapshot["components"]["local_ai_server"]["state"] == "ready"
 
 
@@ -1243,9 +1243,25 @@ async def test_confirming_heartbeats_do_not_starve_direct_health_observations():
     data = live_status.normalize_probe_results(_minimal_mode_results())
     pushed = {**data["ai_engine"], "source": "push"}
     for _ in range(4):
-        started = hub.probe_clock()
+        started = hub.begin_engine_probe()
         now[0] += 1
         await hub.upsert_components({"ai_engine": pushed})
         now[0] += 1
-        snapshot = await hub.upsert_components(data, engine_probe_started_at=started)
+        snapshot = await hub.upsert_components(data, engine_probe=started)
         assert snapshot["components"]["local_ai_server"]["state"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_first_push_limits_pending_probe_even_if_later_push_expands():
+    hub = StatusHub()
+    data = live_status.normalize_probe_results(_minimal_mode_results())
+    engine = data["ai_engine"]
+    pushed = {**engine, "source": "push"}
+    other = {**engine["details"], "default_target": "q", "pipelines": {"q": {"uses_builtin_llm": False}}}
+    probe = hub.begin_engine_probe()
+    await hub.upsert_components({"ai_engine": {**pushed, "details": other}})
+    await hub.upsert_components(data, engine_probe=probe)
+    snapshot = await hub.upsert_components({"ai_engine": pushed})
+    assert snapshot["components"]["local_ai_server"]["state"] == "degraded"
+    snapshot = await hub.upsert_components(data, engine_probe=hub.begin_engine_probe())
+    assert snapshot["components"]["local_ai_server"]["state"] == "ready"

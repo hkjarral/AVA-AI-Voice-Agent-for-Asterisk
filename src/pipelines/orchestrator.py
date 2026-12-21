@@ -359,6 +359,19 @@ class PipelineOrchestrator:
             for component in (entry.stt, entry.llm, entry.tts)
         )
 
+    @staticmethod
+    async def _validate_disposable_adapter(adapter: Component, options: Dict[str, Any]) -> Dict[str, Any]:
+        """Startup and recovery probes own their temporary adapter, even on cancellation."""
+        try:
+            return await adapter.validate_connectivity(options)
+        finally:
+            stop = getattr(adapter, "stop", None)
+            if callable(stop):
+                try:
+                    await stop()
+                except Exception as exc:
+                    logger.warning("Pipeline probe cleanup failed", error_type=type(exc).__name__)
+
     async def refresh_unhealthy_local_pipelines(self) -> int:
         """Refresh local connectivity, including previously successful checks.
 
@@ -439,7 +452,7 @@ class PipelineOrchestrator:
                 for role, (adapter, options) in failed_cloud.items():
                     try:
                         # Preserve the adapter's own startup validation deadline.
-                        result = await adapter.validate_connectivity(options)
+                        result = await self._validate_disposable_adapter(adapter, options)
                         if result.get("healthy") is True:
                             failures = [f for f in failures if f.get("component") != role]
                     except Exception:
@@ -2438,7 +2451,7 @@ class PipelineOrchestrator:
         try:
             stt_options = dict(options_map.get("stt", {}))
             stt_adapter = self._build_component(entry.stt, stt_options)
-            result = await stt_adapter.validate_connectivity(stt_options)
+            result = await self._validate_disposable_adapter(stt_adapter, stt_options)
             if not result.get("healthy"):
                 failures.append({
                     "component": "stt",
@@ -2473,7 +2486,7 @@ class PipelineOrchestrator:
             llm_options = dict(options_map.get("llm", {}))
             llm_adapter = self._build_component(entry.llm, llm_options)
             uses_builtin_llm = isinstance(llm_adapter, LocalLLMAdapter)
-            result = await llm_adapter.validate_connectivity(llm_options)
+            result = await self._validate_disposable_adapter(llm_adapter, llm_options)
             if not result.get("healthy"):
                 failures.append({
                     "component": "llm",
@@ -2506,7 +2519,7 @@ class PipelineOrchestrator:
         try:
             tts_options = dict(options_map.get("tts", {}))
             tts_adapter = self._build_component(entry.tts, tts_options)
-            result = await tts_adapter.validate_connectivity(tts_options)
+            result = await self._validate_disposable_adapter(tts_adapter, tts_options)
             if not result.get("healthy"):
                 failures.append({
                     "component": "tts",

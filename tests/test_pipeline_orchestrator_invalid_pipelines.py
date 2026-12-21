@@ -378,3 +378,21 @@ async def test_retyped_local_alias_recovers_failed_startup_without_repeating_suc
         assert await orchestrator.refresh_unhealthy_local_pipelines() == 0
         assert orchestrator.is_pipeline_ready("mix")
     assert checks == ["local_llm"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["ok", "failure", "error", "cancelled"])
+async def test_disposable_probe_releases_adapter_on_every_exit(outcome):
+    import asyncio
+    from unittest.mock import AsyncMock
+    adapter = AsyncMock()
+    adapter.validate_connectivity.return_value = {"healthy": outcome == "ok"}
+    error = {"error": RuntimeError, "cancelled": asyncio.CancelledError}.get(outcome)
+    if error:
+        adapter.validate_connectivity.side_effect = error()
+        with pytest.raises(error):
+            await PipelineOrchestrator._validate_disposable_adapter(adapter, {})
+    else:
+        result = await PipelineOrchestrator._validate_disposable_adapter(adapter, {})
+        assert result["healthy"] == (outcome == "ok")
+    adapter.stop.assert_awaited_once_with()
