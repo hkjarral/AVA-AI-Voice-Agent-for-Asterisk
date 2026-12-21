@@ -378,10 +378,10 @@ it('does not fabricate idle legacy ingress for counts-only callers without a cal
  const counts=snapshot([]);delete counts.components.sessions.details.topology_sessions;counts.components.sessions.details.topology_agent_counts=[{agent_slug:'desk',count:3}];mount({snapshot:counts,canReadCalls:false});expect(screen.getByRole('button',{name:/Asterisk/})).toHaveAttribute('data-activity','unknown');expect(screen.getByRole('button',{name:/AI Engine/})).toHaveAttribute('data-activity','unknown');
 });
 
-it.each(['unavailable', 'unresolved'])('does not mark saved pipeline LLM unused when usage is %s', kind=>{
- const uncertain={...catalog,state:kind==='unavailable'?'unavailable':'ready',agents:kind==='unresolved'?[{...catalog.agents[0],route:{kind:'unresolved'}}]:catalog.agents,pipelines:[{...catalog.pipelines[0],enabled:true,local_components:['stt','tts']}]};
+it.each(['unavailable', 'unresolved', 'pending apply'])('does not mark saved pipeline LLM unused when usage is %s', kind=>{
+ const uncertain={...catalog,state:kind==='unavailable'?'unavailable':'ready',agents:kind==='unresolved'?[{...catalog.agents[0],route:{kind:'unresolved'}}]:[catalog.agents[0]],pipelines:[{...catalog.pipelines[0],enabled:true,local_components:['stt','tts']}]};
  const data=snapshot([]);
- data.components.local_ai_server={...data.components.sessions,state:'ready',details:{runtime_mode:'minimal',models:{stt:{loaded:true},tts:{loaded:true},llm:{loaded:false}},pipeline_llm:{pipeline:'local_hybrid',provider:'native_llm',local:false,builtin_llm_needed:false}}};
+ data.components.local_ai_server={...data.components.sessions,state:'ready',details:{runtime_mode:'minimal',models:{stt:{loaded:true},tts:{loaded:true},llm:{loaded:false}},pipeline_llm:{pipeline:'local_hybrid',provider:'native_llm',local:false,builtin_llm_needed:kind==='pending apply'}}};
  mount({catalog:uncertain,snapshot:data});
  const llm=screen.getByRole('button',{name:/LLM Model name unavailable/});
  expect(llm).not.toHaveTextContent('Not used');

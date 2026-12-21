@@ -113,7 +113,7 @@ def test_local_ai_config_degraded_marks_component_degraded():
 def _minimal_mode_results(*, tts_loaded=True, runtime_mode="minimal"):
     results = _sample_results()
     results["health"]["ai_engine"]["details"]["pipelines"] = {
-        "local_hybrid_ollama": {"stt": "local_stt", "llm": "native_llm", "tts": "local_tts", "valid": True, "healthy": True, "failures": []},
+        "local_hybrid_ollama": {"stt": "local_stt", "llm": "native_llm", "tts": "local_tts", "uses_builtin_llm": False, "valid": True, "healthy": True, "failures": []},
     }
     local_details = results["health"]["local_ai_server"]["details"]
     local_details["config"] = {"runtime_mode": runtime_mode, "degraded": False, "startup_errors": {}}
@@ -163,7 +163,7 @@ def test_minimal_mode_still_warns_when_a_required_model_fails():
     assert full["local_ai_server"]["summary"] == "Local AI connected, 2/3 models loaded"
 
 
-def test_pipeline_llm_reports_its_own_check_and_provider_limits():
+def test_pipeline_llm_reports_saved_limits_without_runtime_errors():
     results = _minimal_mode_results()
     del results["config"]["pipelines"]["local_hybrid_ollama"]["options"]
     results["health"]["ai_engine"]["details"]["pipelines"]["local_hybrid_ollama"].update(
@@ -190,7 +190,7 @@ def _example_shaped_results(default):
     }
     results["config"] = {
         "default_provider": default,
-        "active_pipeline": "local_hybrid",
+        "active_pipeline": default,
         "providers": {
             "local": {"enabled": True, "ws_url": "ws://127.0.0.1:8765"},
             "openai": {"enabled": True, "api_key": "${OPENAI_API_KEY}", "chat_model": "gpt-example", "max_tokens": 150},
@@ -205,6 +205,11 @@ def _example_shaped_results(default):
     # consumers separately with catalog and saved config in agreement.
     for name, entry in results["config"]["pipelines"].items():
         entry["enabled"] = name == default
+        running = results["health"]["ai_engine"]["details"]["pipelines"]
+        if name != default:
+            del running[name]
+        else:
+            running[name]["uses_builtin_llm"] = name == "local_only"
     return results
 
 
@@ -1029,6 +1034,9 @@ def test_old_producer_degradation_is_normalized_only_when_optional_llm_is_the_so
     monkeypatch.setattr(live_status, "_read_topology_catalog", lambda: results["catalog"])
     hub = StatusHub()
     monkeypatch.setattr(live_status, "status_hub", hub)
+    asyncio.run(hub.upsert_components({"ai_engine": component(
+        state="ready", summary="Engine ready", details=results["health"]["ai_engine"]["details"],
+    )}))
     raw = {"state": "degraded", "summary": "Local AI degraded, 2/3 models loaded",
         "details": results["health"]["local_ai_server"]["details"],
         "metrics": {"models_loaded": 2, "models_total": 3, "runtime_mode": "minimal"}}
@@ -1056,3 +1064,43 @@ def test_missing_nondefault_catalog_entry_preserves_builtin_requirement(monkeypa
     for local in (live_status.normalize_probe_results(results)["local_ai_server"], _push_local(monkeypatch, results)):
         assert local["state"] == "degraded"
         assert local["details"]["pipeline_llm"]["builtin_llm_needed"] is True
+
+
+def test_unassigned_call_uses_active_pipeline_then_definition_order():
+    config = _example_shaped_results("local_hybrid")["config"]
+    config["pipelines"]["another"] = {"llm": "other_llm"}
+    config["providers"]["other_llm"] = {"type": "ollama", "model": "other"}
+    config["active_pipeline"] = "another"
+    assert live_status._default_pipeline_llm(config)["model"] == "other"
+    config.pop("active_pipeline")
+    config["default_provider"] = "another"
+    assert live_status._default_pipeline_llm(config)["pipeline"] == "local_hybrid"
+
+
+def test_unapplied_route_edit_does_not_clear_live_llm_requirement():
+    results = _minimal_mode_results()
+    local = live_status.normalize_probe_results(results)["local_ai_server"]
+    now = [0.0]
+    hub = StatusHub(stale_after_seconds=5, monotonic_clock=lambda: now[0])
+    engine = results["health"]["ai_engine"]["details"]
+    routes = engine["pipelines"]
+    routes["another"] = {"llm": "alias", "uses_builtin_llm": True}
+
+    def refresh():
+        return asyncio.run(hub.upsert_components({"ai_engine": component(
+            state="ready", summary="Engine ready", details=engine,
+        )}))["components"]["local_ai_server"]
+
+    assert asyncio.run(hub.upsert_components({"local_ai_server": local}))["components"]["local_ai_server"]["state"] == "degraded"
+    assert refresh()["details"]["pipeline_llm"]["builtin_llm_needed"] is True
+    routes["another"] = {"llm": "alias"}  # Older engine, no evidence.
+    assert refresh()["state"] == "degraded"
+    routes["another"]["uses_builtin_llm"] = False
+    assert refresh()["state"] == "ready"
+    now[0] += 6
+    stale = asyncio.run(hub.upsert_components({"local_ai_server": local}))["components"]["local_ai_server"]
+    assert stale["state"] == "degraded"
+    assert stale["freshness"] == "fresh"
+    now[0] += 1
+    assert refresh()["age_seconds"] == 1
+    assert refresh()["state"] == "ready"

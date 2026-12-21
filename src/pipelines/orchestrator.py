@@ -340,6 +340,7 @@ class PipelineOrchestrator:
             status[name] = {
                 "valid": True,
                 "healthy": bool(result.get("healthy", False)),
+                "uses_builtin_llm": result.get("uses_builtin_llm"),
                 "error": None,
                 "failures": list(result.get("failures", [])),
             }
@@ -376,6 +377,7 @@ class PipelineOrchestrator:
             current = self._pipeline_validation_results.get(name)
             if current is None:
                 continue  # Never infer cloud success without its startup observation.
+            uses_builtin_llm = current.get("uses_builtin_llm")
             local_adapters = {}
             build_failures = []
             for role in ("stt", "llm", "tts"):
@@ -388,14 +390,19 @@ class PipelineOrchestrator:
                 try:
                     adapter = self._build_component(key, options)
                 except Exception as exc:
+                    if role == "llm":
+                        uses_builtin_llm = None
                     build_failures.append(dict(component=role, key=key,
                                                error=f"Component unavailable: {type(exc).__name__}", details={}))
                     continue
+                if role == "llm":
+                    uses_builtin_llm = isinstance(adapter, LocalLLMAdapter)
                 if isinstance(adapter, (LocalSTTAdapter, LocalLLMAdapter, LocalTTSAdapter)):
                     local_adapters[role] = (key, options, adapter)
                 elif factory is not None:
                     self._background_nonlocal_factories[key] = identity
             if not local_adapters and not build_failures:
+                current["uses_builtin_llm"] = uses_builtin_llm
                 continue
             replaced_roles = set(local_adapters) | {failure["component"] for failure in build_failures}
             failures = [failure for failure in current.get("failures", [])
@@ -416,7 +423,8 @@ class PipelineOrchestrator:
                         failures.append(dict(component=role, key=key, error=result.get("error"), details={}))
                 except Exception as exc:
                     failures.append(dict(component=role, key=key, error=f"Local connectivity check failed: {type(exc).__name__}", details={}))
-            self._pipeline_validation_results[name] = dict(healthy=not failures, failures=failures)
+            self._pipeline_validation_results[name] = dict(
+                healthy=not failures, failures=failures, uses_builtin_llm=uses_builtin_llm)
             if not self._pipeline_validation_results.get(name, {}).get("healthy", False):
                 remaining += 1
         return remaining
@@ -2437,10 +2445,12 @@ class PipelineOrchestrator:
                 exc_info=True,
             )
         
-        # Validate LLM
+        # Classify the instantiated adapter, including aliases and retyped providers.
+        uses_builtin_llm = None
         try:
             llm_options = dict(options_map.get("llm", {}))
             llm_adapter = self._build_component(entry.llm, llm_options)
+            uses_builtin_llm = isinstance(llm_adapter, LocalLLMAdapter)
             result = await llm_adapter.validate_connectivity(llm_options)
             if not result.get("healthy"):
                 failures.append({
@@ -2511,7 +2521,7 @@ class PipelineOrchestrator:
                 components={"stt": entry.stt, "llm": entry.llm, "tts": entry.tts},
             )
         
-        return {"healthy": healthy, "failures": failures}
+        return {"healthy": healthy, "failures": failures, "uses_builtin_llm": uses_builtin_llm}
 
     def _build_resolution(
         self,

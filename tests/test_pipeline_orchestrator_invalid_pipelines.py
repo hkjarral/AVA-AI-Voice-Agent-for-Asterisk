@@ -272,3 +272,36 @@ async def test_background_shares_endpoint_pass_and_caches_cloud_classification(m
         assert await orchestrator.refresh_unhealthy_local_pipelines() == 0
     assert checks == ["ws://shared:8765"] * 2
     assert cloud_builds == ["local_llm"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("builtin", [True, False])
+async def test_runtime_adapter_reports_actual_llm_usage_through_refresh(monkeypatch, builtin):
+    from src.pipelines.local import LocalLLMAdapter
+
+    orchestrator = PipelineOrchestrator(_build_app_config_with_one_invalid_pipeline())
+    entry = SimpleNamespace(stt="a", llm="alias", tts="b", options={})
+    orchestrator.config.pipelines = {"route": entry}
+    orchestrator._started = True
+
+    class Cloud:
+        async def validate_connectivity(self, options):
+            return {"healthy": True}
+
+    class Builtin(Cloud, LocalLLMAdapter):
+        def __init__(self):
+            pass
+
+        def _compose_options(self, options):
+            return {"ws_url": "ws://local"}
+
+        async def _test_websocket_connection(self, url):
+            return {"healthy": True}
+
+    monkeypatch.setattr(orchestrator, "_build_component",
+                        lambda key, opts: Builtin() if key == "alias" and builtin else Cloud())
+    result = await orchestrator._validate_pipeline_connectivity("route", entry)
+    orchestrator._pipeline_validation_results = {"route": result}
+    assert orchestrator.pipeline_status()["route"]["uses_builtin_llm"] is builtin
+    await orchestrator.refresh_unhealthy_local_pipelines()
+    assert orchestrator.pipeline_status()["route"]["uses_builtin_llm"] is builtin

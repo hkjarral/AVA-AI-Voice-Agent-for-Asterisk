@@ -728,9 +728,11 @@ The `local_ai_server` runtime mode controls which components are preloaded at st
 
 Set explicitly in `.env` to override: `LOCAL_AI_MODE=full`
 
-In `minimal` mode the Admin UI treats the unloaded built-in LLM as unused only when topology is known and no enabled pipeline or local full Agent requires it. Unknown routes, unresolved components, or unavailable usage data keep its requirement unresolved; STT and TTS failures still matter. Check every enabled pipeline and local full Agent, including inherited/default routes, before choosing `minimal`.
+Before choosing `minimal`, check every enabled pipeline and local full Agent, including inherited routes. The stock `local_only` pipeline uses the built-in LLM. Remove unused routes or choose `full` for callers that need it. Speech recognition and synthesis must remain available in both modes.
 
-When the saved default pipeline selects another LLM (for example an OpenAI-compatible `llama-server` or Ollama), Models and Dashboard show its saved model, reply limit and context. These values do not verify which configuration the running engine uses or whether that LLM is ready. Keep `minimal` only when all local consumers are known not to need the built-in LLM. An enabled pipeline using `local_llm` (such as the stock `local_only` example), or a local full Agent, still requires it; disable unused consumers or use `full` when they need the built-in model.
+Models and Dashboard display saved LLM settings. For unassigned pipeline calls, `active_pipeline` takes precedence over definition order. A full-agent default stays separate. The saved settings do not confirm which model is running or whether it is ready.
+
+Admin clears the unloaded LLM warning in minimal mode only when the saved routes and a fresh engine snapshot both indicate that no pipeline needs the built-in LLM, and no enabled local full Agent requires it. Older engines, unresolved routes and unapplied edits can keep this warning visible. Apply the configuration and verify engine health. The periodic local connectivity check tests a WebSocket handshake. Model loading and cloud inference are separate checks.
 
 ---
 

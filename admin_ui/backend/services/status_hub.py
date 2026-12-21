@@ -43,6 +43,40 @@ def _overall_state(components: Dict[str, Component]) -> str:
     return "degraded"
 
 
+def _check_running_llm_usage(components: Dict[str, Component]) -> None:
+    """Qualify saved minimal-mode exemptions against this snapshot's running routes.
+
+    Work on the snapshot copy. A new engine observation or expiry must invalidate
+    the exemption without renewing the independent Local AI observation.
+    """
+    local = components.get("local_ai_server", {})
+    details = local.get("details") or {}
+    saved = details.get("pipeline_llm") if isinstance(details, dict) else None
+    if not isinstance(saved, dict) or saved.get("builtin_llm_needed") is not False or saved.get("local") is not False:
+        return
+    engine = components.get("ai_engine", {})
+    runtime = engine.get("details")
+    routes = runtime.get("pipelines") if isinstance(runtime, dict) else None
+    if (engine.get("freshness") == "fresh" and engine.get("state") in ("ready", "degraded")
+            and isinstance(routes, dict) and isinstance(saved.get("pipeline"), str)
+            and saved["pipeline"] in routes
+            and all(isinstance(row, dict) and row.get("uses_builtin_llm") is False
+                    for row in routes.values())):
+        return
+    saved["builtin_llm_needed"] = True
+    models = details.get("models")
+    if not isinstance(models, dict) or not isinstance(models.get("llm"), dict) or models["llm"].get("loaded") is True:
+        return
+    if local.get("state") == "ready":
+        local["state"] = "degraded"
+        local["summary"] = "Local AI built-in LLM unloaded, running routes may require it"
+    elif "built-in LLM off in minimal mode" in str(local.get("summary")):
+        local["summary"] = "Local AI built-in LLM unloaded, running routes may require it"
+    metrics = local.get("metrics")
+    if isinstance(metrics, dict) and "models_total" in metrics:
+        metrics["models_total"] = len(models)
+
+
 class StatusHub:
     """Small async-safe status registry with bounded subscriber queues."""
 
@@ -141,6 +175,7 @@ class StatusHub:
                 normalized["freshness"] = "fresh"
             components[name] = normalized
 
+        _check_running_llm_usage(components)
         snapshot: Snapshot = {
             "version": 1,
             "event_id": self._event_id,

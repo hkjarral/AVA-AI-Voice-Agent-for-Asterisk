@@ -194,9 +194,10 @@ def _default_pipeline_llm(config: Any, catalog: Any = None) -> dict | None:
     pipelines = config.get("pipelines") if isinstance(config.get("pipelines"), dict) else {}
     providers = config.get("providers") if isinstance(config.get("providers"), dict) else {}
     default = config.get("default_provider")
-    if isinstance(default, str) and default in providers and default not in pipelines:
+    if isinstance(default, str) and default not in pipelines and (default in providers or not config.get("active_pipeline")):
         return None  # The default route is a full agent, not a pipeline.
-    name = default if isinstance(default, str) and default in pipelines else config.get("active_pipeline")
+    # Normalization preserves active_pipeline, otherwise selects in definition order.
+    name = config.get("active_pipeline") or next(iter(pipelines), None)
     pipeline = pipelines.get(name) if isinstance(name, str) else None
     if isinstance(pipeline, str):
         pipeline = {"provider": pipeline}
