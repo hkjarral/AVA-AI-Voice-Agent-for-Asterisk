@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [8.0.3] - 2026-12-21
+
+### Security
+
+- Build the Admin and updater Docker Buildx and Compose plugins with `golang.org/x/net` v0.64.0 and verify both binaries for CVE-2026-97044 and CVE-2026-97047.
+
 ### Added
 
 - Offer Gemini Live 1 in Developer API fast mode and Deepgram Voice Agent's managed `gpt-6-luna` and `gpt-6.1-terra` models in Admin and YAML. Both new Deepgram models use `reasoning_mode: none` for sessions with function tools. Existing defaults and saved selections stay in place.
@@ -22,7 +28,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Show the saved default pipeline LLM and its limits in Admin. In minimal mode an unloaded built-in LLM alone no longer causes a warning when no enabled route needs it. Unknown usage, missing speech models and startup errors still warn (#995, #1047, thanks @olliemaller).
 - Keep modular pipeline calls answering after barge-in interrupts a playback drain, and retire interrupted filler and tool continuation turns. Thanks to @olliemaller (#1051).
 - Keep storage verification available on Docker hosts that cannot bind individual procfs Unix socket tables. The isolated helper retries startup once with read-only, nonrecursive daemon network metadata and verifies the same evidence.
-
 - Keep ownership and active-call checks available when Docker reports the same mounts in a different order during `agent prepare-8`. Thanks to @mohamed-younis-eg for isolating the cause (#1052).
 - Show the packaged Admin build, checkout, release lookup failures and CLI update results separately. Add an isolated Docker startup check to `agent doctor` and disable unsafe update actions when status is unavailable (#1043).
 - Correct the Vertex Gemini 2.5 Live retirement date to March 31, 2027 in the shared catalog and Admin UI. Document upcoming OpenAI and Fish Audio migrations without changing saved models.

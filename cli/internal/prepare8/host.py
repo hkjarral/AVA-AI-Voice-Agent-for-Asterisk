@@ -1045,7 +1045,7 @@ def main():
     parser=argparse.ArgumentParser(add_help=False)
     parser.add_argument('--project',required=True)
     parser.add_argument('--operation',choices=('report','admit','finish','target','runner'),required=True)
-    parser.add_argument('--target-ref',default='v8.0.2')
+    parser.add_argument('--target-ref',default='v8.0.3')
     parser.add_argument('--target-sha',default='')
     parser.add_argument('--cli-version',required=True)
     parser.add_argument('--mode',choices=('stable','main','advanced'),default='advanced')

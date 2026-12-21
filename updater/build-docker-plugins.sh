@@ -24,14 +24,15 @@ verify_dep() {
 
 buildx=github.com/docker/buildx
 source_tree "$buildx" v0.39.1 'h1:s4hM0MAtwEuEIVSHKkPpdo0gxP5FYzJc5/s65jVB2vc=' buildx
-go mod edit -require=github.com/moby/go-archive@v0.3.3
+go mod edit -require=github.com/moby/go-archive@v0.3.3 -require=golang.org/x/net@v0.64.0
 go build -mod=mod -trimpath -ldflags "-s -w -X $buildx/version.Package=$buildx -X $buildx/version.Version=v0.39.1 -X $buildx/version.Revision=334b63fe2bb0f0e89a8fd067704a0d113f57ec25" \
     -o /out/docker-buildx ./cmd/buildx
 verify_dep /out/docker-buildx github.com/moby/go-archive v0.3.3
+verify_dep /out/docker-buildx golang.org/x/net v0.64.0
 
 compose=github.com/docker/compose/v5
 source_tree "$compose" v5.8.1 'h1:b6Y695MqWVstDjC3QWbKq2N8Gd3Au8rt5+qMao00xD8=' compose
-go mod edit -require=golang.org/x/net@v0.62.0
+go mod edit -require=golang.org/x/net@v0.64.0
 go build -mod=mod -trimpath -tags e2e -ldflags "-s -w -X $compose/internal.Version=v5.8.1" \
     -o /out/docker-compose ./cmd
-verify_dep /out/docker-compose golang.org/x/net v0.62.0
+verify_dep /out/docker-compose golang.org/x/net v0.64.0
