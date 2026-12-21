@@ -499,7 +499,10 @@ const ModelsPage = () => {
         const observation = liveStatus.snapshot;
         const usable = !liveStatus.error && localAI && ['ready', 'degraded', 'error', 'unreachable'].includes(localAI.state);
         if (usable && observation) {
-            if (acceptedObservation.current && compareLiveObservations(observation, acceptedObservation.current) < 0) return;
+            if (acceptedObservation.current && compareLiveObservations(observation, acceptedObservation.current) < 0) {
+                if (localAI.freshness !== 'fresh' && !liveStatus.loading) void fetchActiveModels(true);
+                return;
+            }
             acceptedObservation.current = observation;
         }
         if (!usable || !applyLocalAILiveStatus(localAI)) {

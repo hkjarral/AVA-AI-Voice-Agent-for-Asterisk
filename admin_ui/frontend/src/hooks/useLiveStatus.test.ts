@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ageLiveSnapshot, parseSseMessages, useLiveStatus, type LiveStatusSnapshot } from './useLiveStatus';
+import { streamDeliveryAge, ageLiveSnapshot, parseSseMessages, useLiveStatus, type LiveStatusSnapshot } from './useLiveStatus';
 
 const auth = vi.hoisted(() => ({token: 'test-token' as string | null}));
 vi.mock('../auth/AuthContext', () => ({useAuth: () => auth}));
@@ -415,4 +415,15 @@ it('rejects a delayed older SSE frame and accepts a new backend epoch', async ()
     await act(async()=>{writer.enqueue(encoder.encode(`event: snapshot\ndata: ${JSON.stringify({...snapshot(0),generated_at:'2026-12-21T10:00:03Z'})}\n\n`));});
     await waitFor(()=>expect(view.result.current.snapshot?.event_id).toBe(0));
   } finally {view.unmount();}
+});
+
+it('deducts stream delay from usage evidence without comparing browser and server time', () => {
+    const http = {...snapshot(1), generated_at: '2026-12-21T10:00:00Z'};
+    const frame = {...snapshot(2), generated_at: '2026-12-21T10:00:03Z'};
+    frame.components.local_ai_server = {...frame.components.ai_engine, details: {pipeline_llm: {usage_valid_for_ms: 1000}}};
+    const age = streamDeliveryAge(http, frame, 5000);
+    expect(age).toBe(2000);
+    expect(ageLiveSnapshot(frame, 0, age).components.local_ai_server.details.pipeline_llm.usage_valid_for_ms).toBe(0);
+    expect(streamDeliveryAge(http, frame, 3500)).toBe(500);
+    expect(streamDeliveryAge(http, {...frame, generated_at: ''}, 3500)).toBe(Infinity);
 });

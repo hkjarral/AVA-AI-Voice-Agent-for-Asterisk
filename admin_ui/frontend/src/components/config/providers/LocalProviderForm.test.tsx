@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import axios from 'axios';
 import LocalProviderForm from './LocalProviderForm';
@@ -64,12 +64,17 @@ it.each(['live','fallback'])('rejects a superseded refresh from %s after a newer
  let liveReads=0,healthReads=0;
  const proof={runtime_mode:'minimal',models,pipeline_llm:{pipeline:'local_hybrid',provider:'native_llm',local:false,builtin_llm_needed:false,usage_valid_for_ms:30000}};
  vi.mocked(axios.get).mockImplementation(async (url:string)=>{
-  if(url==='/api/system/live-status')return ++liveReads===1?oldLive:{data:{components:{local_ai_server:{state:'ready',details:{runtime_mode:'minimal',models}}}}};
-  if(url==='/api/system/health')return ++healthReads===1?oldHealth:{data:{local_ai_server:{status:'connected',details:{models}}}};
+  if(url==='/api/system/live-status')return ++liveReads===2?oldLive:{data:{components:{local_ai_server:{state:'ready',details:{runtime_mode:'minimal',models}}}}};
+  if(url==='/api/system/health')return ++healthReads===2?oldHealth:{data:{local_ai_server:{status:'connected',details:{models}}}};
   return {data:{stt:{},tts:{},llm:[]}};
  });
  render(<MemoryRouter><LocalProviderForm config={{capabilities:['stt','llm','tts']}} onChange={vi.fn()}/></MemoryRouter>);
- await act(async()=>{await refresh();});
+ await act(async()=>{});
+ await act(async()=>{refresh(); refresh();});
+ expect(liveReads).toBe(2);
+ expect(healthReads).toBe(2);
+ await act(async()=>{fireEvent.click(screen.getByTitle('Refresh status'));});
+ expect(liveReads).toBe(3);
  intervals.mockRestore();
  expect(await screen.findByText('phi-3-mini.gguf')).toBeTruthy();
  await act(async()=>{

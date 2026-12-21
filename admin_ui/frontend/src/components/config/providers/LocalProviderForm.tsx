@@ -28,6 +28,7 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
     const [currentStatus, setCurrentStatus] = useState<any>(null);
     const [statusLoading, setStatusLoading] = useState(true);
     const statusRequest = useRef(0);
+    const statusPending = useRef(false);
     const installedKokoroVoices = Object.keys(modelCatalog.tts.find((model: any) => model.id === 'kokoro_82m')?.voice_files || {});
     const kokoroVoices = installedKokoroVoices.length ? installedKokoroVoices : KOKORO_VOICES.map(voice => voice.id);
     const kokoroDisplayedVoice = currentStatus?.kokoro?.voice || config.kokoro_voice || 'af_heart';
@@ -65,12 +66,13 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
 
     const fetchCurrentStatus = useCallback(async () => {
         const owner = ++statusRequest.current;
+        statusPending.current = true;
         const started = performance.now();
         setStatusLoading(true);
         try {
             const [liveStatusRes, healthRes] = await Promise.allSettled([
-                axios.get('/api/system/live-status'),
-                axios.get('/api/system/health'),
+                axios.get('/api/system/live-status', {timeout: 30000}),
+                axios.get('/api/system/health', {timeout: 30000}),
             ]);
             if (owner !== statusRequest.current) return;
             if (liveStatusRes.status === 'fulfilled') {
@@ -90,14 +92,19 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
             setCurrentStatus(null);
             console.error("Failed to fetch current status", err);
         } finally {
-            if (owner === statusRequest.current) setStatusLoading(false);
+            if (owner === statusRequest.current) {
+                statusPending.current = false;
+                setStatusLoading(false);
+            }
         }
     }, []);
 
     // Fetch status on mount and every 15s to stay fresh
     useEffect(() => {
         fetchCurrentStatus();
-        const interval = setInterval(fetchCurrentStatus, 15000);
+        const interval = setInterval(() => {
+            if (!statusPending.current) void fetchCurrentStatus();
+        }, 15000);
         return () => { ++statusRequest.current; clearInterval(interval); };
     }, [fetchCurrentStatus]);
 

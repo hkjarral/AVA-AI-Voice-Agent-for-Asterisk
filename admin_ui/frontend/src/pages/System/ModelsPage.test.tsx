@@ -420,6 +420,12 @@ describe('ModelsPage Local AI status', () => {
         liveStatusState.current.snapshot={...old,components:{...old.components,local_ai_server:{...old.components.local_ai_server,details:{...proof,pipeline_llm:{...proof.pipeline_llm,usage_valid_for_ms:29000}}}}};
         view.rerender(<MemoryRouter><ModelsPage/></MemoryRouter>);
         expect(screen.queryAllByText('Not used')).toHaveLength(0);
+        const reads = () => vi.mocked(axios.get).mock.calls.filter(([url]) => url === '/api/system/health').length;
+        const before = reads();
+        liveStatusState.current.snapshot = {...old, components: {local_ai_server: {...old.components.local_ai_server, freshness: 'stale'}}};
+        view.rerender(<MemoryRouter><ModelsPage/></MemoryRouter>);
+        await waitFor(() => expect(reads()).toBeGreaterThan(before));
+        expect(screen.queryAllByText('Not used')).toHaveLength(0);
         liveStatusState.current.snapshot={...old,event_id:0,generated_at:new Date(Date.now()+1000).toISOString(),observed_at_monotonic_ms:performance.now()};
         view.rerender(<MemoryRouter><ModelsPage/></MemoryRouter>);
         await waitFor(()=>expect(screen.getAllByText('Not used').length).toBeGreaterThan(0));
