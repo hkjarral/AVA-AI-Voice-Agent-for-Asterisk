@@ -32,12 +32,19 @@ jobs:
           docker pull python:3.8.20-slim-bookworm
           pid="$(systemctl show --value -p MainPID docker)"
           [[ "$pid" =~ ^[1-9][0-9]+$ ]]
-          for metadata in "/proc/$pid/net/unix" "/proc/$pid/task/$pid/net/unix" "/proc/1/net/unix" "/proc/sys/kernel/random/boot_id" "/proc/$pid/mountinfo"; do
-            echo "Checking $metadata"
-            sudo test -f "$metadata"
+          for variant in single nonrecursive net; do
+            source="/proc/$pid/net/unix"
+            target=/external/dockerd/net-unix
+            option=''
+            case "$variant" in
+              single) ;;
+              nonrecursive) option=',bind-recursive=disabled' ;;
+              net) source="/proc/$pid/net"; target=/external/dockerd/net; option=',bind-recursive=disabled' ;;
+            esac
+            echo "Checking $variant"
             docker run --rm --network none --read-only --cap-drop ALL --security-opt=no-new-privileges \
-              --mount "type=bind,src=$metadata,dst=/external/dockerd/net-unix,readonly" \
-              --entrypoint python3 python:3.8.20-slim-bookworm -I -S -c 'assert open("/external/dockerd/net-unix", "rb").read(1)' || echo "Observation unavailable ($?)"
+              --mount "type=bind,src=$source,dst=$target,readonly$option" \
+              --entrypoint python3 python:3.8.20-slim-bookworm -I -S -c 'import os; assert open("/external/dockerd/net/unix" if os.path.isdir("/external/dockerd/net") else "/external/dockerd/net-unix","rb").read(1)' || echo "Observation unavailable ($?)"
           done
 
   changes:
