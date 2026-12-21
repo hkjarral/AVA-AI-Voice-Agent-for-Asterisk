@@ -32,7 +32,7 @@ export function callStateLabel(call:RuntimeCall) {
     const states:Record<string,string>={greeting:'Greeting caller',listening:'Listening',processing:'Preparing a reply',speaking:'Speaking'};
     return states[call.conversation_state]??(['initializing','external_media_created','websocket_media_connected'].includes(call.status)?'Connecting':'In progress');
 }
-type LocalComponent={state:string;details:{pipeline_llm?:{builtin_llm_needed?:boolean}|null;models?:Partial<Record<ModelRole,{loaded?:boolean}>>;runtime_mode?:string|null}};
+type LocalComponent={state:string;details:{pipeline_llm?:{builtin_llm_needed?:boolean;usage_valid_for_ms?:number}|null;models?:Partial<Record<ModelRole,{loaded?:boolean}>>;runtime_mode?:string|null}};
 export function localRuntimeHealth(catalog:TopologyCatalog,calls:RuntimeCall[],component?:LocalComponent,unidentifiedCalls=0) {
     const needed=new Set<ModelRole>();
     let usageKnown=catalog.state==='ready'&&unidentifiedCalls===0;
@@ -49,6 +49,8 @@ export function localRuntimeHealth(catalog:TopologyCatalog,calls:RuntimeCall[],c
         for (const role of localCallRoles(call)) needed.add(role);
     }
     if(component?.details?.pipeline_llm?.builtin_llm_needed===true&&!needed.has('llm'))usageKnown=false;
+    const usage=component?.details?.pipeline_llm;
+    if(usage?.builtin_llm_needed===false&&!(typeof usage.usage_valid_for_ms==='number'&&Number.isFinite(usage.usage_valid_for_ms)&&usage.usage_valid_for_ms>0)){usageKnown=false;needed.add('llm');}
     const required=MODEL_ROLES.filter(role=>needed.has(role));
     const models=component?.details?.models;
     const offline=['error','unreachable'].includes(component?.state??'');

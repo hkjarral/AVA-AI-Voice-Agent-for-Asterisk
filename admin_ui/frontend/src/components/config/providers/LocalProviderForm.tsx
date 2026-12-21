@@ -6,7 +6,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
 import { Link } from 'react-router-dom';
 import { AlertCircle, RefreshCw } from 'lucide-react';
-import { localAIStatusFromLiveSnapshot, savedPipelineLLM, pipelineLLMLimits } from '../../../utils/liveStatus';
+import { localAIStatusFromLiveSnapshot, savedPipelineLLM, pipelineLLMLimits, useExpiringPipelineLLM } from '../../../utils/liveStatus';
 import { KOKORO_LANGUAGE_OPTIONS, KOKORO_VOICES } from '../../../config/kokoroVoices';
 
 interface LocalProviderFormProps {
@@ -77,7 +77,7 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                 }
             }
             if (healthRes.status === 'fulfilled' && healthRes.value.data?.local_ai_server?.status === 'connected') {
-                setCurrentStatus(healthRes.value.data.local_ai_server.details);
+                setCurrentStatus({...healthRes.value.data.local_ai_server.details, pipeline_llm: null});
             } else {
                 setCurrentStatus(null);
             }
@@ -122,7 +122,7 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
 
     const name = (config?.name || '').toLowerCase();
     const caps = config?.capabilities || [];
-    const pipelineLLM = savedPipelineLLM(currentStatus);
+    const pipelineLLM = useExpiringPipelineLLM(savedPipelineLLM(currentStatus));
     const isFullAgent = (caps.includes('stt') && caps.includes('llm') && caps.includes('tts'));
 
     // For modular providers, detect role by name or capability

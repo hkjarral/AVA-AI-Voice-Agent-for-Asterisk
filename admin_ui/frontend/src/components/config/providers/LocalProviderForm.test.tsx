@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import axios from 'axios';
 import LocalProviderForm from './LocalProviderForm';
@@ -12,13 +12,13 @@ const models = { stt: { loaded: true, path: '/app/models/stt/whisper' }, llm: { 
 
 function show(details: Record<string, unknown>) {
   vi.mocked(axios.get).mockImplementation(async (url: string) => ({ data: url === '/api/system/live-status'
-    ? { components: { local_ai_server: { state: 'ready', freshness: 'fresh', details } } }
+    ? { generated_at: new Date().toISOString(), components: { local_ai_server: { state: 'ready', freshness: 'fresh', details } } }
     : url.includes('/models') ? { stt: {}, tts: {}, llm: [] } : {} }));
   render(<MemoryRouter><LocalProviderForm config={{ capabilities: ['stt', 'llm', 'tts'] }} onChange={vi.fn()} /></MemoryRouter>);
 }
 
 it('shows the pipeline LLM and its limits instead of the unused built-in LLM in minimal mode', async () => {
-  show({ runtime_mode: 'minimal', models, pipeline_llm: { pipeline: 'local_hybrid', provider: 'native_llm', local: false, model: 'big-model', max_tokens: 200, context: null, builtin_llm_needed: false } });
+  show({ runtime_mode: 'minimal', models, pipeline_llm: { pipeline: 'local_hybrid', provider: 'native_llm', local: false, model: 'big-model', max_tokens: 200, context: null, builtin_llm_needed: false, usage_valid_for_ms: 30000 } });
   expect(await screen.findByText('native_llm')).toBeTruthy();
   expect(screen.getByText('Pipeline: local_hybrid')).toBeTruthy();
   expect(screen.getByText('big-model · max 200 tokens · context is set on the LLM server')).toBeTruthy();
@@ -32,7 +32,24 @@ it('keeps the built-in LLM row when another enabled pipeline needs it', async ()
 });
 
 it('keeps the built-in LLM row in full mode', async () => {
-  show({ runtime_mode: 'full', models, pipeline_llm: { pipeline: 'local_hybrid', provider: 'native_llm', local: false, builtin_llm_needed: false } });
+  show({ runtime_mode: 'full', models, pipeline_llm: { pipeline: 'local_hybrid', provider: 'native_llm', local: false, builtin_llm_needed: false, usage_valid_for_ms: 30000 } });
   expect(await screen.findByText('phi-3-mini.gguf')).toBeTruthy();
   expect(screen.queryByText('Pipeline: local_hybrid')).toBeNull();
+});
+
+it('expires the unused LLM claim without fetching again', async () => {
+  show({ runtime_mode: 'minimal', models, pipeline_llm: { pipeline: 'local_hybrid', provider: 'native_llm', local: false, builtin_llm_needed: false, usage_valid_for_ms: 150 } });
+  expect(await screen.findByText('native_llm')).toBeTruthy();
+  const requests = vi.mocked(axios.get).mock.calls.length;
+  await waitFor(() => expect(screen.queryByText('native_llm')).toBeNull());
+  expect(screen.getByText('phi-3-mini.gguf')).toBeTruthy();
+  expect(vi.mocked(axios.get).mock.calls.length).toBe(requests);
+});
+
+it('does not accept an exemption copied into legacy health fallback', async () => {
+  const details={runtime_mode:'minimal',models,pipeline_llm:{pipeline:'local_hybrid',provider:'native_llm',local:false,builtin_llm_needed:false,usage_valid_for_ms:30000}};
+  vi.mocked(axios.get).mockImplementation(async (url: string) => ({data:url==='/api/system/live-status'?{}:url==='/api/system/health'?{local_ai_server:{status:'connected',details}}:{stt:{},tts:{},llm:[]}}));
+  render(<MemoryRouter><LocalProviderForm config={{capabilities:['stt','llm','tts']}} onChange={vi.fn()}/></MemoryRouter>);
+  expect(await screen.findByText('phi-3-mini.gguf')).toBeTruthy();
+  expect(screen.queryByText('native_llm')).toBeNull();
 });

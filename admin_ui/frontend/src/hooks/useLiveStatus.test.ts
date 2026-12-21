@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { parseSseMessages, useLiveStatus, type LiveStatusSnapshot } from './useLiveStatus';
+import { ageLiveSnapshot, parseSseMessages, useLiveStatus, type LiveStatusSnapshot } from './useLiveStatus';
 
 const auth = vi.hoisted(() => ({token: 'test-token' as string | null}));
 vi.mock('../auth/AuthContext', () => ({useAuth: () => auth}));
@@ -388,4 +388,15 @@ describe('useLiveStatus', () => {
 
     unmount();
   });
+});
+
+it('ages usage proof in both component aliases without changing unrelated observation age', () => {
+  const value = snapshot(1);
+  value.components.local_ai_server = {...value.components.ai_engine, details: {pipeline_llm: {builtin_llm_needed: false, usage_valid_for_ms: 1000}}};
+  const delayed = ageLiveSnapshot(value, 0, 500);
+  expect(delayed.components.local_ai_server.details.pipeline_llm.usage_valid_for_ms).toBe(500);
+  expect(delayed.components.ai_engine.freshness).toBe(value.components.ai_engine.freshness);
+  const expired = ageLiveSnapshot(delayed, 500);
+  expect(expired.local_ai_server?.details.pipeline_llm.usage_valid_for_ms).toBe(0);
+  expect(value.components.local_ai_server.details.pipeline_llm.usage_valid_for_ms).toBe(1000);
 });

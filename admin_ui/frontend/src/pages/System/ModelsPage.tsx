@@ -15,7 +15,7 @@ import { formatBytes, relativeTime } from './systemFormat';
 import HelpTooltip from '../../components/ui/HelpTooltip';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import { useLiveStatus, type LiveStatusComponent } from '../../hooks/useLiveStatus';
-import { savedPipelineLLM, pipelineLLMLimits, type PipelineLLM } from '../../utils/liveStatus';
+import { agePipelineUsage, savedPipelineLLM, pipelineLLMLimits, useExpiringPipelineLLM, type PipelineLLM } from '../../utils/liveStatus';
 import { RebuildBackendDialog } from '../../components/models/RebuildBackendDialog';
 import { CustomModelsPanel } from '../../components/models/CustomModelsPanel';
 import axios from 'axios';
@@ -179,7 +179,8 @@ const ModelsPage = () => {
     const [forceIncompatibleApply, setForceIncompatibleApply] = useState(false);
     const [runtimeGpu, setRuntimeGpu] = useState<RuntimeGpuStatus | null>(null);
     const [runtimeMode, setRuntimeMode] = useState<string | null>(null);
-    const [pipelineLLM, setPipelineLLM] = useState<PipelineLLM | null>(null);
+    const [pipelineLLMObservation, setPipelineLLM] = useState<PipelineLLM | null>(null);
+    const pipelineLLM = useExpiringPipelineLLM(pipelineLLMObservation);
     const [applyProgress, setApplyProgress] = useState<ApplyProgressState | null>(null);
     const [checkedAt, setCheckedAt] = useState<number | null>(null);
     const [catalogFit, setCatalogFit] = useState<CatalogFit | null>(null);
@@ -372,20 +373,22 @@ const ModelsPage = () => {
         const current = latestLive.current;
         const currentComponent = current.snapshot?.components?.local_ai_server || current.snapshot?.local_ai_server;
         const httpSnapshot = liveStatusRes.status === 'fulfilled' ? liveStatusRes.value.data : null;
+        const generated = Date.parse(httpSnapshot?.generated_at);
+        const rawComponent = httpSnapshot?.components?.local_ai_server || httpSnapshot?.local_ai_server;
+        const httpComponent = rawComponent ? {...rawComponent, details: agePipelineUsage(rawComponent.details || {}, Number.isFinite(generated) ? Math.max(0, Date.now() - generated) : Infinity)} : null;
         // Select the newest usable component before checking freshness. If that
         // observation is stale, use health rather than resurrecting an older snapshot.
         const streamHasStatus = !!currentComponent &&
             ['ready', 'degraded', 'error', 'unreachable'].includes(currentComponent.state);
         const useStream = current.usable && streamHasStatus &&
             (current.snapshot?.event_id ?? -1) >= (httpSnapshot?.event_id ?? -1);
-        const component = useStream ? currentComponent :
-            httpSnapshot?.components?.local_ai_server || httpSnapshot?.local_ai_server;
+        const component = useStream ? currentComponent : httpComponent;
         const hydratedFromStatus = applyLocalAILiveStatus(component);
 
         if (!hydratedFromStatus && healthRes.status === 'fulfilled') {
             const localAI = healthRes.value.data?.local_ai_server;
             if (localAI?.status === 'connected') {
-                hydrateLocalAIStatus(localAI.details || {}, 'connected');
+                hydrateLocalAIStatus({...localAI.details, pipeline_llm: null}, 'connected');
             } else {
                 setServerStatus('error');
                 setRuntimeGpu(null);
