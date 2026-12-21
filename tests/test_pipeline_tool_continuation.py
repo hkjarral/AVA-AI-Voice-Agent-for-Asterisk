@@ -1266,12 +1266,16 @@ async def test_only_blocked_hangup_allows_one_answer_without_tools(monkeypatch, 
 @pytest.mark.parametrize("verified", [False, True])
 async def test_interrupted_drain_retires_only_old_turn_and_worker_answers_next(monkeypatch, filler, verified):
     interrupted = False
+    ended = 123456.0
 
     async def drain(engine, session):
         nonlocal interrupted
         if not interrupted:
             interrupted = True
             session.pipeline_speech_generation += 1
+            session.tts_ended_ts = ended
+            if filler:
+                session.conversation_history.append({"role": "assistant", "content": "Deferred announcement."})
             return False
         return None
 
@@ -1289,6 +1293,11 @@ async def test_interrupted_drain_retires_only_old_turn_and_worker_answers_next(m
     )
     try:
         assert interrupted
+        if filler:
+            assert session.tts_ended_ts == ended
+            assert [m["content"] for m in session.conversation_history] == ["Deferred announcement.", "My PIN is ready"]
+            caller_entries = [m for m in session.transcript.slice()["messages"] if m["role"] == "caller"]
+            assert [m["text"] for m in caller_entries] == ["My PIN is ready"]
         assert len(llm.requests) == (0 if filler else 2)
         assert len(pin.calls) == (0 if filler else 1)
         assert read.calls == []
@@ -1297,6 +1306,9 @@ async def test_interrupted_drain_retires_only_old_turn_and_worker_answers_next(m
         await asyncio.sleep(1.0)
         assert len(llm.requests) == (1 if filler else 4)
         assert engine.spoken
+        if filler:
+            assert sum(m.get("content") == "My PIN is ready" for m in session.conversation_history) == 1
+            assert any(m.get("content") == "My PIN is ready" for m in llm.requests[0]["context"]["prior_messages"])
         assert len(pin.calls) == (0 if filler else 1)
         assert len(read.calls) == (0 if filler else 1)
     finally:
@@ -1397,4 +1409,29 @@ async def test_ari_keypad_during_prompt_queues_one_reply_and_cleanup_retires_tim
         assert len(llm.requests) == 4
     finally:
         release.set()
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retired", ["cleanup", "replaced"])
+async def test_interrupted_filler_does_not_write_retired_call_history_or_guard(monkeypatch, retired):
+    async def drain(engine, session):
+        session.tts_ended_ts = 123456.0
+        session.pipeline_speech_generation += 1
+        if retired == "cleanup":
+            session.cleanup_in_progress = True
+        else:
+            replacement = CallSession(call_id=CALL, caller_channel_id=CALL)
+            await engine.session_store.upsert_call(replacement)
+        return False
+
+    llm = _ScriptedLLM(LLMResponse(text="Must not run."))
+    engine, session = await _run(monkeypatch, llm, [], real_stream=True, filler=True, drain_hook=drain)
+    try:
+        assert llm.requests == []
+        assert session.tts_ended_ts == 123456.0
+        assert session.conversation_history == []
+        current = await engine.session_store.get_by_call_id(CALL)
+        assert current.conversation_history == []
+    finally:
         await engine._cleanup_call(CALL)

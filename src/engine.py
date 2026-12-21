@@ -21511,7 +21511,8 @@ class Engine:
                                     # protection mechanism intact for future TTS emissions.
                                     _post_guard = getattr(self.config, "barge_in", None)
                                     _post_ms = getattr(_post_guard, "post_tts_end_protection_ms", 250) if _post_guard else 250
-                                    session.tts_ended_ts = time.time() - (_post_ms / 1000.0) - 0.01
+                                    if continuation_current("pipeline-filler-guard"):
+                                        session.tts_ended_ts = time.time() - (_post_ms / 1000.0) - 0.01
                                 if _old_pn is not None:
                                     self._assign_session_provider(session, _old_pn)
                             except Exception:
@@ -21521,6 +21522,14 @@ class Engine:
                                 except Exception:
                                     pass
                             if _filler_interrupted:
+                                # Retain context, never requeue the stale request (which could
+                                # replay tools). Merge announcements added while filler drained.
+                                # No await between ownership validation and the history update.
+                                if (self.session_store.is_current_call(session)
+                                        and self._pipeline_output_allowed(call_id, session, stage="filler-retired-history")):
+                                    conversation_history = list(session.conversation_history or [])
+                                    append_history(session, "user", transcript_text, history=conversation_history)
+                                    session.conversation_history = list(conversation_history)
                                 return
 
                     # ── Streaming overlap: LLM tokens → sentence split → TTS ──
