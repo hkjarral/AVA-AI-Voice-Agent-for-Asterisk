@@ -323,6 +323,7 @@ async def test_openai_llm_stream_leaves_non_in_call_tools_out_of_the_request():
     ("model", "phase", "effort"),
     [
         ("gpt-6.2-mini", ToolPhase.POST_CALL, "low"),
+        ("gpt-6.2-mini", ToolPhase.PRE_CALL, "low"),
         ("gpt-6-luna", ToolPhase.POST_CALL, "low"),
         ("gpt-6-luna", ToolPhase.IN_CALL, "none"),
     ],
@@ -437,13 +438,24 @@ async def _stream_tool_calls(tool_call_deltas):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("arguments", ["", "null", "[]", "{not json"])
+@pytest.mark.parametrize("arguments", ["", "  ", None, "null", {}])
 async def test_openai_llm_stream_tool_call_parameters_are_always_a_dict(arguments):
     calls = await _stream_tool_calls(
         [[{"index": 0, "id": "call_1", "function": {"name": "hangup_call", "arguments": arguments}}]]
     )
 
     assert [call["parameters"] for call in calls] == [{}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", ["[]", "{not json", "false", "123", [], [1], False, 0, 1])
+async def test_openai_stream_invalid_arguments_do_not_run_or_break_another_tool(invalid):
+    calls = await _stream_tool_calls([
+        [{"index": 0, "id": "bad", "function": {"name": "hangup_call", "arguments": invalid}},
+         {"index": 1, "id": "good", "function": {"name": "lookup", "arguments": '{"ext":'}}],
+        [{"index": 1, "function": {"arguments": '"100"}'}}],
+    ])
+    assert [(c["id"], c["parameters"]) for c in calls] == [("good", {"ext": "100"})]
 
 
 @pytest.mark.asyncio
@@ -827,3 +839,65 @@ async def test_speech_retry_respects_native_retirement(monkeypatch, host, day, m
     with pytest.raises(RuntimeError, match="OpenAI TTS request failed"):
         _ = [chunk async for chunk in adapter.synthesize("test", "Hello", {})]
     assert [(r["url"], r["json"]["model"]) for r in session.requests] == [(url, m) for m in models]
+
+
+@pytest.mark.asyncio
+async def test_prefill_ignores_disabled_unknown_and_out_of_call_tools():
+    session = _FakeSession(b"{}")
+    adapter = _prefill_adapter(session, True, base_url="https://api.openai.com/v1")
+    disabled = _tool_with_phase("off", ToolPhase.IN_CALL)
+    disabled.is_enabled = False
+    registry = MagicMock()
+    registry.get.side_effect = {"off": disabled, "after": _tool_with_phase("after", ToolPhase.POST_CALL)}.get
+    adapter.bind_tool_registry(registry)
+    await adapter.start()
+    options = {"tools": ["missing", "after", "off"], "chat_model": "gpt-6.2-mini", "reasoning_effort": "low"}
+    await adapter._prefill_prompt("prefill", adapter._compose_options(options))
+    payload = session.requests[0]["json"]
+    assert "tools" not in payload and "tool_choice" not in payload
+    assert payload["reasoning_effort"] == "low"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["generate", "stream", "assistant"])
+async def test_openai_62_rejects_real_tool_schemas_before_sending(path):
+    session = _FakeSession(b"{}")
+    adapter = _prefill_adapter(session, False, base_url="https://api.openai.com/v1")
+    registry = MagicMock()
+    registry.get.return_value = _tool_with_phase("lookup", ToolPhase.IN_CALL)
+    adapter.bind_tool_registry(registry)
+    await adapter.start()
+    opts = {"chat_model": "gpt-6.2-mini", "reasoning_effort": "low", "tools": ["lookup"]}
+    with pytest.raises(ValueError, match="Responses API"):
+        if path == "stream":
+            _ = [chunk async for chunk in adapter.generate_stream("call", "hello", {}, opts)]
+        elif path == "assistant":
+            turn = AssistantTurn([{"role": "user", "content": "hello"}], {"lookup": {"type": "function"}}, 512)
+            await adapter.generate("call", "", turn, {**opts, "tools": []})
+        else:
+            await adapter.generate("call", "hello", {}, opts)
+    assert not session.requests
+
+
+@pytest.mark.asyncio
+async def test_openai_luna_retry_without_tools_restores_reasoning():
+    class RetrySession(_FakeSession):
+        def post(self, url, **kwargs):
+            self.requests.append(kwargs["json"])
+            if len(self.requests) == 1:
+                return _FakeResponse(b"failed_generation", 400)
+            return _FakeResponse(b'{"choices":[{"message":{"content":"ok"}}]}')
+
+    session = RetrySession(b"")
+    adapter = _prefill_adapter(session, False, base_url="https://api.openai.com/v1")
+    registry = MagicMock()
+    registry.get.return_value = _tool_with_phase("lookup", ToolPhase.IN_CALL)
+    adapter.bind_tool_registry(registry)
+    await adapter.start()
+    await adapter.generate("call", "hello", {}, {
+        "chat_model": "gpt-6-luna", "tools": ["lookup"], "reasoning_effort": "low",
+    })
+    initial, retry = session.requests
+    assert initial["tools"] and initial["reasoning_effort"] == "none"
+    assert "tools" not in retry and "tool_choice" not in retry
+    assert retry["reasoning_effort"] == "low"

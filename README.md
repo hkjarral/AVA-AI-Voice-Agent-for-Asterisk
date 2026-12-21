@@ -266,7 +266,7 @@ context. All contributions still require appropriate testing and review.
 <td align="center"><a href="https://github.com/alceops"><img src="https://github.com/alceops.png" width="60" alt="alceops"><br><sub><b>Alce</b></sub></a><br>OpenAI Streaming Timeouts</td>
 <td align="center"><a href="https://github.com/Genmin"><img src="https://github.com/Genmin.png" width="60" alt="Genmin"><br><sub><b>Joey Roth</b></sub></a><br>OpenAI Tool-call Tests</td>
 <td align="center"><a href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/3053c616"><img src="https://img.shields.io/badge/contributor-Ivan%20Garcia-blue" alt="Ivan Garcia contributor badge"><br><sub><b>Ivan Garcia</b></sub></a><br>Azure STT/TTS, OpenAI GA Tools</td>
-<td align="center"><a href="https://github.com/pcbeingused33"><img src="https://github.com/pcbeingused33.png" width="60" alt="pcbeingused33"><br><sub><b>alexcastgonz</b></sub></a><br>Pipeline Tool Calls, Google/Ollama, CLI, Repeat Backups</td>
+<td align="center"><a href="https://github.com/pcbeingused33"><img src="https://github.com/pcbeingused33.png" width="60" alt="pcbeingused33"><br><sub><b>alexcastgonz</b></sub></a><br>OpenAI Pipeline Tools and Model Compatibility, Google/Ollama, CLI, Repeat Backups</td>
 <td align="center"><a href="https://github.com/lucamancusodev"><img src="https://github.com/lucamancusodev.png" width="60" alt="lucamancusodev"><br><sub><b>lucamancusodev</b></sub></a><br>Transfer Reports, Notification Requirements</td>
 </tr>
 <tr>

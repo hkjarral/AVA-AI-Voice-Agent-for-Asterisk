@@ -641,9 +641,9 @@ class OpenAILLMAdapter(LLMComponent):
                             and attempt < retries
                         ):
                             tools_stripped = True
-                            payload = dict(payload)
-                            payload.pop("tools", None)
-                            payload.pop("tool_choice", None)
+                            # Restore the configured reasoning effort when
+                            # retrying without the model's tool constraints.
+                            payload = self._build_chat_payload(transcript, context, merged, has_tools=False)
                             logger.warning(
                                 "Tool calling failed; retrying chat completion without tools",
                                 call_id=call_id,
@@ -873,8 +873,11 @@ class OpenAILLMAdapter(LLMComponent):
                                 arguments = func.get("arguments")
                                 if isinstance(arguments, dict):  # the whole object, not a piece of its JSON text
                                     arguments = json.dumps(arguments) if arguments else ""
-                                if arguments:
+                                if isinstance(arguments, str):
                                     entry["arguments"] += arguments
+                                elif arguments is not None:
+                                    # A list, scalar or boolean is not an empty call.
+                                    entry["invalid_arguments"] = True
                     except json.JSONDecodeError:
                         continue
 
@@ -884,8 +887,14 @@ class OpenAILLMAdapter(LLMComponent):
                     entry = _tool_call_accum[idx]
                     try:
                         params = parse_tool_call_arguments(entry["arguments"])
-                    except (json.JSONDecodeError, TypeError):
-                        params = {}
+                    except (ValueError, TypeError, RecursionError):
+                        entry["invalid_arguments"] = True
+                    if entry.get("invalid_arguments"):
+                        # Substituting {} here could execute a malformed hangup.
+                        # Keep independent, well-formed calls from this stream.
+                        self._finish_reason_by_call[call_id] = None
+                        logger.warning("Skipping invalid streamed tool arguments", call_id=call_id)
+                        continue
                     self._pending_tool_calls_by_call[call_id].append({
                         "id": entry["id"],
                         "name": entry["name"],
@@ -939,7 +948,7 @@ class OpenAILLMAdapter(LLMComponent):
         await self._ensure_session()
         assert self._session
         await self._await_prefill(call_id)
-        payload = self._build_chat_payload(transcript, context, merged)
+        payload = self._build_chat_payload(transcript, context, merged, has_tools=True)
         payload["tools"] = schemas
         payload["tool_choice"] = {"type": "function", "function": {"name": tool_name}}
         url = merged["chat_base_url"].rstrip("/") + "/chat/completions"
