@@ -21448,6 +21448,7 @@ class Engine:
                     _streaming_handled = False  # Set True when streaming overlap played audio + recorded history
                     _stream_retry = False
                     rejected_tool_call = False
+                    stream_result = None
                     # Leaked <tool_call>/<think> markup is kept out of TTS; bare "name {...}" is stripped only for these tools.
                     from src.tools.parser import StreamingMarkupFilter, StreamingSentenceBuffer, extract_text_without_tools
                     from src.tools.registry import ToolRegistry
@@ -21592,6 +21593,12 @@ class Engine:
                             policy_source=_overlap_source,
                             tools_configured=bool((llm_options or {}).get("tools")),
                         )
+                        # Timer-driven turns may overlap on one call. Give each
+                        # stream its own result, including while TTS drains.
+                        stream_result = (
+                            LLMResponse() if getattr(pipeline.llm_adapter, "supports_stream_result", False) is True
+                            else None
+                        )
                         sentences = StreamingSentenceBuffer()
                         streamed_chars = 0
                         markup_filter = StreamingMarkupFilter()
@@ -21701,6 +21708,7 @@ class Engine:
 
                             async for token in pipeline.llm_adapter.generate_stream(
                                 call_id, transcript_text, context_for_llm, llm_options,
+                                **({"stream_result": stream_result} if stream_result is not None else {}),
                             ):
                                 if token and not session.stage_events.seen_model_output:
                                     session.stage_events.mark("model_output_first", source="provider")
@@ -21774,12 +21782,20 @@ class Engine:
                             except Exception:
                                 pass
 
-                        _pending_tools = getattr(
-                            pipeline.llm_adapter, "_pending_tool_calls_by_call", {}
-                        ).pop(call_id, None)
-                        finish_reason = getattr(
-                            pipeline.llm_adapter, "_finish_reason_by_call", {}
-                        ).pop(call_id, None)
+                        if stream_result is not None:
+                            if not continuation_current("stream-result"):
+                                return
+                            _pending_tools = stream_result.tool_calls
+                            finish_reason = stream_result.metadata.get("finish_reason")
+                        else:
+                            # Preserve the original interface for older adapters.
+                            pending = getattr(pipeline.llm_adapter, "_pending_tool_calls_by_call", {})
+                            _pending_tools = pending.pop(call_id, None) if pending.get(call_id) else []
+                            finish_reason = None
+                            if streamed_chars and spoken_text.strip() and not _pending_tools:
+                                finish_reason = getattr(
+                                    pipeline.llm_adapter, "_finish_reason_by_call", {}
+                                ).pop(call_id, None)
                         # An attempted call with no executable arguments is not an
                         # omission. Neither recovery nor farewell may act on its behalf.
                         rejected_tool_call = finish_reason == "tool_calls" and not _pending_tools
@@ -22940,6 +22956,8 @@ class Engine:
 
                         dispatched = set()
                         for tool_call in tool_calls:
+                            if stream_result is not None and not continuation_current("stream-tool-dispatch"):
+                                return
                             name = tool_call.get("name")
                             args = tool_call.get("parameters") or {}
                             function_call_id = tool_call["id"]

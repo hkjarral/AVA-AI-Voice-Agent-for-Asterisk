@@ -11,6 +11,7 @@ import pytest
 from src.audio.resampler import convert_pcm16le_to_target_format
 from src.config import AppConfig, OpenAIProviderConfig
 from src.core.assistant_model import AssistantTurn
+from src.pipelines.base import LLMResponse
 from src.pipelines.openai import OpenAISTTAdapter, OpenAILLMAdapter, OpenAITTSAdapter
 from src.pipelines.orchestrator import PipelineOrchestrator
 from src.tools.base import ToolPhase
@@ -403,12 +404,13 @@ async def test_openai_llm_stream_timeout_returns_empty_for_serial_fallback():
     )
 
     await adapter.start()
-    chunks = [chunk async for chunk in adapter.generate_stream("call-1", "hello", {"system_prompt": "You are helpful."}, {})]
+    result = LLMResponse()
+    chunks = [chunk async for chunk in adapter.generate_stream("call-1", "hello", {"system_prompt": "You are helpful."}, {}, stream_result=result)]
 
     assert chunks == []
     assert fake_session.requests[0]["json"]["stream"] is True
     assert fake_session.requests[0]["timeout"] == 1.5
-    assert adapter._pending_tool_calls_by_call["call-1"] == []
+    assert result.tool_calls == []
 
 
 class _SSEStream:
@@ -424,6 +426,41 @@ class _SSEStream:
         return self._lines.pop(0)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newer_first", [False, True])
+@pytest.mark.parametrize("arguments", ["{", '{"query":"hours"}'])
+async def test_overlapping_streams_keep_same_call_results_separate(newer_first, arguments):
+    config = _build_app_config()
+    session = _FakeStreamingSession(_SSEStream([
+        {"choices": [{"delta": {"content": "<think>hidden</think>"}}]},
+        {"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "id": "old", "function": {"name": "lookup", "arguments": arguments}},
+        ]}}]},
+    ]))
+    adapter = OpenAILLMAdapter(
+        "openai_llm", config, OpenAIProviderConfig(**config.providers["openai"]),
+        {"use_realtime": False}, session_factory=lambda: session,
+    )
+    await adapter.start()
+    old, new = LLMResponse(), LLMResponse()
+    older = adapter.generate_stream("same", "hours", {}, {}, stream_result=old)
+    assert await anext(older) == "<think>hidden</think>"
+    session._content = _SSEStream([{"choices": [{
+        "delta": {"content": "I'll transfer you to sales."}, "finish_reason": "stop",
+    }]}])
+    newer = adapter.generate_stream("same", "sales", {}, {}, stream_result=new)
+    assert await anext(newer) == "I'll transfer you to sales."
+    for stream in ((newer, older) if newer_first else (older, newer)):
+        assert [chunk async for chunk in stream] == []
+    assert new.metadata["finish_reason"] == "stop"
+    assert new.tool_calls == []
+    if arguments == "{":
+        assert old.metadata["finish_reason"] == "tool_calls"
+        assert old.tool_calls == []
+    else:
+        assert [call["id"] for call in old.tool_calls] == ["old"]
+
+
 async def _stream_tool_calls(tool_call_deltas, *, rejected=False):
     app_config = _build_app_config()
     provider_config = OpenAIProviderConfig(**app_config.providers["openai"])
@@ -436,10 +473,11 @@ async def _stream_tool_calls(tool_call_deltas, *, rejected=False):
         session_factory=lambda: _FakeStreamingSession(_SSEStream(events)),
     )
     await adapter.start()
-    _ = [chunk async for chunk in adapter.generate_stream("call-1", "hello", {"system_prompt": "You are helpful."}, {})]
+    result = LLMResponse()
+    _ = [chunk async for chunk in adapter.generate_stream("call-1", "hello", {"system_prompt": "You are helpful."}, {}, stream_result=result)]
     if rejected:
-        assert adapter._finish_reason_by_call["call-1"] == "tool_calls"
-    return adapter._pending_tool_calls_by_call["call-1"]
+        assert result.metadata["finish_reason"] == "tool_calls"
+    return result.tool_calls
 
 
 @pytest.mark.asyncio

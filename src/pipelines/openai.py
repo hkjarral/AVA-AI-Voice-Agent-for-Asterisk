@@ -443,7 +443,7 @@ class OpenAILLMAdapter(LLMComponent):
     """# Milestone7: OpenAI LLM adapter supporting Chat Completions and Realtime."""
 
     supports_streaming = True
-    _pending_tool_calls_by_call: dict  # call_id -> list of tool calls
+    supports_stream_result = True
 
     def __init__(
         self,
@@ -461,9 +461,6 @@ class OpenAILLMAdapter(LLMComponent):
         self._session_factory = session_factory
         self._session: Optional[aiohttp.ClientSession] = None
         self._default_timeout = float(self._pipeline_defaults.get("response_timeout_sec", provider_config.response_timeout_sec))
-        self._pending_tool_calls_by_call: dict = {}
-        # call_id -> finish_reason of the last streamed response (None if the stream never said)
-        self._finish_reason_by_call: dict = {}
         # call_id -> background request that loads the system prompt into a self-hosted server's cache
         self._prefill_by_call: dict = {}
         self._prefill_warned: set = set()
@@ -784,17 +781,17 @@ class OpenAILLMAdapter(LLMComponent):
         transcript: str,
         context: Dict[str, Any],
         options: Dict[str, Any],
+        *,
+        stream_result: Optional[LLMResponse] = None,
     ) -> AsyncIterator[str]:
-        """Stream tokens from OpenAI Chat Completions API.
+        """Yield speech and write tool calls and completion status to this turn's result.
 
-        Tool calls detected in the stream are accumulated per-call in
-        ``self._pending_tool_calls_by_call[call_id]`` so the engine can
-        retrieve them after streaming completes (thread-safe for concurrent calls).
-
-        Falls back to non-streaming generate() for realtime transport mode.
+        Two timer-driven turns on the same call can overlap during playback.
+        Their results must stay independent, including on timeout or cancellation.
         """
-        self._pending_tool_calls_by_call[call_id] = []
-        self._finish_reason_by_call[call_id] = None
+        turn = stream_result if stream_result is not None else LLMResponse()
+        turn.tool_calls = []
+        turn.metadata = {"finish_reason": None}
         merged = self._compose_options(options)
         if not merged["api_key"]:
             raise RuntimeError("OpenAI LLM requires an API key")
@@ -844,7 +841,7 @@ class OpenAILLMAdapter(LLMComponent):
                         choices = chunk.get("choices", [])
                         if choices:
                             if choices[0].get("finish_reason"):
-                                self._finish_reason_by_call[call_id] = choices[0]["finish_reason"]
+                                turn.metadata["finish_reason"] = choices[0]["finish_reason"]
                             delta = choices[0].get("delta", {})
                             content = delta.get("content")
                             if content:
@@ -895,10 +892,10 @@ class OpenAILLMAdapter(LLMComponent):
                         # Substituting {} here could execute a malformed hangup.
                         # Keep independent, well-formed calls from this stream.
                         # Preserve the attempt even if no executable calls remain.
-                        self._finish_reason_by_call[call_id] = "tool_calls"
+                        turn.metadata["finish_reason"] = "tool_calls"
                         logger.warning("Skipping invalid streamed tool arguments", call_id=call_id)
                         continue
-                    self._pending_tool_calls_by_call[call_id].append({
+                    turn.tool_calls.append({
                         "id": entry["id"],
                         "name": entry["name"],
                         "parameters": params,
@@ -907,13 +904,13 @@ class OpenAILLMAdapter(LLMComponent):
                 logger.info(
                     "OpenAI streaming detected tool calls",
                     call_id=call_id,
-                    tool_count=len(self._pending_tool_calls_by_call[call_id]),
-                    tools=[tc["name"] for tc in self._pending_tool_calls_by_call[call_id]],
+                    tool_count=len(turn.tool_calls),
+                    tools=[tc["name"] for tc in turn.tool_calls],
                 )
 
         except asyncio.TimeoutError as e:
             if _tool_call_accum:
-                self._finish_reason_by_call[call_id] = None
+                turn.metadata["finish_reason"] = None
             logger.warning(
                 "OpenAI streaming timed out; falling back to serial path",
                 call_id=call_id,
@@ -922,7 +919,7 @@ class OpenAILLMAdapter(LLMComponent):
             )
         except aiohttp.ClientError as e:
             if _tool_call_accum:
-                self._finish_reason_by_call[call_id] = None
+                turn.metadata["finish_reason"] = None
             logger.error("OpenAI streaming connection error", call_id=call_id, error=str(e))
 
     async def recover_tool_call(

@@ -606,8 +606,9 @@ async def test_generate_stream_records_finish_reason():
     events = [{"choices": [{"delta": {"content": "hi"}}]}, {"choices": [{"delta": {}, "finish_reason": "stop"}]}]
     adapter = _adapter(_FakeStreamingSession(_SSEStream(events)))
     await adapter.start()
-    _ = [chunk async for chunk in adapter.generate_stream("c1", "hello", {"system_prompt": "x"}, {})]
-    assert adapter._finish_reason_by_call["c1"] == "stop"
+    result = LLMResponse()
+    _ = [chunk async for chunk in adapter.generate_stream("c1", "hello", {"system_prompt": "x"}, {}, stream_result=result)]
+    assert result.metadata["finish_reason"] == "stop"
 
 
 @pytest.mark.asyncio
@@ -1783,9 +1784,10 @@ async def test_timeout_after_a_tool_delta_clears_recovery_finish_reason():
     adapter = _adapter(_FakeStreamingSession(stream))
     adapter.bind_tool_registry(_blind_transfer_registry())
     await adapter.start()
-    assert [chunk async for chunk in adapter.generate_stream("c", ASK, {}, {"tools": TOOLS})] == [SHORT_REPLY]
-    assert adapter._finish_reason_by_call["c"] is None
-    assert adapter._pending_tool_calls_by_call["c"] == []
+    result = LLMResponse()
+    assert [chunk async for chunk in adapter.generate_stream("c", ASK, {}, {"tools": TOOLS}, stream_result=result)] == [SHORT_REPLY]
+    assert result.metadata["finish_reason"] is None
+    assert result.tool_calls == []
 
 
 def test_unicode_qualifiers_remain_part_of_the_exact_destination():

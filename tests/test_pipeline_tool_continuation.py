@@ -745,12 +745,13 @@ async def test_replaced_session_during_follow_up_never_receives_old_output(monke
 async def test_streamed_tool_only_turn_checks_ownership_before_first_follow_up_chunk(monkeypatch, interrupted):
     class StreamLLM(_ScriptedLLM):
         supports_streaming = True
+        supports_stream_result = True
 
-        async def generate_stream(self, call_id, transcript, context, options):
+        async def generate_stream(self, call_id, transcript, context, options, *, stream_result):
             # The adapter also uses this finish reason after dropping an
             # invalid sibling. The surviving call must keep its authority.
-            self._finish_reason_by_call = {call_id: "tool_calls"}
-            self._pending_tool_calls_by_call = {call_id: [_call("check_pin", "a")]}
+            stream_result.metadata["finish_reason"] = "tool_calls"
+            stream_result.tool_calls = [_call("check_pin", "a")]
             yield ""
 
     llm = StreamLLM(
@@ -763,7 +764,6 @@ async def test_streamed_tool_only_turn_checks_ownership_before_first_follow_up_c
         tts_options={"streaming_overlap": True}, real_stream=True,
     )
     try:
-        assert llm._pending_tool_calls_by_call == llm._finish_reason_by_call == {}
         assert len(llm.requests) == 2 and llm.requests[0]["options"]["tools"] == ALLOWED
         assert read.calls == [{}]
         assert engine.spoken == ([] if interrupted else [b"\x7f" * 160])
@@ -926,16 +926,48 @@ async def test_balanced_braces_allow_speech_before_the_next_token(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["completion", "playback"])
+async def test_interrupted_stream_cannot_dispatch_its_retained_call(monkeypatch, when):
+    tts = _TextTTS()
+
+    class StreamLLM(_ScriptedLLM):
+        supports_streaming = True
+        supports_stream_result = True
+
+        async def generate_stream(self, call_id, transcript, context, options, *, stream_result):
+            stream_result.tool_calls = [_call("check_pin", "a")]
+            stream_result.metadata["finish_reason"] = "tool_calls"
+            if when == "completion":
+                tts.session.barge_in_count += 1
+                yield ""
+            else:
+                asyncio.get_running_loop().call_later(0.1, setattr, tts.session, "barge_in_count", 1)
+                yield "Okay."
+
+    pin = _ok_pin()
+    llm = StreamLLM()
+    engine, session = await _run(
+        monkeypatch, llm, [pin], tts=tts, tts_options={"streaming_overlap": True},
+        real_stream=True, settle=0.7,
+    )
+    try:
+        assert session.barge_in_count == 1
+        assert pin.calls == [] and llm.requests == []
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["serial", "stream", "silent_stream"])
 async def test_rejected_tool_is_not_a_farewell_omission(monkeypatch, mode):
     farewell = "Thank you for calling. Goodbye!"
 
     class RejectedLLM(_ScriptedLLM):
         supports_streaming = mode != "serial"
+        supports_stream_result = True
 
-        async def generate_stream(self, call_id, transcript, context, options):
-            self._finish_reason_by_call = {call_id: "tool_calls"}
-            self._pending_tool_calls_by_call = {call_id: []}
+        async def generate_stream(self, call_id, transcript, context, options, *, stream_result):
+            stream_result.metadata["finish_reason"] = "tool_calls"
             if mode == "stream":
                 yield farewell
 
