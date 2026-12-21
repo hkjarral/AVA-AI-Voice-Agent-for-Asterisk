@@ -228,6 +228,27 @@ def resample_audio(
         except (TypeError, ValueError, IndexError):
             prev_last = None
 
+    if (
+        normalized_mode == "linear"
+        and source_rate == 8000
+        and target_rate == 16000
+        and prev_last is not None
+        and np.isfinite(prev_last)
+        and -32768 <= prev_last <= 32767
+    ):
+        # Match np.interp's subtraction then multiply/add order, including
+        # fractional legacy state, before the existing truncation to PCM16.
+        resampled = np.empty(n_out, dtype=np.float64)
+        resampled[1::2] = audio
+        previous = np.empty(n_in, dtype=np.float64)
+        previous[0] = prev_last
+        previous[1:] = audio[:-1]
+        resampled[0::2] = previous + (audio - previous) * 0.5
+        return (
+            np.clip(resampled, -32768, 32767).astype(np.int16).tobytes(),
+            (float(audio[-1]),),
+        )
+
     # Exact step between output samples in input-sample units.
     # For 2× upsampling (8 k→16 k): step = 0.5 exactly.
     step = float(n_in) / float(n_out)

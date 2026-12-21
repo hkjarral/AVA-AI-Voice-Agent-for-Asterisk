@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Avoid preparing provider per-frame DEBUG events when the effective logger level disables them; runtime logging changes remain effective. 
+- Specialize stateful linear PCM16 8 to 16 kHz interpolation while preserving first-frame and other conversion paths.
+
+- Avoid preparing provider per-frame DEBUG events when the effective logger level disables them; runtime logging changes remain effective.
 
 ## [8.0.3] - 2026-12-21
 
