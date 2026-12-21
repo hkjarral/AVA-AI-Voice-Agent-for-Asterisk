@@ -971,23 +971,28 @@ async def test_interrupted_stream_cannot_dispatch_its_retained_call(monkeypatch,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["serial", "stream", "silent_stream"])
+@pytest.mark.parametrize("mode", ["serial", "stream", "silent_stream", "mixed_stream", "mixed_serial"])
 async def test_rejected_tool_is_not_a_farewell_omission(monkeypatch, mode):
     farewell = "Thank you for calling. Goodbye!"
 
     class RejectedLLM(_ScriptedLLM):
-        supports_streaming = mode != "serial"
+        supports_streaming = not mode.endswith("serial")
         supports_stream_result = True
 
         async def generate_stream(self, call_id, transcript, context, options, *, stream_result):
             stream_result.metadata["finish_reason"] = "tool_calls"
-            if mode == "stream":
+            if mode == "mixed_stream":
+                stream_result.tool_calls = [_call("read_messages", "denied")]
+            if mode in ("stream", "mixed_stream"):
                 yield farewell
 
     fallback = AsyncMock()
     monkeypatch.setattr(Engine, "_is_pipeline_farewell_without_tool", staticmethod(lambda *_: True))
     monkeypatch.setattr(Engine, "_terminate_call_after_audio", fallback)
     reply = LLMResponse(text=farewell, metadata={"had_tool_calls": True})
+    if mode == "mixed_serial":
+        reply.tool_calls = [_call("read_messages", "denied")]
+        reply.metadata["rejected_tool_calls"] = True
     if mode == "silent_stream":
         reply = LLMResponse(text=farewell, tool_calls=[_call("hangup_call", "retry")])
     llm = RejectedLLM(reply)

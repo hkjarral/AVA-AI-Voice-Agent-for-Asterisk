@@ -383,6 +383,8 @@ async def test_new_speech_after_streamed_save_claim_preserves_only_eligible_reco
     )
     try:
         assert tts.texts == [SHORT_REPLY]
+        assert [(m["role"], m["content"]) for m in session.conversation_history
+                if m["role"] in {"user", "assistant"}] == [("user", caller), ("assistant", SHORT_REPLY)]
         assert llm.generated == 0
         assert llm.recovery_requests == [TOOL] * saves
         assert len(tool.calls) == saves

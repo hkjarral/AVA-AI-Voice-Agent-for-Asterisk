@@ -21451,7 +21451,7 @@ class Engine:
                     tool_calls = []
                     _streaming_handled = False  # Set True when streaming overlap played audio + recorded history
                     _stream_retry = False
-                    rejected_tool_call = False
+                    attempted_tool_call = False
                     stream_result = None
                     # Leaked <tool_call>/<think> markup is kept out of TTS; bare "name {...}" is stripped only for these tools.
                     from src.tools.parser import StreamingMarkupFilter, StreamingSentenceBuffer, extract_text_without_tools
@@ -21786,6 +21786,17 @@ class Engine:
                             except Exception:
                                 pass
 
+                        # Speech already delivered belongs to the original conversation
+                        # even when new input prevents another live action. Append to
+                        # current history, never overwrite a newer exchange with our copy.
+                        if streamed_chars and spoken_text.strip() and self.session_store.is_current_call(session):
+                            response_text = spoken_text.strip()
+                            _streaming_handled = True
+                            append_history(session, "user", transcript_text)
+                            append_history(session, "assistant", response_text)
+                            conversation_history = list(session.conversation_history)
+                            await self.session_store.upsert_call(session, require_current=True)
+
                         if stream_result is not None:
                             _pending_tools = stream_result.tool_calls
                             finish_reason = stream_result.metadata.get("finish_reason")
@@ -21814,18 +21825,12 @@ class Engine:
                                 finish_reason = getattr(
                                     pipeline.llm_adapter, "_finish_reason_by_call", {}
                                 ).pop(call_id, None)
-                        # An attempted call with no executable arguments is not an
-                        # omission. Neither recovery nor farewell may act on its behalf.
-                        rejected_tool_call = finish_reason == "tool_calls" and not _pending_tools
+                        # Preserve the attempt before authorization filters siblings.
+                        attempted_tool_call = bool(_pending_tools) or finish_reason == "tool_calls"
                         # A stream error clears the count so the serial retry still runs.
                         if streamed_chars and spoken_text.strip():
-                            response_text = spoken_text.strip()
-                            _streaming_handled = True
-                            append_history(session, "user", transcript_text, history=conversation_history)
-                            append_history(session, "assistant", response_text, history=conversation_history)
-                            session.conversation_history = list(conversation_history)
-                            await self.session_store.upsert_call(session)
-
+                            if not _streaming_handled:
+                                return
                             # Check for tool calls detected during streaming
                             if _pending_tools:
                                 logger.info(
@@ -21911,7 +21916,7 @@ class Engine:
                                     return
                                 elif recovery and recovery.get("stale"):
                                     return
-                                elif not rejected_tool_call and self._is_pipeline_farewell_without_tool(
+                                elif not attempted_tool_call and self._is_pipeline_farewell_without_tool(
                                     transcript_text,
                                     response_text,
                                     resolve_hangup_policy(tools_cfg),
@@ -21959,7 +21964,7 @@ class Engine:
                                 transcript_text,
                                 context_for_llm,  # Include conversation history
                                 {**(llm_options or {}), "tools": [], "tools_enabled": False}
-                                if rejected_tool_call else llm_options,
+                                if attempted_tool_call else llm_options,
                             )
                         except Exception as exc:
                             session.stage_events.error("reply_generated", exc)
@@ -21976,10 +21981,10 @@ class Engine:
                             response_text = (llm_result.text or "").strip()
                             tool_calls = llm_result.tool_calls
                             attempted = bool(tool_calls or (llm_result.metadata or {}).get("had_tool_calls"))
-                            if rejected_tool_call and attempted:
+                            if attempted_tool_call and attempted:
                                 # A text-only retry may not announce or execute another attempt.
                                 return
-                            rejected_tool_call = rejected_tool_call or (attempted and not tool_calls)
+                            attempted_tool_call = attempted_tool_call or attempted
                         else:
                             response_text = (str(llm_result) or "").strip()
                             tool_calls = []
@@ -21987,7 +21992,7 @@ class Engine:
                             response_text = clean_stream_reply(response_text)
 
                         if response_text and not tool_calls and isinstance(llm_result, LLMResponse):
-                            finish_reason = None if rejected_tool_call else (llm_result.metadata or {}).get("finish_reason")
+                            finish_reason = None if attempted_tool_call else (llm_result.metadata or {}).get("finish_reason")
                             recovery = await self._pipeline_transfer_recovery(
                                 call_id=call_id,
                                 session=session,
@@ -22409,7 +22414,7 @@ class Engine:
                                 except Exception:
                                     logger.error("Pipeline playback exception", call_id=call_id, exc_info=True)
 
-                    if response_text and not tool_calls and not rejected_tool_call:
+                    if response_text and not tool_calls and not attempted_tool_call:
                         tools_cfg = (
                             self._tool_config_for_session(session).get("tools") or {}
                         )
