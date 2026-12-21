@@ -212,12 +212,16 @@ def _default_pipeline_llm(config: Any, catalog: Any = None) -> dict | None:
     # Same lookup as the pipeline orchestrator: the full component key, then its prefix (openai_llm -> openai).
     prefix = key.rsplit("_", 1)[0]
     candidates = (key, prefix)
+    hydrated_kind = None
     if key in {"telnyx_llm", "telenyx_llm"}:
         # Both spellings share the hydrated factory unless an explicit typed
         # component later replaces it in _register_configured_llm_factories.
         explicit = providers.get(key)
-        if not isinstance(explicit, dict) or not explicit.get("type"):
+        if not isinstance(explicit, dict) or not str(explicit.get("type") or "").strip():
             candidates = ("telnyx_llm", "telenyx_llm", "telnyx", "telenyx")
+            hydrated_kind = "telnyx"
+    elif key == "minimax_llm" and not providers.get(key):
+        hydrated_kind = "minimax"
     resolved = next((k for k in candidates if isinstance(providers.get(k), dict)
                      and (providers[k] or key not in {"telnyx_llm", "telenyx_llm", "minimax_llm"})), None)
     if resolved is None:
@@ -228,7 +232,7 @@ def _default_pipeline_llm(config: Any, catalog: Any = None) -> dict | None:
     if provider.get("enabled") is False:
         return None
     # The orchestrator binds an untyped local_llm block to the built-in adapter and lower-cases explicit types.
-    kind = str(provider.get("type") or "").strip().lower() or prefix
+    kind = hydrated_kind or str(provider.get("type") or "").strip().lower() or prefix
     if kind not in {"local", "openai", "ollama", "google", "telnyx", "telenyx", "minimax"}:
         return None
     from src.utils.provider_catalog import provider_default

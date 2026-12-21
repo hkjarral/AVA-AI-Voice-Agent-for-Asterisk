@@ -411,7 +411,7 @@ class PipelineOrchestrator:
                         failed_cloud[role] = (adapter, options)
                     if factory is not None:
                         nonlocal_factories.add(identity)
-            if not local_adapters and not build_failures:
+            if not local_adapters and not build_failures and not failed_cloud:
                 current["uses_builtin_llm"] = uses_builtin_llm
                 continue
             replaced_roles = set(local_adapters) | {failure["component"] for failure in build_failures}
@@ -435,10 +435,11 @@ class PipelineOrchestrator:
                     failures.append(dict(component=role, key=key, error=f"Local connectivity check failed: {type(exc).__name__}", details={}))
             # Keep the original failure until the exact failed stage recovers.
             # Do not spend cloud requests while a local dependency is down.
-            if local_adapters and not any(f.get("component") in replaced_roles for f in failures):
+            if failed_cloud and not any(f.get("component") in replaced_roles for f in failures):
                 for role, (adapter, options) in failed_cloud.items():
                     try:
-                        result = await asyncio.wait_for(adapter.validate_connectivity(options), timeout=10.0)
+                        # Preserve the adapter's own startup validation deadline.
+                        result = await adapter.validate_connectivity(options)
                         if result.get("healthy") is True:
                             failures = [f for f in failures if f.get("component") != role]
                     except Exception:

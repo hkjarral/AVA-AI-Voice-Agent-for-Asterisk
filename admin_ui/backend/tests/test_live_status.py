@@ -1224,3 +1224,28 @@ async def test_delayed_direct_probe_cannot_restore_revoked_proof():
     now[0] += 1
     snapshot = await hub.upsert_components(data, engine_probe_started_at=hub.probe_clock())
     assert snapshot["components"]["local_ai_server"]["state"] == "ready"
+
+
+def test_alias_keeps_hydrated_type_when_sibling_is_retyped():
+    config = _minimal_mode_results()["config"]
+    pipeline = config["pipelines"]["local_hybrid_ollama"]
+    config["providers"] = {"telnyx_llm": {"type": "ollama", "model": "other", "chat_model": "telnyx"}}
+    pipeline.update(llm="telenyx_llm", options={})
+    assert live_status._default_pipeline_llm(config, _catalog())["model"] == "telnyx"
+    pipeline.update(llm="telnyx_llm")
+    assert live_status._default_pipeline_llm(config, _catalog())["model"] == "other"
+
+
+@pytest.mark.asyncio
+async def test_confirming_heartbeats_do_not_starve_direct_health_observations():
+    now = [1.0]
+    hub = StatusHub(monotonic_clock=lambda: now[0], stale_after_seconds=5)
+    data = live_status.normalize_probe_results(_minimal_mode_results())
+    pushed = {**data["ai_engine"], "source": "push"}
+    for _ in range(4):
+        started = hub.probe_clock()
+        now[0] += 1
+        await hub.upsert_components({"ai_engine": pushed})
+        now[0] += 1
+        snapshot = await hub.upsert_components(data, engine_probe_started_at=started)
+        assert snapshot["components"]["local_ai_server"]["state"] == "ready"

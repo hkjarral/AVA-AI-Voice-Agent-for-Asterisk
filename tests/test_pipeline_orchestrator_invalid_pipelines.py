@@ -354,3 +354,27 @@ async def test_mixed_route_retries_only_failed_cloud_stage_after_local_recovery(
     assert await orchestrator.refresh_unhealthy_local_pipelines() == 0
     assert await orchestrator.refresh_unhealthy_local_pipelines() == 0
     assert checks == ["cloud_llm", "cloud_llm"]
+
+
+@pytest.mark.asyncio
+async def test_retyped_local_alias_recovers_failed_startup_without_repeating_success(monkeypatch):
+    orchestrator = PipelineOrchestrator(_build_app_config_with_one_invalid_pipeline())
+    orchestrator.config.pipelines = {"mix": SimpleNamespace(stt="cloud_stt", llm="local_llm", tts="cloud_tts")}
+    orchestrator._started = True
+    failure = dict(component="llm", key="local_llm", error="unavailable")
+    orchestrator._pipeline_validation_results = {"mix": dict(healthy=False, failures=[failure])}
+    checks = []
+
+    class External:
+        def __init__(self, key):
+            self.key = key
+
+        async def validate_connectivity(self, options):
+            checks.append(self.key)
+            return {"healthy": True}
+
+    monkeypatch.setattr(orchestrator, "_build_component", lambda key, opts: External(key))
+    for _ in range(2):
+        assert await orchestrator.refresh_unhealthy_local_pipelines() == 0
+        assert orchestrator.is_pipeline_ready("mix")
+    assert checks == ["local_llm"]

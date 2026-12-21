@@ -111,7 +111,8 @@ class StatusHub:
         # exemption, but only a direct engine probe can establish or renew it.
         self._probed_external: frozenset[str] = frozenset()
         self._engine_probe_at = float("-inf")
-        self._engine_push_at = float("-inf")
+        self._engine_revoked_at = float("-inf")
+        self._last_push_routes: frozenset[str] = frozenset()
         self._event_id = 0
         self._lock = asyncio.Lock()
         self._subscribers: set[asyncio.Queue[dict]] = set()
@@ -143,14 +144,19 @@ class StatusHub:
                     started = now_mono if engine_probe_started_at is None else min(now_mono, engine_probe_started_at)
                     # An in-flight result cannot undo a newer revocation. Do
                     # not renew the prior proof's expiry on a late arrival.
-                    if started >= max(self._engine_push_at, self._engine_probe_at):
+                    if started >= max(self._engine_revoked_at, self._engine_probe_at):
                         self._probed_external = _confirmed_external_pipelines(normalized)
                         self._engine_probe_at = started
                     else:
                         self._probed_external &= _confirmed_external_pipelines(normalized)
                 elif name == "ai_engine":
-                    self._engine_push_at = now_mono
-                    self._probed_external &= _confirmed_external_pipelines(normalized)
+                    pushed = _confirmed_external_pipelines(normalized)
+                    # A heartbeat confirming the same routes must not starve
+                    # in-flight direct probes. Only a loss invalidates them.
+                    if not pushed or (self._last_push_routes | self._probed_external) - pushed:
+                        self._engine_revoked_at = now_mono
+                    self._last_push_routes = pushed
+                    self._probed_external &= pushed
                 if self._should_keep_existing_locked(name, normalized, now_mono):
                     continue
                 self._components[name] = normalized
