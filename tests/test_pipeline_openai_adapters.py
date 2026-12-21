@@ -208,7 +208,10 @@ async def _generate_tool_calls(arguments):
         session_factory=lambda: _FakeSession(body),
     )
     await adapter.start()
-    return (await adapter.generate("call-1", "hello", {}, {})).tool_calls
+    result = await adapter.generate("call-1", "hello", {}, {})
+    assert result.metadata["had_tool_calls"] is True
+    assert bool(result.metadata.get("rejected_tool_calls")) == (not result.tool_calls)
+    return result.tool_calls
 
 
 @pytest.mark.asyncio

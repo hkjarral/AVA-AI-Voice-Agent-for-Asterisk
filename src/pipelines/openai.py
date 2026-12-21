@@ -693,6 +693,8 @@ class OpenAILLMAdapter(LLMComponent):
                                     "type": tc.get("type", "function")
                                 })
                             except Exception as e:
+                                # Preserve denial even when valid siblings survive.
+                                metadata["rejected_tool_calls"] = True
                                 logger.warning("Failed to parse tool call", error=str(e))
                         
                         logger.info("OpenAI chat completion received with tools", **log_ctx)

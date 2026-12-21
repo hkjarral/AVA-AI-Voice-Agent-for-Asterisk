@@ -953,12 +953,36 @@ async def test_rejected_tool_is_not_a_farewell_omission(monkeypatch, mode):
         tts=tts, tts_options={"streaming_overlap": True}, real_stream=True,
     )
     try:
-        assert _assistant(session) == [farewell]
+        assert _assistant(session) == ([] if mode == "silent_stream" else [farewell])
         assert not hangup.calls
         fallback.assert_not_awaited()
         engine.ari_client.hangup_channel.assert_not_awaited()
         if mode == "silent_stream":
             assert llm.requests[0]["options"]["tools_enabled"] is False
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["followup", "answer", "mixed"])
+async def test_invalid_followup_cannot_announce_action(monkeypatch, case):
+    claim = LLMResponse(
+        text="Done, I sent it.",
+        tool_calls=[_call("read_messages", "b")] if case == "mixed" else [],
+        metadata={"had_tool_calls": True, "rejected_tool_calls": True},
+    )
+    llm = _ScriptedLLM(
+        LLMResponse(tool_calls=[_call("check_pin", "a")]),
+        *([LLMResponse(metadata={"had_tool_calls": True})] if case == "answer" else []),
+        claim,
+        LLMResponse(text="One message."),
+    )
+    read = _Tool("read_messages", {"status": "success", "message": "One message."})
+    engine, session = await _run(monkeypatch, llm, [_ok_pin(), read])
+    try:
+        assert read.calls == ([{}] if case == "mixed" else [])
+        assert engine.spoken == _assistant(session) == (["One message."] if case == "mixed" else [])
+        assert len(llm.requests) == (2 if case == "followup" else 3)
     finally:
         await engine._cleanup_call(CALL)
 

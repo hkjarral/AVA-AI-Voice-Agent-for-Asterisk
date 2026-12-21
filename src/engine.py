@@ -21940,10 +21940,12 @@ class Engine:
                         # Handle structured LLM response with tool calls
                         if isinstance(llm_result, LLMResponse):
                             response_text = (llm_result.text or "").strip()
-                            tool_calls = [] if rejected_tool_call else llm_result.tool_calls
-                            rejected_tool_call = rejected_tool_call or (
-                                not tool_calls and bool((llm_result.metadata or {}).get("had_tool_calls"))
-                            )
+                            tool_calls = llm_result.tool_calls
+                            attempted = bool(tool_calls or (llm_result.metadata or {}).get("had_tool_calls"))
+                            if rejected_tool_call and attempted:
+                                # A text-only retry may not announce or execute another attempt.
+                                return
+                            rejected_tool_call = rejected_tool_call or (attempted and not tool_calls)
                         else:
                             response_text = (str(llm_result) or "").strip()
                             tool_calls = []
@@ -22517,8 +22519,13 @@ class Engine:
                             if not llm_response:
                                 return False
                             next_calls = list(getattr(llm_response, "tool_calls", None) or [])
-                            rejected_batch = not next_calls and (getattr(llm_response, "metadata", None) or {}).get("had_tool_calls")
+                            metadata = getattr(llm_response, "metadata", None) or {}
+                            rejected_batch = not next_calls and metadata.get("had_tool_calls")
                             response_text = str(getattr(llm_response, "text", None) or "").strip()
+                            if rejected_batch or metadata.get("rejected_tool_calls"):
+                                # Do not announce an action we couldn't validate. Valid
+                                # siblings still pass through their normal authorization.
+                                response_text = ""
                             if response_text and (_stream_retry or _streaming_handled):
                                 response_text = clean_stream_reply(response_text)
                             # A repeated invocation has already been handled or is pending in the
@@ -22920,7 +22927,8 @@ class Engine:
                                         pipeline.llm_adapter, call_id, "", result_context,
                                         {**continuation_options, "tools": [], "tools_enabled": False},
                                     )
-                                    if answer and not answer.tool_calls:
+                                    if (answer and not answer.tool_calls
+                                            and not (getattr(answer, "metadata", None) or {}).get("had_tool_calls")):
                                         response_text = str(answer.text or "").strip()
                                         if response_text and (_stream_retry or _streaming_handled):
                                             response_text = clean_stream_reply(response_text)
