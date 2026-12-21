@@ -3557,8 +3557,12 @@ class LocalAIServer:
         request_mode = ((session.last_request_meta or {}).get("mode") or "").strip().lower()
         started_ms = int(time() * 1000)
         try:
-            async with lock:
-                text = await asyncio.to_thread(getattr(backend, "transcribe_pcm16"), segment_pcm16)
+            live_decode = getattr(backend, "transcribe_live_pcm16", None)
+            if backend_name == "faster_whisper" and callable(live_decode):
+                text = await live_decode(segment_pcm16, lock)
+            else:
+                async with lock:
+                    text = await asyncio.to_thread(backend.transcribe_pcm16, segment_pcm16)
         except Exception:
             logging.error(
                 "Whisper segmented transcription failed backend=%s call_id=%s",

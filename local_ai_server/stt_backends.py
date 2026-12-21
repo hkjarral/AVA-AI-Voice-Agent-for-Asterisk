@@ -1279,6 +1279,7 @@ class FasterWhisperSTTBackend:
         self._device: Optional[str] = None
         self._cpu_model = None
         self._cpu_fallback_lock = threading.Lock()
+        self._live_cpu_slot = asyncio.Lock()
         self._cache_dir = os.path.join("/app", "models", "stt", "faster_whisper_cache")
         fallback = (cpu_fallback or os.getenv("FASTER_WHISPER_CPU_FALLBACK", "") or "lazy").strip().lower()
         if fallback not in ("lazy", "preload", "off"):
@@ -1475,29 +1476,70 @@ class FasterWhisperSTTBackend:
         self._audio_buffer = np.array([], dtype=np.float32)
         self._last_text = ""
 
+    def _primary(self, audio, **kwargs):
+        segments, info = self.model.transcribe(audio, **kwargs)
+        return list(segments), info  # CTranslate2 can fail during iteration.
+
+    def _can_retry(self, exc: RuntimeError) -> bool:
+        message = str(exc).lower()
+        return self._device == "cuda" and self._cpu_fallback != "off" and (
+            "out of memory" in message or "alloc_failed" in message
+        )
+
     def _transcribe(self, audio, **kwargs):
-        """Run transcribe and collect the segments; on CUDA out-of-memory retry this utterance on the CPU."""
         try:
-            segments, info = self.model.transcribe(audio, **kwargs)
-            return list(segments), info
+            return self._primary(audio, **kwargs)
         except RuntimeError as exc:
-            message = str(exc).lower()
-            oom = "out of memory" in message or "alloc_failed" in message
-            if not oom or self._device != "cuda" or self._cpu_fallback == "off":
+            if not self._can_retry(exc):
                 raise
-            # Shared segment backends run in worker threads. Serialize CPU loading
-            # and inference so simultaneous GPU failures keep one bounded CPU copy.
-            with self._cpu_fallback_lock:
-                if self._cpu_model is None:
-                    logging.warning("FASTER-WHISPER - CUDA out of memory, loading CPU fallback")
-                    try:
-                        self._cpu_model = self._load_cpu_model()
-                    except Exception:
-                        logging.warning("FASTER-WHISPER - CPU copy failed to load", exc_info=True)
-                        raise exc from None
-                logging.warning("FASTER-WHISPER - CUDA out of memory, transcribing on CPU")
-                segments, info = self._cpu_model.transcribe(audio, **kwargs)
-                return list(segments), info
+            return self._retry_cpu(exc, audio, **kwargs)
+
+    def _retry_cpu(self, exc, audio, **kwargs):
+        with self._cpu_fallback_lock:
+            if not self._initialized:
+                raise exc
+            if self._cpu_model is None:
+                logging.warning("FASTER-WHISPER - CUDA out of memory, loading CPU fallback")
+                try:
+                    self._cpu_model = self._load_cpu_model()
+                except Exception:
+                    logging.warning("FASTER-WHISPER - CPU copy failed to load", exc_info=True)
+                    raise exc from None
+            logging.warning("FASTER-WHISPER - CUDA out of memory, transcribing on CPU")
+            segments, info = self._cpu_model.transcribe(audio, **kwargs)
+            return list(segments), info
+
+    @staticmethod
+    async def _run_decode(slot, decode, *args):
+        # Cancelling the waiting coroutine does not stop a native worker. Hold
+        # this model's slot until the actual decode exits, including on hangup.
+        await slot.acquire()
+        try:
+            worker = asyncio.create_task(asyncio.to_thread(decode, *args))
+        except BaseException:
+            slot.release()
+            raise
+
+        def finished(task):
+            slot.release()
+            if not task.cancelled():
+                task.exception()  # Observe errors even when the caller left.
+
+        worker.add_done_callback(finished)
+        return await asyncio.shield(worker)
+
+    async def transcribe_live_pcm16(self, pcm16_audio: bytes, primary_slot: asyncio.Lock) -> str:
+        """Release the shared GPU before queuing this segment for a CPU retry."""
+        if not self._initialized or not pcm16_audio:
+            return ""
+        try:
+            return await self._run_decode(primary_slot, self._decode_pcm16, pcm16_audio, None, self._primary)
+        except RuntimeError as exc:
+            if not self._can_retry(exc):
+                raise
+            from functools import partial
+            retry = partial(self._retry_cpu, exc)
+        return await self._run_decode(self._live_cpu_slot, self._decode_pcm16, pcm16_audio, None, retry)
 
     def _load_cpu_model(self):
         from faster_whisper import WhisperModel
@@ -1524,27 +1566,30 @@ class FasterWhisperSTTBackend:
             return ""
 
         try:
-            samples = np.frombuffer(pcm16_audio, dtype=np.int16)
-            float_samples = samples.astype(np.float32) / 32768.0
-            requested_language = (language or "").strip().lower()
-            configured_language = (self.language or "").strip().lower()
-            effective_language = requested_language or configured_language
-            model_language = None if not effective_language or effective_language == "auto" else effective_language
-            segments, _info = self._transcribe(
-                float_samples,
-                language=model_language,
-                beam_size=1,
-                vad_filter=False,
-                **self._hints,
-            )
-            text = " ".join(segment.text.strip() for segment in segments if getattr(segment, "text", None))
-            return (text or "").strip()
+            return self._decode_pcm16(pcm16_audio, language, self._transcribe)
         except Exception:
             logging.error("❌ FASTER-WHISPER - transcribe_pcm16 failed", exc_info=True)
             if raise_on_error:
                 raise
             return ""
     
+    def _decode_pcm16(self, pcm16_audio, language, decode):
+        samples = np.frombuffer(pcm16_audio, dtype=np.int16)
+        float_samples = samples.astype(np.float32) / 32768.0
+        requested_language = (language or "").strip().lower()
+        configured_language = (self.language or "").strip().lower()
+        effective_language = requested_language or configured_language
+        model_language = None if not effective_language or effective_language == "auto" else effective_language
+        segments, _info = decode(
+            float_samples,
+            language=model_language,
+            beam_size=1,
+            vad_filter=False,
+            **self._hints,
+        )
+        text = " ".join(segment.text.strip() for segment in segments if getattr(segment, "text", None))
+        return (text or "").strip()
+
     def shutdown(self) -> None:
         """Shutdown the model."""
         self.model = None

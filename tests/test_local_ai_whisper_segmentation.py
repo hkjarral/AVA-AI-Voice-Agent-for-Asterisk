@@ -950,3 +950,73 @@ def test_faster_whisper_concurrent_oom_shares_one_cpu_copy(monkeypatch):
     assert results == ["hello", "hello"]
     loader.assert_called_once()
     assert cpu.transcribe.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_live_cpu_retry_does_not_block_another_gpu_call():
+    stt = _load("stt_backends")
+    server, session_mod = _load("server"), _load("session")
+    instance, first, _ = _server_and_session(server, session_mod)
+    second = session_mod.SessionContext(call_id="other")
+    backend = instance.faster_whisper_backend = _cuda_backend(stt)
+    for session in (first, second):
+        session.stt_segment_in_speech = True
+        session.stt_segment_buffer = _frame(2000) * 2
+        session.last_request_meta = {"mode": "stt"}
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_cpu(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return iter([SimpleNamespace(text="first on cpu")]), None
+
+    def oom():
+        raise RuntimeError("CUDA out of memory")
+        yield
+
+    backend.model.transcribe.side_effect = [(oom(), None), ([SimpleNamespace(text="next on gpu")], None)]
+    backend._cpu_model = Mock()
+    backend._cpu_model.transcribe.side_effect = slow_cpu
+
+    async def decode(session):
+        result = await instance._finalize_whisper_segment_if_due(session, backend_name="faster_whisper", idle_elapsed=True)
+        return result[0]["text"]
+
+    pending = asyncio.create_task(decode(first))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        assert await asyncio.wait_for(decode(second), timeout=2) == "next on gpu"
+        assert not pending.done()
+    finally:
+        release.set()
+    assert await pending == "first on cpu"
+    assert backend.model.transcribe.call_count == 2
+    assert backend._cpu_model.transcribe.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_cancelled_live_decode_keeps_native_slot_until_worker_exits():
+    stt = _load("stt_backends")
+    backend = _cuda_backend(stt)
+    slot = asyncio.Lock()
+    entered, release = threading.Event(), threading.Event()
+
+    def blocked(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        raise RuntimeError("CUDA out of memory")
+
+    backend.model.transcribe.side_effect = blocked
+    backend._cpu_model = Mock()
+    pending = asyncio.create_task(backend.transcribe_live_pcm16(_frame(2000), slot))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert slot.locked()
+    finally:
+        release.set()
+    await asyncio.wait_for(slot.acquire(), timeout=2)
+    slot.release()
+    backend._cpu_model.transcribe.assert_not_called()
