@@ -1435,3 +1435,63 @@ async def test_interrupted_filler_does_not_write_retired_call_history_or_guard(m
         assert current.conversation_history == []
     finally:
         await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("coordinated", [False, True])
+@pytest.mark.parametrize("replacement", [False, True])
+async def test_pipeline_barge_cleanup_preserves_new_output_and_reused_token(monkeypatch, coordinated, replacement):
+    from src.core.models import PlaybackRef
+
+    engine, session = await _run(monkeypatch, _ScriptedLLM(), [], settle=0.1)
+    session.media_rx_confirmed = True
+    if not coordinated:
+        engine.conversation_coordinator = None
+    store = engine.session_store
+    for token in ("old-only", "reused"):
+        await store.set_gating_token(CALL, token)
+    def ref(pid):
+        return PlaybackRef(pid, CALL, CALL, None, "sound:test", "/tmp/fake-media")
+    await store.add_playback(ref("old-file"))
+    await store.add_playback(ref("old-kept"))
+    stopped = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def stop(*args, **kwargs):
+        stopped.set()
+        await resume.wait()
+        return True
+
+    monkeypatch.setattr(engine.streaming_playback_manager, "stop_streaming_playback", stop)
+    engine.ari_client.stop_playback = AsyncMock()
+    action = asyncio.create_task(engine._apply_barge_in_action(CALL, source="talkdetect", reason="test"))
+    try:
+        await asyncio.wait_for(stopped.wait(), 1)
+        if replacement:
+            current = CallSession(call_id=CALL, caller_channel_id=CALL)
+            await store.upsert_call(current)
+        else:
+            current = session
+            await store.clear_gating_token(CALL, "reused")
+        await store.set_gating_token(CALL, "reused")
+        await store.set_gating_token(CALL, "next-turn")
+        await store.pop_playback("old-file")
+        await store.add_playback(ref("old-file"))
+        await store.add_playback(ref("new-file"))
+        fresh_stream = {"stream_id": "next-stream"}
+        engine.streaming_playback_manager.active_streams[CALL] = fresh_stream
+        resume.set()
+        await asyncio.wait_for(action, 1)
+        assert current.tts_tokens == {"reused", "next-turn"}
+        assert current.tts_active_count == 2
+        assert current.tts_playing and not current.audio_capture_enabled
+        assert engine.streaming_playback_manager.active_streams[CALL] is fresh_stream
+        if replacement:
+            engine.ari_client.stop_playback.assert_not_awaited()
+        else:
+            engine.ari_client.stop_playback.assert_awaited_once_with("old-kept")
+    finally:
+        resume.set()
+        await action
+        engine.streaming_playback_manager.active_streams.pop(CALL, None)
+        await engine._cleanup_call(CALL)

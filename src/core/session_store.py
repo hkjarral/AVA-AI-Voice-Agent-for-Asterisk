@@ -910,6 +910,9 @@ class SessionStore:
             already_present = playback_id in session.tts_tokens
             prior_count = int(getattr(session, "tts_active_count", 0) or 0)
 
+            if not already_present:
+                session.tts_token_generation += 1
+                session.tts_token_generations[playback_id] = session.tts_token_generation
             session.tts_tokens.add(playback_id)
             # Invariant: active_count must match the token set size (idempotent under duplicate events).
             session.tts_active_count = len(session.tts_tokens)
@@ -954,7 +957,9 @@ class SessionStore:
             
             return True
     
-    async def clear_gating_token(self, call_id: str, playback_id: str) -> bool:
+    async def clear_gating_token(self, call_id: str, playback_id: str, *,
+                                 expected_session: Optional[CallSession] = None,
+                                 expected_generation: Optional[int] = None) -> bool:
         """Remove a TTS gating token for a call."""
         async with self._lock:
             session = self._sessions_by_call_id.get(call_id)
@@ -963,10 +968,17 @@ class SessionStore:
                              call_id=call_id, playback_id=playback_id)
                 return False
 
+            if expected_session is not None and session is not expected_session:
+                return False
+            if expected_generation is not None and (
+                    playback_id not in session.tts_tokens
+                    or session.tts_token_generations.get(playback_id, 0) != expected_generation):
+                return False
             was_present = playback_id in session.tts_tokens
             prior_count = int(getattr(session, "tts_active_count", 0) or 0)
 
             session.tts_tokens.discard(playback_id)
+            session.tts_token_generations.pop(playback_id, None)
             # Invariant: active_count must match the token set size (idempotent under duplicate events).
             session.tts_active_count = len(session.tts_tokens)
 

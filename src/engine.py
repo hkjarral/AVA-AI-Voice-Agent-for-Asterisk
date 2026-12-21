@@ -16592,6 +16592,19 @@ class Engine:
                     action_id=session.pending_deferred_transfer.get("id"),
                 )
                 return
+            # A modular pipeline may start its queued turn as soon as the stopped
+            # stream releases its drain waiter. Own only output present at acceptance.
+            pipeline_cleanup = provider is None and call_id in self._pipeline_transcript_queues
+            interrupted_playbacks = {}
+            if pipeline_cleanup:
+                for pid in await self.session_store.list_playbacks_for_call(call_id):
+                    interrupted_playbacks[pid] = await self.session_store.get_playback(pid)
+                if not self.session_store.is_current_call(session):
+                    return
+            interrupted_tokens = {
+                token: session.tts_token_generations.get(token, 0)
+                for token in session.tts_tokens
+            } if pipeline_cleanup else {}
             # Publish the accepted interruption before playback cleanup can
             # yield. A pipeline recovery request may finish while stop/drain
             # is still pending, before STT has a replacement transcript.
@@ -16699,9 +16712,12 @@ class Engine:
 
             # Stop any active ARI playbacks (file playback and edge cases).
             try:
-                playback_ids = await self.session_store.list_playbacks_for_call(call_id)
+                playback_ids = interrupted_playbacks if pipeline_cleanup else await self.session_store.list_playbacks_for_call(call_id)
                 for pid in playback_ids:
                     try:
+                        if pipeline_cleanup and (not self.session_store.is_current_call(session)
+                                or await self.session_store.get_playback(pid) is not interrupted_playbacks[pid]):
+                            continue
                         await self.ari_client.stop_playback(pid)
                     except Exception:
                         logger.debug("Playback stop error during barge-in", playback_id=pid, exc_info=True)
@@ -16710,13 +16726,14 @@ class Engine:
 
             # Clear any platform gating tokens (pipelines/file playback only).
             try:
-                tokens = list(getattr(session, "tts_tokens", set()) or [])
+                tokens = list(interrupted_tokens) if pipeline_cleanup else list(getattr(session, "tts_tokens", set()) or [])
                 for token in tokens:
                     try:
+                        guards = dict(expected_session=session, expected_generation=interrupted_tokens[token]) if pipeline_cleanup else {}
                         if self.conversation_coordinator:
-                            await self.conversation_coordinator.on_tts_end(call_id, token, reason="barge-in")
+                            await self.conversation_coordinator.on_tts_end(call_id, token, reason="barge-in", **guards)
                         else:
-                            await self.session_store.clear_gating_token(call_id, token)
+                            await self.session_store.clear_gating_token(call_id, token, **guards)
                     except Exception:
                         logger.debug("Failed to clear gating token during barge-in", token=token, exc_info=True)
             except Exception:
