@@ -295,6 +295,7 @@ context. All contributions still require appropriate testing and review.
 <td align="center"><a href="https://github.com/abhisheksharma001"><img src="https://github.com/abhisheksharma001.png" width="60" alt="abhisheksharma001"><br><sub><b>Abhishek Sharma</b></sub></a><br>Transcript Search, Setup Transport, .env Quoting</td>
 <td align="center"><a href="https://github.com/Anandb71"><img src="https://github.com/Anandb71.png" width="60" alt="Anandb71"><br><sub><b>Anand Biju</b></sub></a><br>OpenAI Webhook Summaries</td>
 <td align="center"><a href="https://github.com/phloya"><img src="https://github.com/phloya.png" width="60" alt="phloya"><br><sub><b>phloya</b></sub></a><br>Gemini 4 Live Report</td>
+<td align="center"><a href="https://github.com/mohamed-younis-eg"><img src="https://github.com/mohamed-younis-eg.png" width="60" alt="mohamed-younis-eg"><br><sub><b>mohamed-younis-eg</b></sub></a><br>Docker Upgrade Diagnosis</td>
 </tr>
 </table>
 

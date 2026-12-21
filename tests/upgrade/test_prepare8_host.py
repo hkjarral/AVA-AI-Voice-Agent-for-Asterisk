@@ -898,3 +898,67 @@ def test_cli_checks_manifest_against_patch_tree(monkeypatch,tmp_path,manifest,st
     result = host.collect(tmp_path,target_ref='main',target_commit=TARGET,cli_version='8.0.2',
         selection=dict(schema_version=1,mode='main',ref='main'),tool_identity=tool)
     assert result['readiness']['state'] == state
+
+
+def test_snapshot_compares_mount_contents_not_inspect_order(monkeypatch, tmp_path):
+    import copy
+    from types import SimpleNamespace
+
+    # Exercise the shared snapshot used by both prepare-8 and updater admission.
+    monkeypatch.setenv("DOCKER_HOST", "unix:///fixture/docker.sock")
+    monkeypatch.setattr(host, "os", SimpleNamespace(
+        environ=os.environ, path=os.path,
+        stat=lambda _: SimpleNamespace(st_mode=host.stat.S_IFSOCK),
+    ))
+    monkeypatch.setattr(host, "command", lambda *a, **kw: b"aaaaaaaaaaaa\nbbbbbbbbbbbb\n")
+
+    def service(name, digit, source, destination):
+        labels = {
+            host.PREFIX + "project": "fixture",
+            host.PREFIX + "project.working_dir": str(tmp_path),
+            host.PREFIX + "project.config_files": f"{tmp_path}/compose.yml,{tmp_path}/override.yml",
+            host.PREFIX + "service": name,
+        }
+        return dict(Name="/" + name, Id=digit * 64, Image="sha256:" + digit * 64,
+                    State=dict(Status="running", Running=True, Pid=12),
+                    Config=dict(Labels=labels), HostConfig=dict(NetworkMode="host"),
+                    Mounts=[dict(Type="bind", Source=str(source), Destination=destination, RW=True),
+                            dict(Type="bind", Source=str(tmp_path / "data"), Destination="/app/data", RW=True)])
+
+    rows = [service("admin_ui", "a", tmp_path, "/app/project"),
+            service("ai_engine", "b", tmp_path / "config", "/app/config")]
+
+    def docker(command, *args):
+        if command == "info":
+            return dict(ID="fixture", OSType="linux", ServerVersion="29.5.2")
+        assert command == "inspect"
+        return copy.deepcopy(rows)
+
+    monkeypatch.setattr(host, "docker", docker)
+
+    def inspect():
+        return host.snapshot(tmp_path, host_processes=False)
+
+    before = inspect()
+    for row in rows:
+        row["Mounts"].reverse()
+        assert inspect() == before
+
+    mounts = rows[1]["Mounts"]
+    for field, value in (("Source", "/other"), ("RW", False), ("Propagation", "shared")):
+        original = mounts[0]
+        mounts[0] = {**original, field: value}
+        assert inspect() != before
+        mounts[0] = original
+    mounts.append(copy.deepcopy(mounts[0]))
+    assert inspect() != before
+    mounts.pop()
+    saved = mounts.pop(0)
+    assert inspect() != before
+    mounts.insert(0, saved)
+    rows[1]["State"]["Pid"] += 1
+    assert inspect() != before
+    rows[1]["State"]["Pid"] -= 1
+    for row in rows:
+        row["Config"]["Labels"][host.PREFIX + "project.config_files"] = f"{tmp_path}/override.yml,{tmp_path}/compose.yml"
+    assert inspect() != before
