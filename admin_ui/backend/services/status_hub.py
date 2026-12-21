@@ -59,7 +59,9 @@ def _confirmed_external_pipelines(engine: Component) -> frozenset[str]:
     return frozenset()
 
 
-def _check_running_llm_usage(components: Dict[str, Component], probed: frozenset[str]) -> None:
+def _check_running_llm_usage(
+    components: Dict[str, Component], probed: frozenset[str], valid_for_ms: int,
+) -> None:
     """Qualify saved minimal-mode exemptions against this snapshot's running routes.
 
     Work on the snapshot copy. A new engine observation or expiry must invalidate
@@ -72,8 +74,10 @@ def _check_running_llm_usage(components: Dict[str, Component], probed: frozenset
         return
     engine = components.get("ai_engine", {})
     pipeline = saved.get("pipeline")
-    if (engine.get("freshness") == "fresh" and isinstance(pipeline, str)
-            and pipeline in probed and pipeline in _confirmed_external_pipelines(engine)):
+    saved.pop("usage_valid_for_ms", None)
+    if (valid_for_ms > 0 and local.get("freshness") == "fresh" and engine.get("freshness") == "fresh"
+            and isinstance(pipeline, str) and pipeline in probed and pipeline in _confirmed_external_pipelines(engine)):
+        saved["usage_valid_for_ms"] = valid_for_ms
         return
     saved["builtin_llm_needed"] = True
     models = details.get("models")
@@ -229,8 +233,13 @@ class StatusHub:
                 normalized["freshness"] = "fresh"
             components[name] = normalized
 
-        probed = self._probed_external if now_mono - self._engine_probe_at < self.stale_after_seconds else frozenset()
-        _check_running_llm_usage(components, probed)
+        # A healthy push for either component cannot renew the independent
+        # direct observation. Send a relative lifetime to avoid client clock skew.
+        valid_for_ms = 0
+        if self._probed_external and "local_ai_server" in components and "ai_engine" in components:
+            oldest = min(self._engine_probe_at, self._observed_at["local_ai_server"], self._observed_at["ai_engine"])
+            valid_for_ms = max(0, int((self.stale_after_seconds - (now_mono - oldest)) * 1000))
+        _check_running_llm_usage(components, self._probed_external, valid_for_ms)
         snapshot: Snapshot = {
             "version": 1,
             "event_id": self._event_id,

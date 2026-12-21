@@ -1265,3 +1265,39 @@ async def test_first_push_limits_pending_probe_even_if_later_push_expands():
     assert snapshot["components"]["local_ai_server"]["state"] == "degraded"
     snapshot = await hub.upsert_components(data, engine_probe=hub.begin_engine_probe())
     assert snapshot["components"]["local_ai_server"]["state"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_usage_lifetime_tracks_oldest_evidence_and_is_not_renewed_by_pushes():
+    now = [0.0]
+    hub = StatusHub(monotonic_clock=lambda: now[0], stale_after_seconds=5)
+    data = live_status.normalize_probe_results(_minimal_mode_results())
+    probe = hub.begin_engine_probe()
+    now[0] = 2
+    first = await hub.upsert_components(data, engine_probe=probe)
+    assert first["local_ai_server"]["details"]["pipeline_llm"]["usage_valid_for_ms"] == 3000
+    pushed = {name: {**data[name], "source": "push"} for name in ("ai_engine", "local_ai_server")}
+    now[0] = 4
+    next_snapshot = await hub.upsert_components(pushed)
+    assert next_snapshot["local_ai_server"]["details"]["pipeline_llm"]["usage_valid_for_ms"] == 1000
+    now[0] = 5
+    expired = await hub.upsert_components(pushed)
+    llm = expired["local_ai_server"]["details"]["pipeline_llm"]
+    assert llm["builtin_llm_needed"] is True
+    assert "usage_valid_for_ms" not in llm
+    assert "usage_valid_for_ms" not in data["local_ai_server"]["details"]["pipeline_llm"]
+    assert first["local_ai_server"]["details"]["pipeline_llm"]["usage_valid_for_ms"] == 3000
+
+
+@pytest.mark.asyncio
+async def test_new_engine_probe_cannot_renew_old_local_observation():
+    now = [0.0]
+    hub = StatusHub(monotonic_clock=lambda: now[0], stale_after_seconds=5)
+    data = live_status.normalize_probe_results(_minimal_mode_results())
+    await hub.upsert_components(data)
+    now[0] = 4
+    snapshot = await hub.upsert_components({"ai_engine": data["ai_engine"]})
+    assert snapshot["local_ai_server"]["details"]["pipeline_llm"]["usage_valid_for_ms"] == 1000
+    now[0] = 5
+    snapshot = await hub.upsert_components({"ai_engine": data["ai_engine"]})
+    assert snapshot["local_ai_server"]["details"]["pipeline_llm"]["builtin_llm_needed"] is True
