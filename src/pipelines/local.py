@@ -978,6 +978,8 @@ class LocalSTTAdapter(_LocalAdapterBase, STTComponent):
             runtime_options = options or {}
             session = await self._ensure_session(call_id, runtime_options)
             try:
+                if self._closed or getattr(lock, "_call_closed", False):
+                    raise RuntimeError("Local STT call closed during session acquisition")
                 return await self._transcribe_owned(session, call_id, audio_pcm16, sample_rate_hz, runtime_options)
             except (Exception, asyncio.CancelledError):
                 # Detach before yielding; never retire a replacement connection.

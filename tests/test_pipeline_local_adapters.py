@@ -564,3 +564,27 @@ async def test_stt_setup_failure_closes_socket_before_indexing(monkeypatch):
         await adapter.transcribe("call", b"audio", 16000, {"auth_token": "fixture"})
     assert ws.closed
     assert "call" not in adapter._sessions
+
+
+@pytest.mark.asyncio
+async def test_stt_hangup_during_connect_retires_socket_before_audio(monkeypatch):
+    config = _build_app_config()
+    adapter = LocalSTTAdapter("local_stt", config, LocalProviderConfig(**config.providers["local"]))
+    ws = _MockWebSocket()
+    ws.push(json.dumps({"type": "mode_ready", "mode": "stt"}))
+    connecting, release = asyncio.Event(), asyncio.Event()
+
+    async def connect(*args, **kwargs):
+        connecting.set()
+        await release.wait()
+        return ws
+
+    monkeypatch.setattr("src.pipelines.local.websockets.connect", connect)
+    task = asyncio.create_task(adapter.transcribe("call", b"audio", 16000, {}))
+    await asyncio.wait_for(connecting.wait(), 1)
+    await adapter.close_call("call")
+    release.set()
+    with pytest.raises(RuntimeError, match="closed during connection setup"):
+        await asyncio.wait_for(task, 2)
+    assert ws.closed and "call" not in adapter._sessions
+    assert all(json.loads(frame)["type"] != "audio" for frame in ws.sent)
