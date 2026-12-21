@@ -4,6 +4,7 @@ import { ProviderCredentialGuide } from './ProviderCredentialGuide';
 import { Field, Select, TextInput, Toggle } from '@/components/ui';
 import { providerVoices } from '../../../config/providerCatalog';
 import ConnectionRecoveryFields from './ConnectionRecoveryFields';
+import GoogleSessionRecoveryFields from './GoogleSessionRecoveryFields';
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -315,6 +316,8 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                             </div>
                         </div></ProviderFormSection>
                     )}
+
+                    <GoogleSessionRecoveryFields config={config} onChange={handleChange} />
 
                     {/* Vertex AI project + location — shown when Vertex AI is ON */}
                     {config.use_vertex_ai && (
