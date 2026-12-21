@@ -83,7 +83,7 @@ class _TextTTS(_ByteTTS):
 async def _run(
     monkeypatch, llm, tools, *, streaming=True, context_tools=ALLOWED, settle=0.3, verified=True,
     tts=None, tts_options=None, tools_cfg=None, transcript="My PIN is ready", play_result=None,
-    real_stream=False, drain_hook=None, filler=False,
+    real_stream=False, drain_hook=None, filler=False, watchdog=None, legacy_transcript=False,
 ):
     engine = Engine(
         AppConfig(
@@ -96,6 +96,8 @@ async def _run(
             audio_transport="audiosocket",
         )
     )
+    if watchdog is not None:
+        engine.no_input_watchdog = watchdog
     engine.config.streaming.pipeline_filler_enabled = filler
     engine.config.streaming.pipeline_filler_phrases = ["Please wait."]
     engine.pipeline_orchestrator._started = True
@@ -193,9 +195,12 @@ async def _run(
     await engine._ensure_pipeline_runner(session, forced=True)
     await asyncio.wait_for(stt.started.wait(), timeout=2)
     # A plain streaming STT final carries no speech generation (verified=False).
-    engine._queue_pipeline_transcript(
-        session, transcript, session.pipeline_speech_generation if verified else None
-    )
+    if legacy_transcript:
+        engine._pipeline_transcript_queues[CALL].put_nowait(transcript)
+    else:
+        engine._queue_pipeline_transcript(
+            session, transcript, session.pipeline_speech_generation if verified else None
+        )
     # Let the turn and all continuations finish (the scripted LLM answers immediately).
     for _ in range(int(settle / 0.02)):
         await asyncio.sleep(0.02)
@@ -1495,3 +1500,32 @@ async def test_pipeline_barge_cleanup_preserves_new_output_and_reused_token(monk
         await action
         engine.streaming_playback_manager.active_streams.pop(CALL, None)
         await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_silent_or_failed_pipeline_turn_releases_only_protected_processing(monkeypatch, failed, legacy):
+    from src.core.no_input_watchdog import NoInputPolicy, NoInputWatchdog
+
+    watchdog = NoInputWatchdog(AsyncMock(return_value=True), AsyncMock())
+    await watchdog.register(CALL, NoInputPolicy(initial_timeout_sec=30), is_outbound=False)
+    await watchdog.mark_ready(CALL)
+    await watchdog.note_agent_output_start(CALL)
+
+    class EndOldOutput(_ScriptedLLM):
+        async def generate(self, *args):
+            await watchdog.note_agent_output_end(CALL)
+            assert watchdog.snapshot(CALL)["processing"]
+            assert watchdog._states[CALL].deadline is None
+            if failed:
+                raise RuntimeError("synthetic generation failure")
+            return await super().generate(*args)
+
+    engine, session = await _run(monkeypatch, EndOldOutput(LLMResponse(text="")), [], watchdog=watchdog, legacy_transcript=legacy)
+    try:
+        assert not watchdog.snapshot(CALL)["processing"]
+        assert watchdog._states[CALL].deadline is not None
+    finally:
+        await engine._cleanup_call(CALL)
+        await watchdog.stop(CALL)

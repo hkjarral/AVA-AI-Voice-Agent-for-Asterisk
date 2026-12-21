@@ -23219,11 +23219,22 @@ class Engine:
                     else:
                         await cancel_flush()
                         turn_task = None
+                    turn_transcript_count = caller_transcripts
                     try:
                         await run_turn(aggregated, speech_generation, transcript_generation)
                     finally:
-                        if turn_task is not None:
-                            running_flush_turns.discard(turn_task)
+                        try:
+                            watchdog = getattr(self, "no_input_watchdog", None)
+                            if (watchdog is not None
+                                    and self.session_store.is_current_call(session)
+                                    and caller_transcripts == turn_transcript_count
+                                    and transcript_queue.empty()
+                                    and (transcript_generation is None
+                                         or transcript_generation == session.pipeline_transcript_generation)):
+                                await watchdog.finish_protected_processing(call_id)
+                        finally:
+                            if turn_task is not None:
+                                running_flush_turns.discard(turn_task)
 
                 async def schedule_flush() -> None:
                     nonlocal flush_task
@@ -23259,7 +23270,9 @@ class Engine:
                             continue
                         caller_transcripts += 1
                         await self._no_input_note_activity(call_id, "pipeline:transcript")
-                        await self._no_input_note_processing(call_id, True)
+                        watchdog = getattr(self, "no_input_watchdog", None)
+                        if watchdog is not None:
+                            await watchdog.note_processing(call_id, True, preserve_on_output_end=True)
                         if not pending_segments:
                             pending_speech_generation = queued_speech_generation
                         elif pending_speech_generation is not None:

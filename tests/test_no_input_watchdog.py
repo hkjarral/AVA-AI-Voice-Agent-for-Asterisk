@@ -894,3 +894,37 @@ async def test_no_input_wait_keeps_gating_active_until_transport_drains(monkeypa
     after = await engine.session_store.get_by_call_id(call_id)
     assert "no_input_drain:no-input:final:test" not in after.tts_tokens
     assert after.tts_playing is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish", ["output", "silent", "transfer", "teardown"])
+async def test_modular_processing_survives_old_output_end_and_has_bounded_release(finish):
+    watchdog = NoInputWatchdog(AsyncMock(return_value=True), AsyncMock())
+    await watchdog.register("overlap", NoInputPolicy(initial_timeout_sec=30), is_outbound=False)
+    try:
+        await watchdog.mark_ready("overlap")
+        await watchdog.note_agent_output_start("overlap")
+        await watchdog.note_processing("overlap", True, preserve_on_output_end=True)
+        await watchdog.note_agent_output_end("overlap")
+        state = watchdog.snapshot("overlap")
+        assert state["processing"] and not state["output_active"]
+        assert watchdog._states["overlap"].deadline is None
+        if finish == "output":
+            await watchdog.note_agent_output_start("overlap")
+            assert not watchdog.snapshot("overlap")["processing"]
+            await watchdog.note_agent_output_end("overlap")
+        elif finish == "silent":
+            await watchdog.finish_protected_processing("overlap")
+        elif finish == "transfer":
+            await watchdog.set_suspended("overlap", True)
+            await watchdog.finish_protected_processing("overlap")
+            assert watchdog._states["overlap"].deadline is None
+            await watchdog.set_suspended("overlap", False)
+        else:
+            await watchdog.stop("overlap")
+            assert "overlap" not in watchdog._states
+            return
+        assert not watchdog.snapshot("overlap")["processing"]
+        assert watchdog._states["overlap"].deadline is not None
+    finally:
+        await watchdog.stop("overlap")
