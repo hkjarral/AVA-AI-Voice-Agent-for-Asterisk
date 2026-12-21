@@ -400,3 +400,19 @@ it('ages usage proof in both component aliases without changing unrelated observ
   expect(expired.local_ai_server?.details.pipeline_llm.usage_valid_for_ms).toBe(0);
   expect(value.components.local_ai_server.details.pipeline_llm.usage_valid_for_ms).toBe(1000);
 });
+
+it('rejects a delayed older SSE frame and accepts a new backend epoch', async () => {
+  const encoder=new TextEncoder();
+  let writer!:ReadableStreamDefaultController<Uint8Array>;
+  const stream=new ReadableStream<Uint8Array>({start(controller){writer=controller;}});
+  const current={...snapshot(100),generated_at:'2026-12-21T10:00:02Z'};
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValueOnce({ok:true,json:async()=>current}).mockResolvedValueOnce({ok:true,body:stream}));
+  const view=renderHook(()=>useLiveStatus());
+  try {
+    await waitFor(()=>expect(view.result.current.connected).toBe(true));
+    await act(async()=>{writer.enqueue(encoder.encode(`event: snapshot\ndata: ${JSON.stringify({...snapshot(200),generated_at:'2026-12-21T10:00:01Z'})}\n\n`));});
+    expect(view.result.current.snapshot?.event_id).toBe(100);
+    await act(async()=>{writer.enqueue(encoder.encode(`event: snapshot\ndata: ${JSON.stringify({...snapshot(0),generated_at:'2026-12-21T10:00:03Z'})}\n\n`));});
+    await waitFor(()=>expect(view.result.current.snapshot?.event_id).toBe(0));
+  } finally {view.unmount();}
+});

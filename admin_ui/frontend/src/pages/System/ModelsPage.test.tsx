@@ -408,4 +408,21 @@ describe('ModelsPage Local AI status', () => {
         expect(screen.queryAllByText('Not used')).toHaveLength(0);
     });
 
+    it('does not reinstate an older hook proof after HTTP, and accepts a new backend epoch',async()=>{
+        const proof={...localAIComponent.details,runtime_mode:'minimal',pipeline_llm:{pipeline:'local_hybrid',provider:'native_llm',local:false,builtin_llm_needed:false,usage_valid_for_ms:30000}};
+        const old={...liveStatusSnapshot(),event_id:100,observed_at_monotonic_ms:performance.now()-1000,components:{local_ai_server:{...localAIComponent,state:'ready',details:proof}}};
+        liveStatusState.current.snapshot=old;
+        mockModelsPageApis('connected');
+        const baseGet=vi.mocked(axios.get).getMockImplementation()!;
+        vi.mocked(axios.get).mockImplementation((url,config)=>url==='/api/system/live-status'?Promise.resolve({data:{...liveStatusSnapshot(),event_id:1,components:{local_ai_server:{...localAIComponent,state:'ready',details:{...proof,pipeline_llm:null}}}}}):baseGet(url,config));
+        const view=render(<MemoryRouter><ModelsPage/></MemoryRouter>);
+        await waitFor(()=>expect(serverCard().getByText('Reachable')).toBeInTheDocument());
+        liveStatusState.current.snapshot={...old,components:{...old.components,local_ai_server:{...old.components.local_ai_server,details:{...proof,pipeline_llm:{...proof.pipeline_llm,usage_valid_for_ms:29000}}}}};
+        view.rerender(<MemoryRouter><ModelsPage/></MemoryRouter>);
+        expect(screen.queryAllByText('Not used')).toHaveLength(0);
+        liveStatusState.current.snapshot={...old,event_id:0,generated_at:new Date(Date.now()+1000).toISOString(),observed_at_monotonic_ms:performance.now()};
+        view.rerender(<MemoryRouter><ModelsPage/></MemoryRouter>);
+        await waitFor(()=>expect(screen.getAllByText('Not used').length).toBeGreaterThan(0));
+    });
+
 });

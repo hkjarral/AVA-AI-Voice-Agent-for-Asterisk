@@ -12,7 +12,7 @@ export interface LocalAILiveStatus {
     details: Record<string, any>;
 }
 
-export const localAIStatusFromLiveSnapshot = (snapshot: any): LocalAILiveStatus | null => {
+export const localAIStatusFromLiveSnapshot = (snapshot: any, elapsedMs = 0): LocalAILiveStatus | null => {
     const component: LiveStatusComponentLike | undefined =
         snapshot?.components?.local_ai_server || snapshot?.local_ai_server;
     if (!component || component.freshness === 'expired') return null;
@@ -25,7 +25,7 @@ export const localAIStatusFromLiveSnapshot = (snapshot: any): LocalAILiveStatus 
         connected,
         degraded: state === 'degraded',
         state,
-        details: agePipelineUsage(component.details || {}, Number.isFinite(Date.parse(snapshot?.generated_at)) ? Math.max(0, Date.now() - Date.parse(snapshot.generated_at)) : Infinity),
+        details: agePipelineUsage(component.details || {}, elapsedMs),
     };
 };
 
@@ -71,13 +71,37 @@ export function agePipelineUsage(details: Record<string, any>, elapsedMs: number
 
 export function useExpiringPipelineLLM(llm: PipelineLLM | null): PipelineLLM | null {
     const [, tick] = useState(0);
-    const deadline = useMemo(() => Date.now() + (llm?.usage_valid_for_ms || 0), [llm]);
+    const deadline = useMemo(() => performance.now() + (llm?.usage_valid_for_ms || 0), [llm]);
     useEffect(() => {
         if (!llm) return;
-        const refresh = () => tick(value => value + 1);
-        const timer = setTimeout(refresh, Math.max(0, deadline - Date.now()));
-        document.addEventListener('visibilitychange', refresh);
-        return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', refresh); };
+        let timer: ReturnType<typeof setTimeout>;
+        let stopped = false;
+        const refresh = () => {
+            if (stopped) return;
+            const remaining = deadline - performance.now();
+            if (remaining > 0) timer = setTimeout(refresh, remaining);
+            else tick(value => value + 1);
+        };
+        const onVisibility = () => { clearTimeout(timer); refresh(); };
+        refresh();
+        document.addEventListener('visibilitychange', onVisibility);
+        return () => { stopped = true; clearTimeout(timer); document.removeEventListener('visibilitychange', onVisibility); };
     }, [deadline, llm]);
-    return llm && Date.now() < deadline ? llm : null;
+    return llm && performance.now() < deadline ? llm : null;
+}
+
+export interface LiveObservation {
+    generated_at?: string;
+    event_id?: number;
+    observed_at_monotonic_ms?: number;
+}
+/** Compare server clocks only with each other; client monotonic time is the fallback. */
+export function compareLiveObservations(left: LiveObservation, right: LiveObservation): number {
+    const a = Date.parse(left.generated_at || ''), b = Date.parse(right.generated_at || '');
+    if (Number.isFinite(a) && Number.isFinite(b)) {
+        if (a !== b) return a - b;
+        if (Number.isFinite(left.event_id) && Number.isFinite(right.event_id) && left.event_id !== right.event_id)
+            return left.event_id! - right.event_id!;
+    }
+    return (left.observed_at_monotonic_ms ?? -Infinity) - (right.observed_at_monotonic_ms ?? -Infinity) || 0;
 }

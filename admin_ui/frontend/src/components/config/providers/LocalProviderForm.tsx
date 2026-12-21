@@ -2,7 +2,7 @@ import {ProviderFormSection} from './ProviderSettingsSections';
 import { InheritedField } from '@/components/config/SetPerAgentNotice';
 import { ProviderCredentialGuide } from './ProviderCredentialGuide';
 import { Field, Select, TextArea, TextInput, Toggle } from '@/components/ui';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import axios from 'axios';
 import { Link } from 'react-router-dom';
 import { AlertCircle, RefreshCw } from 'lucide-react';
@@ -27,6 +27,7 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
     // Current status from Local AI Server
     const [currentStatus, setCurrentStatus] = useState<any>(null);
     const [statusLoading, setStatusLoading] = useState(true);
+    const statusRequest = useRef(0);
     const installedKokoroVoices = Object.keys(modelCatalog.tts.find((model: any) => model.id === 'kokoro_82m')?.voice_files || {});
     const kokoroVoices = installedKokoroVoices.length ? installedKokoroVoices : KOKORO_VOICES.map(voice => voice.id);
     const kokoroDisplayedVoice = currentStatus?.kokoro?.voice || config.kokoro_voice || 'af_heart';
@@ -63,14 +64,17 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
     }, []);
 
     const fetchCurrentStatus = useCallback(async () => {
+        const owner = ++statusRequest.current;
+        const started = performance.now();
         setStatusLoading(true);
         try {
             const [liveStatusRes, healthRes] = await Promise.allSettled([
                 axios.get('/api/system/live-status'),
                 axios.get('/api/system/health'),
             ]);
+            if (owner !== statusRequest.current) return;
             if (liveStatusRes.status === 'fulfilled') {
-                const liveLocalAI = localAIStatusFromLiveSnapshot(liveStatusRes.value.data);
+                const liveLocalAI = localAIStatusFromLiveSnapshot(liveStatusRes.value.data, performance.now() - started);
                 if (liveLocalAI?.connected) {
                     setCurrentStatus(liveLocalAI.details);
                     return;
@@ -82,9 +86,11 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                 setCurrentStatus(null);
             }
         } catch (err) {
+            if (owner !== statusRequest.current) return;
+            setCurrentStatus(null);
             console.error("Failed to fetch current status", err);
         } finally {
-            setStatusLoading(false);
+            if (owner === statusRequest.current) setStatusLoading(false);
         }
     }, []);
 
@@ -92,7 +98,7 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
     useEffect(() => {
         fetchCurrentStatus();
         const interval = setInterval(fetchCurrentStatus, 15000);
-        return () => clearInterval(interval);
+        return () => { ++statusRequest.current; clearInterval(interval); };
     }, [fetchCurrentStatus]);
 
     const numericInputValue = (value: any, fallback: number) => {

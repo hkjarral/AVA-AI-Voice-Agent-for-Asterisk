@@ -15,7 +15,7 @@ import { formatBytes, relativeTime } from './systemFormat';
 import HelpTooltip from '../../components/ui/HelpTooltip';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import { useLiveStatus, type LiveStatusComponent } from '../../hooks/useLiveStatus';
-import { agePipelineUsage, savedPipelineLLM, pipelineLLMLimits, useExpiringPipelineLLM, type PipelineLLM } from '../../utils/liveStatus';
+import { compareLiveObservations, type LiveObservation, agePipelineUsage, savedPipelineLLM, pipelineLLMLimits, useExpiringPipelineLLM, type PipelineLLM } from '../../utils/liveStatus';
 import { RebuildBackendDialog } from '../../components/models/RebuildBackendDialog';
 import { CustomModelsPanel } from '../../components/models/CustomModelsPanel';
 import axios from 'axios';
@@ -152,6 +152,7 @@ const ModelsPage = () => {
     useLayoutEffect(() => {
         latestLive.current = { snapshot: liveStatus.snapshot, usable: !liveStatus.loading && !liveStatus.error };
     }, [liveStatus.snapshot, liveStatus.loading, liveStatus.error]);
+    const acceptedObservation = useRef<LiveObservation | null>(null);
     const downloadOwner = useRef<object | null>(null);
     const downloadTimer = useRef<number | undefined>(undefined);
 
@@ -361,6 +362,7 @@ const ModelsPage = () => {
     const fetchActiveModels = useCallback(async (skipIfPending = false) => {
         const request = beginRead('active-models', skipIfPending);
         if (!request) return;
+        const observationStarted = performance.now();
         const [liveStatusRes, healthRes, modelsRes, capabilitiesRes, envRes] = await Promise.allSettled([
             axios.get('/api/system/live-status', { signal: request.signal, timeout: 15000 }),
             axios.get('/api/system/health', { signal: request.signal, timeout: 15000 }),
@@ -373,17 +375,20 @@ const ModelsPage = () => {
         const current = latestLive.current;
         const currentComponent = current.snapshot?.components?.local_ai_server || current.snapshot?.local_ai_server;
         const httpSnapshot = liveStatusRes.status === 'fulfilled' ? liveStatusRes.value.data : null;
-        const generated = Date.parse(httpSnapshot?.generated_at);
         const rawComponent = httpSnapshot?.components?.local_ai_server || httpSnapshot?.local_ai_server;
-        const httpComponent = rawComponent ? {...rawComponent, details: agePipelineUsage(rawComponent.details || {}, Number.isFinite(generated) ? Math.max(0, Date.now() - generated) : Infinity)} : null;
+        const httpComponent = rawComponent ? {...rawComponent, details: agePipelineUsage(rawComponent.details || {}, performance.now() - observationStarted)} : null;
         // Select the newest usable component before checking freshness. If that
         // observation is stale, use health rather than resurrecting an older snapshot.
         const streamHasStatus = !!currentComponent &&
             ['ready', 'degraded', 'error', 'unreachable'].includes(currentComponent.state);
-        const useStream = current.usable && streamHasStatus &&
-            (current.snapshot?.event_id ?? -1) >= (httpSnapshot?.event_id ?? -1);
+        const httpObservation = {...httpSnapshot, observed_at_monotonic_ms: observationStarted};
+        const useStream = current.usable && streamHasStatus && current.snapshot &&
+            compareLiveObservations(current.snapshot, httpObservation) >= 0;
+        const observation = useStream ? current.snapshot! : httpObservation;
         const component = useStream ? currentComponent : httpComponent;
-        const hydratedFromStatus = applyLocalAILiveStatus(component);
+        const superseded = acceptedObservation.current && compareLiveObservations(observation, acceptedObservation.current) < 0;
+        if (!superseded) acceptedObservation.current = observation;
+        const hydratedFromStatus = superseded || applyLocalAILiveStatus(component);
 
         if (!hydratedFromStatus && healthRes.status === 'fulfilled') {
             const localAI = healthRes.value.data?.local_ai_server;
@@ -487,6 +492,9 @@ const ModelsPage = () => {
     useEffect(() => { void fetchModels(); void fetchActiveModels(); }, [fetchModels, fetchActiveModels]);
     const localAI = liveStatus.snapshot?.components?.local_ai_server || liveStatus.snapshot?.local_ai_server;
     useEffect(() => {
+        const observation = liveStatus.snapshot;
+        if (observation && acceptedObservation.current && compareLiveObservations(observation, acceptedObservation.current) < 0) return;
+        if (observation) acceptedObservation.current = observation;
         if (liveStatus.error || !applyLocalAILiveStatus(localAI)) {
             if (!liveStatus.loading) void fetchActiveModels(true);
         }

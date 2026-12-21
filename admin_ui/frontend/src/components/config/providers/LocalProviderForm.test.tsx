@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import axios from 'axios';
 import LocalProviderForm from './LocalProviderForm';
@@ -52,4 +52,30 @@ it('does not accept an exemption copied into legacy health fallback', async () =
   render(<MemoryRouter><LocalProviderForm config={{capabilities:['stt','llm','tts']}} onChange={vi.fn()}/></MemoryRouter>);
   expect(await screen.findByText('phi-3-mini.gguf')).toBeTruthy();
   expect(screen.queryByText('native_llm')).toBeNull();
+});
+
+it.each(['live','fallback'])('rejects a superseded refresh from %s after a newer result',async oldSource=>{
+ let refresh!:()=>void;
+ const intervals=vi.spyOn(globalThis,'setInterval').mockImplementation((callback,delay)=>{if(delay===15000)refresh=callback as ()=>void;return 1 as any;});
+ let resolveLive!: (value:unknown)=>void;
+ let resolveHealth!: (value:unknown)=>void;
+ const oldLive=new Promise(resolve=>{resolveLive=resolve;});
+ const oldHealth=new Promise(resolve=>{resolveHealth=resolve;});
+ let liveReads=0,healthReads=0;
+ const proof={runtime_mode:'minimal',models,pipeline_llm:{pipeline:'local_hybrid',provider:'native_llm',local:false,builtin_llm_needed:false,usage_valid_for_ms:30000}};
+ vi.mocked(axios.get).mockImplementation(async (url:string)=>{
+  if(url==='/api/system/live-status')return ++liveReads===1?oldLive:{data:{components:{local_ai_server:{state:'ready',details:{runtime_mode:'minimal',models}}}}};
+  if(url==='/api/system/health')return ++healthReads===1?oldHealth:{data:{local_ai_server:{status:'connected',details:{models}}}};
+  return {data:{stt:{},tts:{},llm:[]}};
+ });
+ render(<MemoryRouter><LocalProviderForm config={{capabilities:['stt','llm','tts']}} onChange={vi.fn()}/></MemoryRouter>);
+ await act(async()=>{await refresh();});
+ intervals.mockRestore();
+ expect(await screen.findByText('phi-3-mini.gguf')).toBeTruthy();
+ await act(async()=>{
+  resolveLive({data:oldSource==='live'?{components:{local_ai_server:{state:'ready',details:proof}}}:{}});
+  resolveHealth({data:{local_ai_server:{status:'connected',details:proof}}});
+ });
+ expect(screen.queryByText('native_llm')).toBeNull();
+ expect(screen.getByText('phi-3-mini.gguf')).toBeTruthy();
 });
