@@ -29515,7 +29515,11 @@ class Engine:
                 # already covers them, so mirror pipeline_ok.
                 provider_ok = pipeline_ok
 
-            default_ok = provider_ok or pipeline_ok
+            # The selected route owns readiness. A registered LLM cannot
+            # bypass failed STT/TTS or orchestrator validation.
+            if pipeline_entry is not None:
+                provider_ok = pipeline_ok
+            default_ok = pipeline_ok if pipeline_entry is not None else provider_ok
             is_ready = ari_connected and transport_ok and default_ok
             status = 200 if is_ready else 503
             return web.json_response({

@@ -312,3 +312,27 @@ async def test_default_pipeline_unhealthy_reports_provider_ok_false():
     assert body["pipeline_ok"] is False
     assert body["provider_ok"] is False
     assert body["ready"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pipeline_ready", [False, True])
+@pytest.mark.parametrize("provider_state", [False, True, "error"])
+async def test_pipeline_route_owns_readiness_over_registered_llm(pipeline_ready, provider_state):
+    class Provider:
+        def is_ready(self):
+            if provider_state == "error":
+                raise RuntimeError("unavailable")
+            return provider_state
+
+    from types import SimpleNamespace
+    engine = _make_engine(
+        default_provider="local_hybrid",
+        providers={"openai_llm": Provider()},
+        provider_kinds={"openai_llm": "openai"},
+        pipelines={"local_hybrid": SimpleNamespace(llm="openai_llm")},
+        pipeline_orchestrator=_PipelineOrchestratorStub(pipeline_ready),
+    )
+    status, body = await _call_ready(engine)
+    assert status == (200 if pipeline_ready else 503)
+    assert body["provider_ok"] is pipeline_ready
+    assert body["ready"] is pipeline_ready
