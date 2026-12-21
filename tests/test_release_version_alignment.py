@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-RELEASE = '8.0.2'
+RELEASE = '8.0.3'
 
 
 def test_source_and_default_cli_report_the_release_version():
@@ -36,4 +36,4 @@ def test_recovery_help_pins_target_release_and_keeps_first_hop_floor():
 
 def test_release_heading_is_dated():
     changelog = (ROOT / 'CHANGELOG.md').read_text()
-    assert re.findall(r'^## \[([0-9.]+)\] - (.*)$', changelog, re.MULTILINE)[0] == (RELEASE, '2026-12-16')
+    assert re.findall(r'^## \[([0-9.]+)\] - (.*)$', changelog, re.MULTILINE)[0] == (RELEASE, '2026-12-21')

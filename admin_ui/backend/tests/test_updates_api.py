@@ -106,6 +106,31 @@ def test_ephemeral_plan_keeps_success_json_clean_and_surfaces_failure_stderr(
     assert output == expected
 
 
+@pytest.mark.parametrize(("reason", "store"), [
+    ("Update preflight: external containerd filesystem /private/store has 13 GiB available; "
+     "this update needs 22 GiB there. Grow the filesystem.", "external containerd filesystem"),
+    ("Docker has 13 GiB free on this server. This update needs 22 GiB.", "Docker storage"),
+    ("The disk holding your AVA installation has 13 GiB free. Saving the update backup needs 22 GiB.",
+     "AVA backup storage"),
+    ("unknown refusal with sensitive diagnostic", None),
+])
+@pytest.mark.asyncio
+async def test_resource_preview_never_offers_git_repair(monkeypatch, tmp_path, reason, store):
+    monkeypatch.setattr(system, "_project_host_root_from_admin_ui_container", lambda: str(tmp_path))
+    output = ("\n==> Preparing update\r\nUpdate resource preview refused before checkout: "
+              + reason + " sensitive diagnostic\nhttps://private.invalid/")
+    monkeypatch.setattr(system, "_run_updater_ephemeral", lambda *_a, **_k: (1, output))
+    with pytest.raises(HTTPException) as exc:
+        await system.updates_plan(ref="v8.0.2", include_ui=True)
+    detail = str(exc.value.detail)
+    if store:
+        assert f"Insufficient update storage on {store}. 13 GiB available, 22 GiB required." in detail
+    else:
+        assert detail.startswith("Update resource check failed")
+    for fragment in ("private", "sensitive", "origin", "AAVA_REPO", "Recovery (", "sudo"):
+        assert fragment not in detail
+
+
 @pytest.mark.asyncio
 async def test_updates_plan_failure_returns_fixed_error_and_cli_recovery(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(system, "_project_host_root_from_admin_ui_container", lambda: str(tmp_path))

@@ -99,6 +99,23 @@ describe('ownership refusal recovery notice', () => {
     return error;
   };
 
+  it.each([
+    'Insufficient update storage on external containerd filesystem. 13 GiB available, 22 GiB required.',
+    'Update resource check failed before checkout. Check host resources.',
+  ])('keeps resource refusals separate from source recovery: %s', async message => {
+    const error = readFailure(500);
+    error.response.data = {detail: message};
+    loadPlan = async () => { throw error; };
+    render(<MemoryRouter><UpdatesPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', {name:'Check updates'}));
+    await screen.findByText(message);
+    expect(screen.getByRole('link', {name:'Review update resource requirements'})).toBeInTheDocument();
+    expect(screen.queryByText('Open the full upgrade recovery guide')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', {name:'Copy recovery commands'})).not.toBeInTheDocument();
+    expect(proceed()).toBeDisabled();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
   it.each(['Git metadata', 'updater state'])('explains a %s preview refusal in the existing recovery card', async kind => {
     loadPlan = async () => { throw previewFailure(refusal(kind)); };
     render(<MemoryRouter><UpdatesPage /></MemoryRouter>);

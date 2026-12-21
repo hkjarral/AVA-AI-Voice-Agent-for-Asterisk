@@ -1,6 +1,6 @@
 # Documentation Index
 
-For the current patch, see the [8.0.2 release notes](releases/v8.0.2.md), [validation matrix](baselines/golden/v8.0.2-validation-matrix.md) and [upgrade guide](UPGRADE_8.md). Commands require the published tag and artifacts.
+For the current patch, see the [8.0.3 release notes](releases/v8.0.3.md), [validation matrix](baselines/golden/v8.0.3-validation-matrix.md) and [upgrade guide](UPGRADE_8.md). Commands require the published tag and artifacts.
 
 ## User Documentation
 
@@ -23,7 +23,7 @@ For the current patch, see the [8.0.2 release notes](releases/v8.0.2.md), [valid
 - **[ARI Discovery](ARI-Endpoint-Discovery.md)** - Review/stage transfer destinations without changing calls
 
 - **[Quick Start Guide](../README.md#quick-start)** - Prerequisites and the primary setup path
-- **[Installation and Upgrade Guide](INSTALLATION.md)** - Fresh setup, v8.0.2 upgrade steps, the required v7.7.7 first hop, and older-installation updater recovery
+- **[Installation and Upgrade Guide](INSTALLATION.md)** - Fresh setup, v8.0.3 upgrade steps, the required v7.7.7 first hop, and older-installation updater recovery
 - **[Admin UI Guide](ADMIN_UI_GUIDE.md)** - Web interface for configuration and monitoring
 - **[FreePBX Integration Guide](FreePBX-Integration-Guide.md)** - Dialplan and queue configuration
 - **[Outbound Calling (Alpha)](OUTBOUND_CALLING.md)** - Scheduled outbound campaigns, voicemail drop, consent gate

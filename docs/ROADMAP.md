@@ -261,4 +261,4 @@ Longer-term goals that will shape the project's direction:
 
 ---
 
-**Last Updated**: December 2026 | **Latest Stable**: v8.0.2 after publication | **Previous**: v8.0.1
+**Last Updated**: December 2026 | **Latest Stable**: v8.0.3 after publication | **Previous**: v8.0.2

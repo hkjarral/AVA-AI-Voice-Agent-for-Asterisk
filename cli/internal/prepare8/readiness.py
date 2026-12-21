@@ -69,7 +69,7 @@ def parse_readiness(raw, *, target_commit, source_version, cli_version,
             return unknown
         if type(value['schema_version']) is not int or value['schema_version'] != READINESS_SCHEMA_VERSION:
             return unknown
-        if value['target_version'] != target_version or target_version not in ('8.0.0', '8.0.1', '8.0.2'):
+        if value['target_version'] != target_version or target_version not in ('8.0.0', '8.0.1', '8.0.2', '8.0.3'):
             return unknown
         target = _version(value['target_version'])
         minimum = _version(value['min_source_version'])

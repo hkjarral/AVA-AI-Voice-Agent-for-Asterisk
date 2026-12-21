@@ -56,7 +56,9 @@ def test_plugins_built_and_verified_in_both_consumers(path):
     assert 'RUN docker buildx version && docker compose version' in source
     script = (ROOT / 'updater/build-docker-plugins.sh').read_text()
     assert 'verify_dep /out/docker-buildx github.com/moby/go-archive v0.3.3' in script
-    assert 'verify_dep /out/docker-compose golang.org/x/net v0.62.0' in script
+    assert script.count('-require=golang.org/x/net@v0.64.0') == 2
+    for plugin in ('docker-buildx', 'docker-compose'):
+        assert f'verify_dep /out/{plugin} golang.org/x/net v0.64.0' in script
 
 
 @pytest.mark.parametrize('path', BOOKWORM)

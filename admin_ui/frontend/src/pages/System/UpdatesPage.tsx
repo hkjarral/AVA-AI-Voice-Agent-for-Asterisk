@@ -367,6 +367,8 @@ const UpdatesPage = () => {
     (statusLoading || planLoading || running || updaterImageStatus.status === 'error');
   const planRecoveryCommands = useMemo(() => extractUpdateRecoveryCommands(planError || ''), [planError]);
   const planOwnershipRefusal = ownershipRefusal(planError);
+  const planResourceRefusal = planError?.startsWith('Insufficient update storage on ') ||
+    planError?.startsWith('Update resource check failed before checkout.');
   const hasOtherFailureEvidence = Boolean(job?.build_failure || job?.runtime_failure ||
     ['resource_preflight', 'docker_failure', 'runtime_uncertain', 'started_unhealthy'].includes(job?.failed_stage));
   const lastJobLogLine = logTail.trim().split(/\r?\n/).pop();
@@ -1310,8 +1312,16 @@ const UpdatesPage = () => {
               </div>
               {ownershipRefusal(planError) ? <><UpdateOwnershipNotice key={planQuery?.ref} targetRef={planQuery?.ref}/><details><summary>Technical details</summary><pre className="whitespace-pre-wrap break-words">{planError}</pre></details></> :
                 <pre className="mt-2 max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-md bg-background/80 p-3 font-mono text-xs text-foreground">{planError}</pre>}
-              <Source775Fallback targetRef={planQuery?.ref} />
-              {!ownershipRefusal(planError) && <a
+              {planResourceRefusal && <a
+                href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/docs/BUILD_TROUBLESHOOTING.md#update-storage-capacity"
+                target="_blank"
+                rel="noreferrer"
+                className="mt-2 inline-block text-xs text-primary hover:underline"
+              >
+                Review update resource requirements
+              </a>}
+              {!planResourceRefusal && <Source775Fallback targetRef={planQuery?.ref} />}
+              {!planResourceRefusal && !planOwnershipRefusal && <a
                 href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/release/7.7/docs/UPGRADE_7_7_6.md#source-775-cli-fallback"
                 target="_blank"
                 rel="noreferrer"
