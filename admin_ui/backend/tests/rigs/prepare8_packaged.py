@@ -141,6 +141,15 @@ def observe(args, **kwargs):
                  'not found', 'invalid mount', 'read-only file system', 'timeout',
                  'cannot connect', 'unknown flag', 'address already in use',
                  'not a directory', 'out of memory', 'version is too old')
+        flags += ('mounting', 'runc', 'chdir', 'starting container process', 'network namespace',
+                  'statfs', 'procfd', 'no such process', 'executable file', 'rootfs', 'create shim',
+                  '/proc/', '/external/', 'cgroup', 'mountpoint', 'openat2', 'failed to create task',
+                  '/net/unix', 'boot_id', 'mountinfo', 'containerd', 'dockerd', '/usr/bin/')
+        binds = [arg for arg in args if arg.startswith('type=bind,src=')]
+        for index, bind in enumerate(binds):
+            src, dst = [part.split('=', 1)[1] for part in bind.split(',')[1:3]]
+            if src in stderr or dst in stderr:
+                print('mount index', [index])
         print('docker exit', result.returncode, [i for i, k in enumerate(flags) if k in stderr])
         print('helper lines', [int(i) for i in re.findall(r'line ([0-9]{1,6})', stderr[:4096])[:8]])
     return result
@@ -160,7 +169,7 @@ else:
                                    'admin_ui', 'python', '-c', script, limit=2048, seconds=65)
     return [line for line in evidence.splitlines()
             if line == 'independent capacity recheck passed'
-            or re.fullmatch(r'(?:docker exit -?[0-9]+|helper lines|probe lines) \[[0-9, ]*\]', line)]
+            or re.fullmatch(r'(?:docker exit -?[0-9]+|helper lines|probe lines|mount index) \[[0-9, ]*\]', line)]
 
 
 def qualify(args):
