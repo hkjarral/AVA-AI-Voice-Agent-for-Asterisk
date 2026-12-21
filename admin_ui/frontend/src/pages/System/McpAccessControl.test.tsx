@@ -37,7 +37,11 @@ it('reloads the actual setting after a conflicting write', async () => {
     await waitFor(() => expect(toggle).toBeEnabled());
     await user.click(toggle);
     expect(await screen.findByText(/another administrator changed/i)).toBeVisible();
-    expect(toggle).toBeChecked();
+    // The conflict notice precedes the effect that reloads the saved setting.
+    await waitFor(() => {
+        expect(toggle).toBeEnabled();
+        expect(toggle).toBeChecked();
+    });
 });
 
 it('shows and copies the full client URL independently of the settings page', async () => {
