@@ -9,7 +9,7 @@ import os
 import re
 import time
 import threading
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 from websockets.exceptions import ConnectionClosed
@@ -1510,11 +1510,14 @@ class FasterWhisperSTTBackend:
             return list(segments), info
 
     @staticmethod
-    async def _run_decode(slot, decode, *args):
+    async def _run_decode(slot, decode, *args, current=None):
         # Cancelling the waiting coroutine does not stop a native worker. Hold
         # this model's slot until the actual decode exits, including on hangup.
         await slot.acquire()
         try:
+            if current is not None and not current():
+                slot.release()
+                return ""
             worker = asyncio.create_task(asyncio.to_thread(decode, *args))
         except BaseException:
             slot.release()
@@ -1528,18 +1531,25 @@ class FasterWhisperSTTBackend:
         worker.add_done_callback(finished)
         return await asyncio.shield(worker)
 
-    async def transcribe_live_pcm16(self, pcm16_audio: bytes, primary_slot: asyncio.Lock) -> str:
+    async def transcribe_live_pcm16(
+        self, pcm16_audio: bytes, primary_slot: asyncio.Lock, *,
+        current: Optional[Callable[[], bool]] = None,
+    ) -> str:
         """Release the shared GPU before queuing this segment for a CPU retry."""
         if not self._initialized or not pcm16_audio:
             return ""
         try:
-            return await self._run_decode(primary_slot, self._decode_pcm16, pcm16_audio, None, self._primary)
+            return await self._run_decode(
+                primary_slot, self._decode_pcm16, pcm16_audio, None, self._primary, current=current,
+            )
         except RuntimeError as exc:
             if not self._can_retry(exc):
                 raise
             from functools import partial
             retry = partial(self._retry_cpu, exc)
-        return await self._run_decode(self._live_cpu_slot, self._decode_pcm16, pcm16_audio, None, retry)
+        return await self._run_decode(
+            self._live_cpu_slot, self._decode_pcm16, pcm16_audio, None, retry, current=current,
+        )
 
     def _load_cpu_model(self):
         from faster_whisper import WhisperModel

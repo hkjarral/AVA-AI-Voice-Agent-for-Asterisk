@@ -1020,3 +1020,95 @@ async def test_cancelled_live_decode_keeps_native_slot_until_worker_exits():
     await asyncio.wait_for(slot.acquire(), timeout=2)
     slot.release()
     backend._cpu_model.transcribe.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["stt", "full"])
+async def test_recovery_orders_same_session_finals_and_skips_superseded_reply(monkeypatch, mode):
+    server, session_mod = _load("server"), _load("session")
+    instance, session, _ = _server_and_session(server, session_mod)
+    backend = instance.faster_whisper_backend = _cuda_backend(_load("stt_backends"))
+    instance.stt_backend = "faster_whisper"
+    instance._send_json = AsyncMock(return_value=True)
+    instance.buffer_timeout_ms = 500
+    entered, release = threading.Event(), threading.Event()
+    original_sleep = asyncio.sleep
+    monkeypatch.setattr(server.asyncio, "sleep", AsyncMock())
+
+    def slow_cpu(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return [SimpleNamespace(text="first on cpu")], None
+
+    backend.model.transcribe.side_effect = [
+        RuntimeError("CUDA out of memory"), ([SimpleNamespace(text="second on gpu")], None),
+    ]
+    backend._cpu_model = Mock()
+    backend._cpu_model.transcribe.side_effect = slow_cpu
+    if mode == "full":
+        instance._handle_final_transcript = AsyncMock()
+        instance._start_session_response_task = lambda session, coro, **kw: asyncio.create_task(coro)
+
+    async def speak(value):
+        await instance._process_stt_stream_whisper_segmented(
+            session, _frame(value) * 2, 16000, backend_name="faster_whisper"
+        )
+        instance._schedule_idle_finalizer(object(), session, str(value), mode)
+        timer = session.idle_task
+        await original_sleep(0)
+        return timer
+
+    first = await speak(2000)
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        second = await speak(3000)
+        assert not session.stt_segment_in_speech
+        assert backend.model.transcribe.call_count == 1
+    finally:
+        release.set()
+    await asyncio.wait_for(asyncio.gather(first, second), 3)
+    await original_sleep(0)
+    assert session.stt_final_done is None
+    if mode == "stt":
+        assert [call.args[1]["text"] for call in instance._send_json.await_args_list] == [
+            "first on cpu", "second on gpu",
+        ]
+    else:
+        instance._handle_final_transcript.assert_awaited_once()
+        assert instance._handle_final_transcript.await_args.kwargs["text"] == "second on gpu"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retire", ["disconnect", "reset", "reload"])
+async def test_stale_queued_cpu_retry_skips_model_admission(retire):
+    server, session_mod = _load("server"), _load("session")
+    instance, session, _ = _server_and_session(server, session_mod)
+    backend = instance.faster_whisper_backend = _cuda_backend(_load("stt_backends"))
+    session.stt_segment_in_speech = True
+    session.stt_segment_buffer = _frame(2000) * 2
+    session.last_request_meta = {"mode": "stt"}
+    backend.model.transcribe.side_effect = RuntimeError("CUDA out of memory")
+    backend._cpu_model = Mock()
+    queued = asyncio.Event()
+    slot = backend._live_cpu_slot
+    acquire = slot.acquire
+
+    async def arriving():
+        queued.set()
+        return await acquire()
+
+    async with slot:
+        slot.acquire = arriving
+        pending = asyncio.create_task(instance._finalize_whisper_segment_if_due(
+            session, backend_name="faster_whisper", idle_elapsed=True
+        ))
+        await asyncio.wait_for(queued.wait(), 2)
+        if retire == "disconnect":
+            session.closed = True
+        elif retire == "reset":
+            instance._reset_stt_session(session)
+        else:
+            instance.faster_whisper_backend = None
+    assert await asyncio.wait_for(pending, 2) == []
+    assert not slot.locked()
+    backend._cpu_model.transcribe.assert_not_called()
