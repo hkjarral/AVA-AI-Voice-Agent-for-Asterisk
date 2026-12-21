@@ -83,7 +83,7 @@ class _TextTTS(_ByteTTS):
 async def _run(
     monkeypatch, llm, tools, *, streaming=True, context_tools=ALLOWED, settle=0.3, verified=True,
     tts=None, tts_options=None, tools_cfg=None, transcript="My PIN is ready", play_result=None,
-    real_stream=False,
+    real_stream=False, drain_hook=None, filler=False,
 ):
     engine = Engine(
         AppConfig(
@@ -96,6 +96,8 @@ async def _run(
             audio_transport="audiosocket",
         )
     )
+    engine.config.streaming.pipeline_filler_enabled = filler
+    engine.config.streaming.pipeline_filler_phrases = ["Please wait."]
     engine.pipeline_orchestrator._started = True
     stt = _ResultStreamingStubSTT()
     resolution = _StubResolution(
@@ -150,6 +152,11 @@ async def _run(
             return "owned-stream"
 
         async def stop_stream(call_id, **kwargs):
+            if drain_hook is not None and kwargs.get("drain"):
+                result = await drain_hook(engine, session)
+                if result is not None:
+                    manager.test_queue = None
+                    return result
             if manager.test_queue is None:
                 return
             while not manager.test_queue.empty():
@@ -157,6 +164,7 @@ async def _run(
                 if chunk:
                     spoken.append(chunk)
             manager.test_queue = None
+            return True
 
         monkeypatch.setattr(manager, "start_streaming_playback", start_stream)
         monkeypatch.setattr(manager, "stop_streaming_playback", stop_stream)
@@ -1251,3 +1259,78 @@ async def test_only_blocked_hangup_allows_one_answer_without_tools(monkeypatch, 
         assert [r["result"] for r in _records(session, "hangup_call")] == ["blocked"]
     finally:
         await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("filler", [False, True])
+@pytest.mark.parametrize("verified", [False, True])
+async def test_interrupted_drain_retires_only_old_turn_and_worker_answers_next(monkeypatch, filler, verified):
+    interrupted = False
+
+    async def drain(engine, session):
+        nonlocal interrupted
+        if not interrupted:
+            interrupted = True
+            session.pipeline_speech_generation += 1
+            return False
+        return None
+
+    pin = _ok_pin()
+    read = _Tool("read_messages", {"status": "success", "message": "One message."})
+    llm = _ScriptedLLM(
+        *([] if filler else [LLMResponse(tool_calls=[_call("check_pin", "a")])]),
+        LLMResponse(text="Old response."),
+        LLMResponse(tool_calls=[_call("read_messages", "fresh")]),
+        LLMResponse(text="Fresh response."),
+    )
+    engine, session = await _run(
+        monkeypatch, llm, [pin, read], real_stream=True, filler=filler,
+        drain_hook=drain, verified=verified,
+    )
+    try:
+        assert interrupted
+        assert len(llm.requests) == (0 if filler else 2)
+        assert len(pin.calls) == (0 if filler else 1)
+        assert read.calls == []
+        assert engine.spoken == []
+        engine._queue_pipeline_transcript(session, "Please answer my new question.", session.pipeline_speech_generation)
+        await asyncio.sleep(1.0)
+        assert len(llm.requests) == (1 if filler else 4)
+        assert engine.spoken
+        assert len(pin.calls) == (0 if filler else 1)
+        assert len(read.calls) == (0 if filler else 1)
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+async def test_continuation_drain_teardown_propagates_and_stops_owned_stream():
+    engine = object.__new__(Engine)
+    draining = asyncio.Event()
+
+    async def stop(call_id, **kwargs):
+        if kwargs.get("drain"):
+            draining.set()
+            await asyncio.Future()
+        return True
+
+    manager = SimpleNamespace(
+        start_streaming_playback=AsyncMock(return_value="owned-stream"),
+        stop_streaming_playback=AsyncMock(side_effect=stop),
+        is_stream_active=lambda *_: True,
+    )
+    engine.streaming_playback_manager = manager
+    engine._pipeline_tts_source_format = lambda _: ("mulaw", 8000)
+    engine._put_pipeline_stream_chunk = AsyncMock()
+    pipeline = SimpleNamespace(tts_adapter=_ByteTTS(), tts_options={})
+    waiter = asyncio.create_task(engine._stream_pipeline_tts_text(
+        CALL, CallSession(call_id=CALL, caller_channel_id=CALL), pipeline,
+        "Goodbye", owner_check=lambda: True,
+    ))
+    await asyncio.wait_for(draining.wait(), 1)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    assert waiter.cancelled()
+    assert manager.stop_streaming_playback.await_count == 2
+    assert manager.stop_streaming_playback.await_args_list[-1].kwargs == {}
