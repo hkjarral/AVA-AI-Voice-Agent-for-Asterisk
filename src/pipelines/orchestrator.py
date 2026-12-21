@@ -313,6 +313,7 @@ class PipelineOrchestrator:
         self._active_pipeline_name: Optional[str] = getattr(config, "active_pipeline", None)
         self._invalid_pipelines: Dict[str, str] = {}
         self._pipeline_validation_results: Dict[str, Dict[str, Any]] = {}
+        self._background_nonlocal_factories = {}
 
     @property
     def started(self) -> bool:
@@ -368,6 +369,7 @@ class PipelineOrchestrator:
 
         pipelines = getattr(self.config, "pipelines", {}) or {}
         remaining = 0
+        endpoint_results = {}  # One bounded handshake per effective URL per pass.
         for name, entry in pipelines.items():
             if name in self._invalid_pipelines:
                 continue
@@ -379,6 +381,10 @@ class PipelineOrchestrator:
             for role in ("stt", "llm", "tts"):
                 key = getattr(entry, role)
                 options = dict((getattr(entry, "options", None) or {}).get(role, {}))
+                factory = self._registry.get(key)
+                identity = (key, id(factory), repr(options))
+                if factory is not None and self._background_nonlocal_factories.get(key) == identity:
+                    continue
                 try:
                     adapter = self._build_component(key, options)
                 except Exception as exc:
@@ -387,16 +393,25 @@ class PipelineOrchestrator:
                     continue
                 if isinstance(adapter, (LocalSTTAdapter, LocalLLMAdapter, LocalTTSAdapter)):
                     local_adapters[role] = (key, options, adapter)
+                elif factory is not None:
+                    self._background_nonlocal_factories[key] = identity
             if not local_adapters and not build_failures:
                 continue
+            replaced_roles = set(local_adapters) | {failure["component"] for failure in build_failures}
             failures = [failure for failure in current.get("failures", [])
-                        if failure.get("component") not in local_adapters]
+                        if failure.get("component") not in replaced_roles]
             failures.extend(build_failures)
             for role, (key, options, adapter) in local_adapters.items():
                 try:
                     effective = adapter._compose_options(options)
-                    result = await asyncio.wait_for(
-                        adapter._test_websocket_connection(effective["ws_url"]), timeout=5.0)
+                    url = effective["ws_url"]
+                    if url not in endpoint_results:
+                        try:
+                            endpoint_results[url] = await asyncio.wait_for(
+                                adapter._test_websocket_connection(url), timeout=5.0)
+                        except Exception as exc:
+                            endpoint_results[url] = dict(healthy=False, error=f"Local connectivity check failed: {type(exc).__name__}")
+                    result = endpoint_results[url]
                     if not result.get("healthy"):
                         failures.append(dict(component=role, key=key, error=result.get("error"), details={}))
                 except Exception as exc:

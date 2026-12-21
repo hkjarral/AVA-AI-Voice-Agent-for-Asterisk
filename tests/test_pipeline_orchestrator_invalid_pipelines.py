@@ -228,3 +228,47 @@ async def test_background_checks_follow_adapter_identity_and_effective_url(monke
     assert await orchestrator.refresh_unhealthy_local_pipelines() == 1
     assert observed == ["ws://override:9000"]
     assert not orchestrator.is_pipeline_ready("aliases")
+
+
+@pytest.mark.asyncio
+async def test_background_unavailable_failures_do_not_accumulate(monkeypatch):
+    orchestrator = PipelineOrchestrator(_build_app_config_with_one_invalid_pipeline())
+    orchestrator.config.pipelines = {"broken": SimpleNamespace(stt="edge_stt", llm="edge_llm", tts="edge_tts", options={})}
+    orchestrator._started = True
+    orchestrator._pipeline_validation_results = {"broken": dict(healthy=True, failures=[])}
+    def unavailable(*args):
+        raise RuntimeError("unavailable")
+    monkeypatch.setattr(orchestrator, "_build_component", unavailable)
+    for _ in range(5):
+        assert await orchestrator.refresh_unhealthy_local_pipelines() == 1
+        assert len(orchestrator.pipeline_status()["broken"]["failures"]) == 3
+
+
+@pytest.mark.asyncio
+async def test_background_shares_endpoint_pass_and_caches_cloud_classification(monkeypatch):
+    from src.pipelines.local import LocalSTTAdapter
+    orchestrator = PipelineOrchestrator(_build_app_config_with_one_invalid_pipeline())
+    entry = SimpleNamespace(stt="edge_stt", llm="local_llm", tts="edge_tts", options={})
+    orchestrator.config.pipelines = {"a": entry, "b": entry}
+    orchestrator._started = True
+    orchestrator._pipeline_validation_results = {name: dict(healthy=True, failures=[]) for name in ("a", "b")}
+    orchestrator._registry["local_llm"] = object()
+    checks, cloud_builds = [], []
+    class Local(LocalSTTAdapter):
+        def __init__(self):
+            pass
+        def _compose_options(self, options):
+            return {"ws_url": "ws://shared:8765"}
+        async def _test_websocket_connection(self, url):
+            checks.append(url)
+            return dict(healthy=True)
+    def build(key, options):
+        if key == "local_llm":
+            cloud_builds.append(key)
+            return object()
+        return Local()
+    monkeypatch.setattr(orchestrator, "_build_component", build)
+    for _ in range(2):
+        assert await orchestrator.refresh_unhealthy_local_pipelines() == 0
+    assert checks == ["ws://shared:8765"] * 2
+    assert cloud_builds == ["local_llm"]
