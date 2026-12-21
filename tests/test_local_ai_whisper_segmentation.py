@@ -102,6 +102,7 @@ def _frame(amplitude: int) -> bytes:
 
 def _server_and_session(server_mod, session_mod):
     instance = object.__new__(server_mod.LocalAIServer)
+    instance.stt_backend = "faster_whisper"
     backend = _Backend()
     instance.faster_whisper_backend = backend
     instance._faster_whisper_lock = asyncio.Lock()
@@ -1079,7 +1080,7 @@ async def test_recovery_orders_same_session_finals_and_skips_superseded_reply(mo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("retire", ["disconnect", "reset", "reload"])
+@pytest.mark.parametrize("retire", ["disconnect", "reset", "reload", "switch"])
 async def test_stale_queued_cpu_retry_skips_model_admission(retire):
     server, session_mod = _load("server"), _load("session")
     instance, session, _ = _server_and_session(server, session_mod)
@@ -1107,8 +1108,51 @@ async def test_stale_queued_cpu_retry_skips_model_admission(retire):
             session.closed = True
         elif retire == "reset":
             instance._reset_stt_session(session)
+        elif retire == "switch":
+            instance.stt_backend = "vosk"
         else:
             instance.faster_whisper_backend = None
     assert await asyncio.wait_for(pending, 2) == []
     assert not slot.locked()
     backend._cpu_model.transcribe.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replace", [False, True])
+async def test_overtaken_idle_final_only_retires_preexisting_reply(monkeypatch, replace):
+    server, session_mod = _load("server"), _load("session")
+    instance, session, _ = _server_and_session(server, session_mod)
+    backend = instance.faster_whisper_backend = _HeldBackend()
+    instance._handle_final_transcript = AsyncMock()
+    instance.buffer_timeout_ms = 500
+    original_sleep = asyncio.sleep
+    monkeypatch.setattr(server.asyncio, "sleep", AsyncMock())
+    old = instance._start_session_response_task(session, asyncio.Event().wait(), reason="old")
+    await original_sleep(0)
+    replacement = None
+    try:
+        await instance._process_stt_stream_whisper_segmented(
+            session, _frame(2000) * 2, 16000, backend_name="faster_whisper"
+        )
+        instance._schedule_idle_finalizer(object(), session, "second", "full")
+        pending = session.idle_task
+        assert await asyncio.to_thread(backend.started.wait, 2)
+        await instance._process_stt_stream_whisper_segmented(
+            session, _frame(3000) * 2, 16000, backend_name="faster_whisper"
+        )
+        if replace:
+            replacement = instance._start_session_response_task(session, asyncio.Event().wait(), reason="new")
+            await original_sleep(0)
+        backend.release.set()
+        await asyncio.wait_for(pending, 2)
+        await original_sleep(0)
+        assert old.cancelled()
+        if replace:
+            assert not replacement.done()
+        instance._handle_final_transcript.assert_not_called()
+        assert session.stt_segment_buffer == _frame(3000) * 2
+    finally:
+        backend.release.set()
+        tasks = list(session.response_tasks)
+        instance._cancel_session_response_tasks(session, reason="teardown")
+        await asyncio.gather(*tasks, return_exceptions=True)

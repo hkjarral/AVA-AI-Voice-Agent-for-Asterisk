@@ -3570,7 +3570,10 @@ class LocalAIServer:
             return (
                 not session.closed
                 and session.stt_segment_cancel_generation == cancel_generation
-                and (backend_name != "faster_whisper" or backend is self.faster_whisper_backend)
+                and self.stt_backend == backend_name
+                and backend is (
+                    self.faster_whisper_backend if backend_name == "faster_whisper" else self.whisper_cpp_backend
+                )
             )
 
         if not current():
@@ -5963,6 +5966,7 @@ class LocalAIServer:
                         # replacement timer and must not cancel this decode.
                         session.idle_task = None
                     completion = asyncio.Event()
+                    prior_responses = set(session.response_tasks)
                     events = await self._finalize_whisper_segment_if_due(
                         session,
                         backend_name=self.stt_backend,
@@ -5977,6 +5981,11 @@ class LocalAIServer:
                         if event.get("_segment_cancel_generation") != session.stt_segment_cancel_generation:
                             continue
                         if mode != "stt" and event.get("_segment_generation") != session.stt_segment_generation:
+                            # This final superseded an earlier reply but was itself
+                            # overtaken. Never cancel a replacement started during decode.
+                            active = {task for task in session.response_tasks if not task.done()}
+                            if active and active <= prior_responses:
+                                self._cancel_session_response_tasks(session, reason="superseded-idle-final")
                             continue
                         final_coro = self._handle_final_transcript(
                             websocket,
