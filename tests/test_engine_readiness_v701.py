@@ -340,3 +340,16 @@ async def test_pipeline_route_owns_readiness_over_registered_llm(pipeline_ready,
     assert body["provider_ok"] is pipeline_ready
     assert body["ready"] is pipeline_ready
     assert checks == []
+
+
+def test_running_local_full_agent_includes_default_and_dialplan_alias():
+    from types import SimpleNamespace
+    engine = _make_engine(default_provider="hybrid", providers={"onsite": _LocalProviderStub(True)},
+                          provider_kinds={"onsite": "local"})
+    assert not engine._local_full_agent_in_use([])
+    session = SimpleNamespace(provider_name="onsite", pipeline_name=None)
+    assert engine._local_full_agent_in_use([session])
+    session.pipeline_name = "hybrid"
+    assert not engine._local_full_agent_in_use([session])
+    engine.config.default_provider = "onsite"
+    assert engine._local_full_agent_in_use([])

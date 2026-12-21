@@ -305,3 +305,52 @@ async def test_runtime_adapter_reports_actual_llm_usage_through_refresh(monkeypa
     assert orchestrator.pipeline_status()["route"]["uses_builtin_llm"] is builtin
     await orchestrator.refresh_unhealthy_local_pipelines()
     assert orchestrator.pipeline_status()["route"]["uses_builtin_llm"] is builtin
+
+
+@pytest.mark.parametrize("url", [None, "", "ws://override:9000"])
+def test_local_probe_options_use_call_url_for_empty_values(url):
+    from src.pipelines.local import LocalSTTAdapter
+    adapter = object.__new__(LocalSTTAdapter)
+    adapter._provider_defaults = {"ws_url": url}
+    adapter._pipeline_defaults = {}
+    adapter._default_mode = "stt"
+    assert adapter._compose_options({})["ws_url"] == (url or "ws://127.0.0.1:8765")
+
+
+@pytest.mark.asyncio
+async def test_mixed_route_retries_only_failed_cloud_stage_after_local_recovery(monkeypatch):
+    from src.pipelines.local import LocalSTTAdapter
+    orchestrator = PipelineOrchestrator(_build_app_config_with_one_invalid_pipeline())
+    orchestrator.config.pipelines = {"mix": SimpleNamespace(stt="local_stt", llm="cloud_llm", tts="cloud_tts")}
+    orchestrator._started = True
+    failure = dict(component="llm", key="cloud_llm", error="unavailable")
+    orchestrator._pipeline_validation_results = {"mix": dict(healthy=False, failures=[failure])}
+    checks = []
+    online = False
+
+    class Speech(LocalSTTAdapter):
+        def __init__(self):
+            pass
+
+        def _compose_options(self, options):
+            return {"ws_url": "ws://speech"}
+
+        async def _test_websocket_connection(self, url):
+            return {"healthy": online}
+
+    class Cloud:
+        def __init__(self, key):
+            self.key = key
+
+        async def validate_connectivity(self, options):
+            checks.append(self.key)
+            return {"healthy": len(checks) > 1}
+
+    monkeypatch.setattr(orchestrator, "_build_component", lambda key, opts: Speech() if key == "local_stt" else Cloud(key))
+    assert await orchestrator.refresh_unhealthy_local_pipelines() == 1
+    assert checks == []
+    online = True
+    assert await orchestrator.refresh_unhealthy_local_pipelines() == 1
+    assert await orchestrator.refresh_unhealthy_local_pipelines() == 0
+    assert await orchestrator.refresh_unhealthy_local_pipelines() == 0
+    assert checks == ["cloud_llm", "cloud_llm"]

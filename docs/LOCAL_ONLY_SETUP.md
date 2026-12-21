@@ -732,7 +732,9 @@ Before choosing `minimal`, check every enabled pipeline and local full Agent, in
 
 Models and Dashboard display saved LLM settings. For unassigned pipeline calls, `active_pipeline` takes precedence over definition order. A full-agent default stays separate. The saved settings do not confirm which model is running or whether it is ready.
 
-Admin clears the unloaded LLM warning in minimal mode only when the saved routes and a fresh engine snapshot both indicate that no pipeline needs the built-in LLM, and no enabled local full Agent requires it. Older engines, unresolved routes and unapplied edits can keep this warning visible. Apply the configuration and verify engine health. The periodic local connectivity check tests a WebSocket handshake. Model loading and cloud inference are separate checks.
+Admin clears the unloaded LLM warning in minimal mode only when the saved routes and a fresh engine snapshot both indicate that no pipeline needs the built-in LLM, and no enabled local full Agent requires it. Older engines, unresolved routes and unapplied edits can keep this warning visible. Apply the configuration and verify engine health. The periodic local connectivity check tests a WebSocket handshake. Model loading and cloud inference are separate checks. On mixed pipelines with a `local_*` stage, a failed cloud startup check can retry after local connectivity recovers. A successful cloud check does not run again on each refresh.
+
+Check dialplan overrides separately. A call routed to a local full Agent with `AI_PROVIDER` still requires the built-in model. Admin can see the override during a call, but cannot predict future dialplan choices. Use `full` if the dialplan permits those calls.
 
 ---
 

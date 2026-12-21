@@ -313,7 +313,7 @@ class PipelineOrchestrator:
         self._active_pipeline_name: Optional[str] = getattr(config, "active_pipeline", None)
         self._invalid_pipelines: Dict[str, str] = {}
         self._pipeline_validation_results: Dict[str, Dict[str, Any]] = {}
-        self._background_nonlocal_factories = {}
+        self._background_nonlocal_factories = set()
 
     @property
     def started(self) -> bool:
@@ -360,16 +360,17 @@ class PipelineOrchestrator:
         )
 
     async def refresh_unhealthy_local_pipelines(self) -> int:
-        """Refresh only local connectivity, including previously successful checks.
+        """Refresh local connectivity, including previously successful checks.
 
-        Cloud checks remain startup observations: polling a mixed pipeline must
-        never replay cloud generation or other potentially billable validation.
+        Preserve retry of failed cloud stages for mixed routes that already
+        retried at startup. Never replay a successful cloud check.
         """
         if not self._started:
             return 0
 
         pipelines = getattr(self.config, "pipelines", {}) or {}
         remaining = 0
+        nonlocal_factories = set()
         endpoint_results = {}  # One bounded handshake per effective URL per pass.
         for name, entry in pipelines.items():
             if name in self._invalid_pipelines:
@@ -379,13 +380,19 @@ class PipelineOrchestrator:
                 continue  # Never infer cloud success without its startup observation.
             uses_builtin_llm = current.get("uses_builtin_llm")
             local_adapters = {}
+            failed_cloud = {}
+            retry_roles = {f.get("component") for f in current.get("failures", [])} if self._uses_local_component(entry) else set()
             build_failures = []
             for role in ("stt", "llm", "tts"):
                 key = getattr(entry, role)
                 options = dict((getattr(entry, "options", None) or {}).get(role, {}))
                 factory = self._registry.get(key)
                 identity = (key, id(factory), repr(options))
-                if factory is not None and self._background_nonlocal_factories.get(key) == identity:
+                if (role not in retry_roles and factory is not None
+                        and (identity in self._background_nonlocal_factories or identity in nonlocal_factories)):
+                    nonlocal_factories.add(identity)
+                    if role == "llm":
+                        uses_builtin_llm = False
                     continue
                 try:
                     adapter = self._build_component(key, options)
@@ -399,8 +406,11 @@ class PipelineOrchestrator:
                     uses_builtin_llm = isinstance(adapter, LocalLLMAdapter)
                 if isinstance(adapter, (LocalSTTAdapter, LocalLLMAdapter, LocalTTSAdapter)):
                     local_adapters[role] = (key, options, adapter)
-                elif factory is not None:
-                    self._background_nonlocal_factories[key] = identity
+                else:
+                    if role in retry_roles:
+                        failed_cloud[role] = (adapter, options)
+                    if factory is not None:
+                        nonlocal_factories.add(identity)
             if not local_adapters and not build_failures:
                 current["uses_builtin_llm"] = uses_builtin_llm
                 continue
@@ -423,10 +433,21 @@ class PipelineOrchestrator:
                         failures.append(dict(component=role, key=key, error=result.get("error"), details={}))
                 except Exception as exc:
                     failures.append(dict(component=role, key=key, error=f"Local connectivity check failed: {type(exc).__name__}", details={}))
+            # Keep the original failure until the exact failed stage recovers.
+            # Do not spend cloud requests while a local dependency is down.
+            if local_adapters and not any(f.get("component") in replaced_roles for f in failures):
+                for role, (adapter, options) in failed_cloud.items():
+                    try:
+                        result = await asyncio.wait_for(adapter.validate_connectivity(options), timeout=10.0)
+                        if result.get("healthy") is True:
+                            failures = [f for f in failures if f.get("component") != role]
+                    except Exception:
+                        logger.debug("Pipeline stage retry failed", pipeline=name, component=role)
             self._pipeline_validation_results[name] = dict(
                 healthy=not failures, failures=failures, uses_builtin_llm=uses_builtin_llm)
             if not self._pipeline_validation_results.get(name, {}).get("healthy", False):
                 remaining += 1
+        self._background_nonlocal_factories = nonlocal_factories
         return remaining
 
     async def start(self) -> None:

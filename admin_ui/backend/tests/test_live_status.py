@@ -112,6 +112,9 @@ def test_local_ai_config_degraded_marks_component_degraded():
 
 def _minimal_mode_results(*, tts_loaded=True, runtime_mode="minimal"):
     results = _sample_results()
+    results["health"]["ai_engine"]["details"].update(
+        default_target="local_hybrid_ollama", local_full_agent_in_use=False,
+    )
     results["health"]["ai_engine"]["details"]["pipelines"] = {
         "local_hybrid_ollama": {"stt": "local_stt", "llm": "native_llm", "tts": "local_tts", "uses_builtin_llm": False, "valid": True, "healthy": True, "failures": []},
     }
@@ -184,6 +187,7 @@ def test_pipeline_llm_reports_saved_limits_without_runtime_errors():
 def _example_shaped_results(default):
     # Shaped like config/ai-agent.example.yaml: component keys resolve to providers by prefix.
     results = _minimal_mode_results()
+    results["health"]["ai_engine"]["details"]["default_target"] = default
     results["health"]["ai_engine"]["details"]["pipelines"] = {
         "local_hybrid": {"stt": "local_stt", "llm": "openai_llm", "tts": "local_tts", "valid": True, "healthy": True, "failures": []},
         "local_only": {"stt": "local_stt", "llm": "local_llm", "tts": "local_tts", "valid": True, "healthy": True, "failures": []},
@@ -1104,3 +1108,37 @@ def test_unapplied_route_edit_does_not_clear_live_llm_requirement():
     now[0] += 1
     assert refresh()["age_seconds"] == 1
     assert refresh()["state"] == "ready"
+
+
+@pytest.mark.parametrize("change", [
+    {"default_target": "local"}, {"default_target": None},
+    {"local_full_agent_in_use": True}, {"local_full_agent_in_use": None},
+])
+def test_running_default_or_dialplan_override_keeps_llm_required(change):
+    results = _minimal_mode_results()
+    results["health"]["ai_engine"]["details"].update(change)
+    hub = StatusHub()
+    snapshot = asyncio.run(hub.upsert_components(live_status.normalize_probe_results(results)))
+    local = snapshot["components"]["local_ai_server"]
+    assert local["state"] == "degraded"
+    assert local["details"]["pipeline_llm"]["builtin_llm_needed"] is True
+
+
+def test_shared_push_cannot_grant_or_extend_an_llm_exemption():
+    now = [0.0]
+    hub = StatusHub(stale_after_seconds=5, monotonic_clock=lambda: now[0])
+    data = live_status.normalize_probe_results(_minimal_mode_results())
+    direct = data["ai_engine"]
+    pushed = {**direct, "source": "push"}
+
+    def state(engine):
+        snapshot = asyncio.run(hub.upsert_components({"ai_engine": engine, "local_ai_server": data["local_ai_server"]}))
+        return snapshot["components"]["local_ai_server"]["state"]
+
+    assert state(pushed) == "degraded"
+    assert state(direct) == "ready"
+    assert state({**pushed, "details": {**pushed["details"], "local_full_agent_in_use": True}}) == "degraded"
+    assert state(pushed) == "degraded"
+    assert state(direct) == "ready"
+    now[0] += 6
+    assert state(pushed) == "degraded"

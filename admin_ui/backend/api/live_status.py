@@ -318,6 +318,8 @@ def normalize_probe_results(results: Dict[str, Any]) -> Dict[str, dict]:
                 "asterisk_channels": ai_details.get("asterisk_channels", 0),
                 "providers": providers,
                 "pipelines": ai_details.get("pipelines") or {},
+                "default_target": ai_details.get("default_target"),
+                "local_full_agent_in_use": ai_details.get("local_full_agent_in_use"),
                 "probe": ai.get("probe") or {},
             },
             warnings=ai_warnings,

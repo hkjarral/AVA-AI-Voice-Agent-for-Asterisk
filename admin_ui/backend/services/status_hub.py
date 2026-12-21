@@ -43,7 +43,22 @@ def _overall_state(components: Dict[str, Component]) -> str:
     return "degraded"
 
 
-def _check_running_llm_usage(components: Dict[str, Component]) -> None:
+def _confirmed_external_pipelines(engine: Component) -> frozenset[str]:
+    """Only a pipeline default with fully classified runtime adapters qualifies."""
+    runtime = engine.get("details")
+    if not isinstance(runtime, dict) or engine.get("state") not in ("ready", "degraded"):
+        return frozenset()
+    routes = runtime.get("pipelines")
+    default = runtime.get("default_target")
+    if (runtime.get("local_full_agent_in_use") is False and isinstance(routes, dict)
+            and isinstance(default, str) and default in routes
+            and all(isinstance(row, dict) and row.get("uses_builtin_llm") is False
+                    for row in routes.values())):
+        return frozenset(routes)
+    return frozenset()
+
+
+def _check_running_llm_usage(components: Dict[str, Component], probed: frozenset[str]) -> None:
     """Qualify saved minimal-mode exemptions against this snapshot's running routes.
 
     Work on the snapshot copy. A new engine observation or expiry must invalidate
@@ -55,13 +70,9 @@ def _check_running_llm_usage(components: Dict[str, Component]) -> None:
     if not isinstance(saved, dict) or saved.get("builtin_llm_needed") is not False or saved.get("local") is not False:
         return
     engine = components.get("ai_engine", {})
-    runtime = engine.get("details")
-    routes = runtime.get("pipelines") if isinstance(runtime, dict) else None
-    if (engine.get("freshness") == "fresh" and engine.get("state") in ("ready", "degraded")
-            and isinstance(routes, dict) and isinstance(saved.get("pipeline"), str)
-            and saved["pipeline"] in routes
-            and all(isinstance(row, dict) and row.get("uses_builtin_llm") is False
-                    for row in routes.values())):
+    pipeline = saved.get("pipeline")
+    if (engine.get("freshness") == "fresh" and isinstance(pipeline, str)
+            and pipeline in probed and pipeline in _confirmed_external_pipelines(engine)):
         return
     saved["builtin_llm_needed"] = True
     models = details.get("models")
@@ -96,6 +107,10 @@ class StatusHub:
         self._wall_clock = wall_clock
         self._components: Dict[str, Component] = {}
         self._observed_at: Dict[str, float] = {}
+        # Push publishers share one credential. A push may invalidate an
+        # exemption, but only a direct engine probe can establish or renew it.
+        self._probed_external: frozenset[str] = frozenset()
+        self._engine_probe_at = float("-inf")
         self._event_id = 0
         self._lock = asyncio.Lock()
         self._subscribers: set[asyncio.Queue[dict]] = set()
@@ -118,6 +133,11 @@ class StatusHub:
                 normalized = copy.deepcopy(component)
                 normalized.setdefault("updated_at", now_wall)
                 normalized.setdefault("source", "probe")
+                if name == "ai_engine" and normalized["source"] == "probe":
+                    self._probed_external = _confirmed_external_pipelines(normalized)
+                    self._engine_probe_at = now_mono
+                elif name == "ai_engine":
+                    self._probed_external &= _confirmed_external_pipelines(normalized)
                 if self._should_keep_existing_locked(name, normalized, now_mono):
                     continue
                 self._components[name] = normalized
@@ -175,7 +195,8 @@ class StatusHub:
                 normalized["freshness"] = "fresh"
             components[name] = normalized
 
-        _check_running_llm_usage(components)
+        probed = self._probed_external if now_mono - self._engine_probe_at < self.stale_after_seconds else frozenset()
+        _check_running_llm_usage(components, probed)
         snapshot: Snapshot = {
             "version": 1,
             "event_id": self._event_id,
