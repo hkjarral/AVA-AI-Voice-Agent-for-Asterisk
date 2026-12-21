@@ -369,21 +369,27 @@ class PipelineOrchestrator:
         pipelines = getattr(self.config, "pipelines", {}) or {}
         remaining = 0
         for name, entry in pipelines.items():
-            if name in self._invalid_pipelines or not self._uses_local_component(entry):
+            if name in self._invalid_pipelines:
                 continue
             current = self._pipeline_validation_results.get(name)
             if current is None:
                 continue  # Never infer cloud success without its startup observation.
-            local_roles = {role for role in ("stt", "llm", "tts")
-                           if str(getattr(entry, role, "")).startswith("local_")}
-            failures = [failure for failure in current.get("failures", [])
-                        if failure.get("component") not in local_roles]
-            for role in sorted(local_roles):
+            local_adapters = {}
+            for role in ("stt", "llm", "tts"):
                 key = getattr(entry, role)
                 options = dict((getattr(entry, "options", None) or {}).get(role, {}))
+                adapter = self._build_component(key, options)
+                if isinstance(adapter, (LocalSTTAdapter, LocalLLMAdapter, LocalTTSAdapter)):
+                    local_adapters[role] = (key, options, adapter)
+            if not local_adapters:
+                continue
+            failures = [failure for failure in current.get("failures", [])
+                        if failure.get("component") not in local_adapters]
+            for role, (key, options, adapter) in local_adapters.items():
                 try:
-                    adapter = self._build_component(key, options)
-                    result = await asyncio.wait_for(adapter.validate_connectivity(options), timeout=5.0)
+                    effective = adapter._compose_options(options)
+                    result = await asyncio.wait_for(
+                        adapter._test_websocket_connection(effective["ws_url"]), timeout=5.0)
                     if not result.get("healthy"):
                         failures.append(dict(component=role, key=key, error=result.get("error"), details={}))
                 except Exception as exc:

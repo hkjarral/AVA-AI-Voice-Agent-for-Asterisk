@@ -114,20 +114,25 @@ async def test_local_pipeline_connectivity_can_recover_after_startup(monkeypatch
 
     calls = []
 
-    class Adapter:
-        async def validate_connectivity(self, options):
+    from src.pipelines.local import LocalSTTAdapter
+    class Adapter(LocalSTTAdapter):
+        def __init__(self):
+            pass
+        def _compose_options(self, options):
+            return {"ws_url": "ws://configured:8765"}
+        async def _test_websocket_connection(self, url):
             return {"healthy": True}
 
     def build(key, options):
         calls.append(key)
-        return Adapter()
+        return Adapter() if key.startswith("local_") else object()
 
     monkeypatch.setattr(orchestrator, "_build_component", build)
 
     remaining = await orchestrator.refresh_unhealthy_local_pipelines()
 
     assert remaining == 0
-    assert sorted(calls) == ["local_stt", "local_tts"]
+    assert sorted(calls) == ["local_stt", "local_tts", "native_llm"]
     assert orchestrator.pipeline_status()["local_stack"]["healthy"] is True
 
 
@@ -157,12 +162,16 @@ async def test_local_health_refresh_invalidates_and_recovers_without_cloud_calls
     orchestrator._started = True
     orchestrator._pipeline_validation_results = {"mixed": {"healthy": True, "failures": []}}
     available = True
-    class Adapter:
-        async def validate_connectivity(self, options):
+    from src.pipelines.local import LocalSTTAdapter
+    class Adapter(LocalSTTAdapter):
+        def __init__(self):
+            pass
+        def _compose_options(self, options):
+            return {"ws_url": "ws://configured:8765"}
+        async def _test_websocket_connection(self, url):
             return {"healthy": available}
     def build(key, options):
-        assert key.startswith("local_"), "Background refresh must never build cloud adapters"
-        return Adapter()
+        return Adapter() if key.startswith("local_") else object()
     monkeypatch.setattr(orchestrator, "_build_component", build)
     assert await orchestrator.refresh_unhealthy_local_pipelines() == 0
     available = False
@@ -182,10 +191,40 @@ async def test_local_health_exception_invalidates_previous_success(monkeypatch):
     orchestrator.config.pipelines = {"local": SimpleNamespace(stt="local_stt", llm="native_llm", tts="local_tts", options={})}
     orchestrator._started = True
     orchestrator._pipeline_validation_results = {"local": dict(healthy=True, failures=[])}
-    class Adapter:
-        async def validate_connectivity(self, options):
+    from src.pipelines.local import LocalSTTAdapter
+    class Adapter(LocalSTTAdapter):
+        def __init__(self):
+            pass
+        def _compose_options(self, options):
+            return {"ws_url": "ws://configured:8765"}
+        async def _test_websocket_connection(self, url):
             raise OSError("server stopped")
-    monkeypatch.setattr(orchestrator, "_build_component", lambda *args: Adapter())
+    monkeypatch.setattr(orchestrator, "_build_component", lambda key, options: Adapter() if key.startswith("local_") else object())
     assert await orchestrator.refresh_unhealthy_local_pipelines() == 1
     assert not orchestrator.is_pipeline_ready("local")
     assert {row["component"] for row in orchestrator.pipeline_status()["local"]["failures"]} == {"stt", "tts"}
+
+
+@pytest.mark.asyncio
+async def test_background_checks_follow_adapter_identity_and_effective_url(monkeypatch):
+    from src.pipelines.local import LocalSTTAdapter
+    orchestrator = PipelineOrchestrator(_build_app_config_with_one_invalid_pipeline())
+    orchestrator.config.pipelines = {"aliases": SimpleNamespace(stt="edge_stt", llm="local_llm", tts="cloud_tts", options={"stt": {"ws_url": "ws://override:9000"}})}
+    orchestrator._started = True
+    orchestrator._pipeline_validation_results = {"aliases": dict(healthy=True, failures=[])}
+    observed = []
+    class Local(LocalSTTAdapter):
+        def __init__(self):
+            self._provider_defaults = {"ws_url": "ws://edge:8000"}
+            self._pipeline_defaults = {}
+            self._default_mode = "stt"
+        async def _test_websocket_connection(self, url):
+            observed.append(url)
+            return {"healthy": False}
+    class Cloud:
+        async def validate_connectivity(self, options):
+            raise AssertionError("Cloud-backed local_* alias must never be polled")
+    monkeypatch.setattr(orchestrator, "_build_component", lambda key, options: Local() if key == "edge_stt" else Cloud())
+    assert await orchestrator.refresh_unhealthy_local_pipelines() == 1
+    assert observed == ["ws://override:9000"]
+    assert not orchestrator.is_pipeline_ready("aliases")
