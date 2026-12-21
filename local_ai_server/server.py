@@ -24,7 +24,7 @@ import urllib.request
 import urllib.error
 from dataclasses import replace
 from time import monotonic, time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 from websockets.exceptions import ConnectionClosed, ConnectionClosedError, ConnectionClosedOK
@@ -3191,6 +3191,7 @@ class LocalAIServer:
         session.stt_segment_in_speech = False
         session.stt_segment_cancel_generation += 1
         session.stt_final_done = None
+        session.stt_prior_responses.clear()
         # Legacy per-backend buffers (kept for safety; segmenter no longer uses them).
         if hasattr(session, "fw_audio_buffer"):
             session.fw_audio_buffer = b""
@@ -3478,6 +3479,14 @@ class LocalAIServer:
             session.stt_segment_last_voice_mono = now
             if not session.stt_segment_in_speech:
                 session.stt_segment_generation += 1
+                # Speech overtook an idle final. An older in-flight reply must
+                # not arm echo suppression and erase this new buffer while
+                # decoding continues. Leave any replacement task alone.
+                if session.stt_prior_responses:
+                    active = {task for task in session.response_tasks if not task.done()}
+                    if active and active <= session.stt_prior_responses:
+                        self._cancel_session_response_tasks(session, reason="superseded-idle-final")
+                    session.stt_prior_responses.clear()
                 session.stt_segment_in_speech = True
                 session.stt_segment_buffer = prior_preroll + pcm16
             else:
@@ -3557,19 +3566,21 @@ class LocalAIServer:
             return []
 
         request_mode = ((session.last_request_meta or {}).get("mode") or "").strip().lower()
-        # Only claimed idle finals outlive the serial WebSocket receive loop.
-        # Chain them through delivery, after detaching audio so a new utterance
-        # can still start. Never hold a model slot while awaiting a prior turn.
-        previous = session.stt_final_done
-        if completion is not None:
-            session.stt_final_done = completion
-        if previous is not None:
-            await previous.wait()
+        # STT-only consumers need every transcript in capture order. Chain
+        # idle finals after detaching audio and before taking a model slot.
+        # Full-mode turns supersede older replies and need not await them.
+        if request_mode == "stt":
+            previous = session.stt_final_done
+            if completion is not None:
+                session.stt_final_done = completion
+            if previous is not None:
+                await previous.wait()
 
         def current() -> bool:
             return (
                 not session.closed
                 and session.stt_segment_cancel_generation == cancel_generation
+                and (request_mode == "stt" or session.stt_segment_generation == segment_generation)
                 and self.stt_backend == backend_name
                 and backend is (
                     self.faster_whisper_backend if backend_name == "faster_whisper" else self.whisper_cpp_backend
@@ -3627,6 +3638,7 @@ class LocalAIServer:
                 "transcript": transcript,
                 "_segment_generation": segment_generation,
                 "_segment_cancel_generation": cancel_generation,
+                "_is_current": current,
             }
         ]
 
@@ -5346,6 +5358,7 @@ class LocalAIServer:
         confidence: Optional[float],
         idle_promoted: bool = False,
         segment_generation: Optional[int] = None,
+        is_current: Optional[Callable[[], bool]] = None,
     ) -> None:
         # A newer utterance supersedes a full-mode reply, but STT-only
         # consumers still need both transcripts in capture order.
@@ -5355,7 +5368,7 @@ class LocalAIServer:
                 and segment_generation != session.stt_segment_generation
             )
 
-        if session.closed or superseded():
+        if session.closed or superseded() or (is_current is not None and not is_current()):
             return
         clean_text = (text or "").strip()
         # DEBUG: trace non-linguistic check
@@ -5938,6 +5951,7 @@ class LocalAIServer:
 
         async def _idle_promote() -> None:
             completion = None
+            prior_responses = None
             try:
                 whisper_pending = (
                     self.stt_backend in {"faster_whisper", "whisper_cpp"}
@@ -5966,7 +5980,9 @@ class LocalAIServer:
                         # replacement timer and must not cancel this decode.
                         session.idle_task = None
                     completion = asyncio.Event()
-                    prior_responses = set(session.response_tasks)
+                    if mode != "stt":
+                        prior_responses = set(session.response_tasks)
+                        session.stt_prior_responses = prior_responses
                     events = await self._finalize_whisper_segment_if_due(
                         session,
                         backend_name=self.stt_backend,
@@ -5981,11 +5997,6 @@ class LocalAIServer:
                         if event.get("_segment_cancel_generation") != session.stt_segment_cancel_generation:
                             continue
                         if mode != "stt" and event.get("_segment_generation") != session.stt_segment_generation:
-                            # This final superseded an earlier reply but was itself
-                            # overtaken. Never cancel a replacement started during decode.
-                            active = {task for task in session.response_tasks if not task.done()}
-                            if active and active <= prior_responses:
-                                self._cancel_session_response_tasks(session, reason="superseded-idle-final")
                             continue
                         final_coro = self._handle_final_transcript(
                             websocket,
@@ -5996,6 +6007,7 @@ class LocalAIServer:
                             confidence=event.get("confidence"),
                             idle_promoted=True,
                             segment_generation=event.get("_segment_generation"),
+                            is_current=event.get("_is_current"),
                         )
                         if mode == "stt":
                             await final_coro
@@ -6029,6 +6041,8 @@ class LocalAIServer:
             except asyncio.CancelledError:
                 return
             finally:
+                if session.stt_prior_responses is prior_responses:
+                    session.stt_prior_responses.clear()
                 if completion is not None:
                     completion.set()
                     if session.stt_final_done is completion:
@@ -6191,6 +6205,7 @@ class LocalAIServer:
                         confidence=confidence,
                         idle_promoted=False,
                         segment_generation=event.get("_segment_generation"),
+                        is_current=event.get("_is_current"),
                     )
                     if mode == "stt":
                         await final_coro

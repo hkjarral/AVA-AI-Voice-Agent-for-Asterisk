@@ -1064,7 +1064,11 @@ async def test_recovery_orders_same_session_finals_and_skips_superseded_reply(mo
         assert await asyncio.to_thread(entered.wait, 2)
         second = await speak(3000)
         assert not session.stt_segment_in_speech
-        assert backend.model.transcribe.call_count == 1
+        if mode == "stt":
+            assert backend.model.transcribe.call_count == 1
+        else:
+            await asyncio.wait_for(second, 2)
+            assert not first.done()
     finally:
         release.set()
     await asyncio.wait_for(asyncio.gather(first, second), 3)
@@ -1137,12 +1141,16 @@ async def test_overtaken_idle_final_only_retires_preexisting_reply(monkeypatch, 
         instance._schedule_idle_finalizer(object(), session, "second", "full")
         pending = session.idle_task
         assert await asyncio.to_thread(backend.started.wait, 2)
-        await instance._process_stt_stream_whisper_segmented(
-            session, _frame(3000) * 2, 16000, backend_name="faster_whisper"
-        )
         if replace:
             replacement = instance._start_session_response_task(session, asyncio.Event().wait(), reason="new")
             await original_sleep(0)
+        await instance._process_stt_stream_whisper_segmented(
+            session, _frame(3000) * 2, 16000, backend_name="faster_whisper"
+        )
+        await original_sleep(0)
+        assert old.cancelled()
+        if replace:
+            assert not replacement.done()
         backend.release.set()
         await asyncio.wait_for(pending, 2)
         await original_sleep(0)
@@ -1156,3 +1164,42 @@ async def test_overtaken_idle_final_only_retires_preexisting_reply(monkeypatch, 
         tasks = list(session.response_tasks)
         instance._cancel_session_response_tasks(session, reason="teardown")
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_empty_full_idle_final_leaves_earlier_reply_running(monkeypatch):
+    server, session_mod = _load("server"), _load("session")
+    instance, session, backend = _server_and_session(server, session_mod)
+    monkeypatch.setattr(server.asyncio, "sleep", AsyncMock())
+    backend.transcribe_pcm16 = Mock(return_value="")
+    old = instance._start_session_response_task(session, asyncio.Event().wait(), reason="old")
+    try:
+        await instance._process_stt_stream_whisper_segmented(
+            session, _frame(2000) * 2, 16000, backend_name="faster_whisper"
+        )
+        instance._schedule_idle_finalizer(object(), session, None, "full")
+        await session.idle_task
+        backend.transcribe_pcm16.assert_called_once()
+        assert not session.stt_prior_responses
+        assert not old.done()
+    finally:
+        old.cancel()
+        await asyncio.gather(old, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_deferred_full_idle_publish_rechecks_backend(monkeypatch):
+    server, session_mod = _load("server"), _load("session")
+    instance, session, _ = _server_and_session(server, session_mod)
+    monkeypatch.setattr(server.asyncio, "sleep", AsyncMock())
+    instance._send_json = AsyncMock(return_value=True)
+    deferred = []
+    instance._start_session_response_task = lambda session, coro, **kw: deferred.append(coro)
+    await instance._process_stt_stream_whisper_segmented(
+        session, _frame(2000) * 2, 16000, backend_name="faster_whisper"
+    )
+    instance._schedule_idle_finalizer(object(), session, None, "full")
+    await session.idle_task
+    instance.stt_backend = "vosk"
+    await deferred.pop()
+    instance._send_json.assert_not_awaited()

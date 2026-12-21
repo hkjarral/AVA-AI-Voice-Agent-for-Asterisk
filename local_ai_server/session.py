@@ -81,6 +81,7 @@ class SessionContext:
     stt_segment_in_speech: bool = False
     stt_segment_generation: int = 0
     stt_segment_cancel_generation: int = 0
+    stt_prior_responses: set[asyncio.Task] = field(default_factory=set, repr=False, compare=False)
     stt_final_done: Optional[asyncio.Event] = field(default=None, repr=False, compare=False)
     # Optional per-session Whisper segmenter policy supplied by the modular
     # pipeline. None inherits the Local AI Server environment/default.
