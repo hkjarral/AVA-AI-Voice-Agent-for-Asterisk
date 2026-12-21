@@ -56,17 +56,3 @@ def test_engine_fixture_initializes_the_real_handler_pre_stasis_state():
     engine=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='engine')
     assert any(isinstance(node,ast.Assign) and any(ast.unparse(target)=='instance._pre_stasis_channels' for target in node.targets)
                and ast.unparse(node.value)=='set()' for node in ast.walk(engine))
-
-
-def test_prepare_capacity_diagnostic_excludes_raw_docker_output(monkeypatch):
-    spec = importlib.util.spec_from_file_location('prepare_rig', ROOT / RIGS[0])
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-
-    def evidence(*args, **kwargs):
-        assert args[:3] == ('exec', '--user', 'appuser')
-        compile(args[-1], '<diagnostic>', 'exec')
-        return 'docker exit 125 [1]\nsecret-value\nprobe lines [34, 12]\nhelper lines [sensitive]'
-
-    monkeypatch.setattr(module, 'bounded_docker_evidence', evidence)
-    assert module.diagnose_server_refusal() == ['docker exit 125 [1]', 'probe lines [34, 12]']

@@ -9,7 +9,6 @@ import ast
 import hashlib
 import json
 import os
-import re
 import selectors
 from pathlib import Path
 import shutil
@@ -126,52 +125,6 @@ def bounded_docker_evidence(*args, limit=16384, seconds=5):
                      if not any(word in line.lower() for word in ('password','jwt_secret','access_token','bearer ')))
 
 
-def diagnose_server_refusal():
-    """Recheck only in this disposable fixture. Never log probe payloads or credentials."""
-    script = """
-import os, re, runpy, subprocess, traceback
-path = '/usr/local/lib/aava-update-preflight.py'
-probe = runpy.run_path(path)
-run = subprocess.run
-def observe(args, **kwargs):
-    result = run(args, **kwargs)
-    if result.returncode:
-        stderr = str(result.stderr).lower()
-        flags = ('permission denied', 'operation not permitted', 'no such file',
-                 'not found', 'invalid mount', 'read-only file system', 'timeout',
-                 'cannot connect', 'unknown flag', 'address already in use',
-                 'not a directory', 'out of memory', 'version is too old')
-        flags += ('mounting', 'runc', 'chdir', 'starting container process', 'network namespace',
-                  'statfs', 'procfd', 'no such process', 'executable file', 'rootfs', 'create shim',
-                  '/proc/', '/external/', 'cgroup', 'mountpoint', 'openat2', 'failed to create task',
-                  '/net/unix', 'boot_id', 'mountinfo', 'containerd', 'dockerd', '/usr/bin/')
-        binds = [arg for arg in args if arg.startswith('type=bind,src=')]
-        for index, bind in enumerate(binds):
-            src, dst = [part.split('=', 1)[1] for part in bind.split(',')[1:3]]
-            if src in stderr or dst in stderr:
-                print('mount index', [index])
-        print('docker exit', result.returncode, [i for i, k in enumerate(flags) if k in stderr])
-        print('helper lines', [int(i) for i in re.findall(r'line ([0-9]{1,6})', stderr[:4096])[:8]])
-    return result
-subprocess.run = observe
-try:
-    probe['run'](os.environ['HOST_PROJECT_ROOT'], ['installed'])
-except Exception as error:
-    while error is not None:
-        print('probe lines', [frame.lineno for frame in traceback.extract_tb(error.__traceback__)
-                              if frame.filename == path][-10:])
-        error = error.__cause__ or error.__context__
-else:
-    print('independent capacity recheck passed')
-"""
-    # Never substitute a successful diagnostic for the original observation.
-    evidence = bounded_docker_evidence('exec', '--user', 'appuser', '-e', 'AAVA_PREFLIGHT_WEB=1',
-                                   'admin_ui', 'python', '-c', script, limit=2048, seconds=65)
-    return [line for line in evidence.splitlines()
-            if line == 'independent capacity recheck passed'
-            or re.fullmatch(r'(?:docker exit -?[0-9]+|helper lines|probe lines|mount index) \[[0-9, ]*\]', line)]
-
-
 def qualify(args):
     info = json.loads(command('docker','info','--format','{{json .}}'))
     if info.get('OSType')!='linux' or any(name in info.get('OperatingSystem','').lower() for name in ('desktop','orbstack')):
@@ -256,9 +209,6 @@ def qualify(args):
         healthy = request(url+'/api/upgrade-prep/8',token=token)
         report['healthy'] = healthy
         items = {row['id']:row for row in healthy['items']}
-        if items['server']['state'] != 'pass':
-            report['capacity_diagnostic'] = diagnose_server_refusal()
-            print('Packaged capacity diagnostic', report['capacity_diagnostic'], flush=True)
         assert all(items[name]['state']=='pass' for name in ('server','ownership','accounts','config_agents','active_calls')),items
         assert items['backup']['state']=='not_observed' and items['target']['state']=='not_observed'
         assert not healthy['can_record'] and not healthy['can_upgrade']
