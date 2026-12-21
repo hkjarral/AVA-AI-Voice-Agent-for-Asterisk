@@ -143,6 +143,7 @@ class _CallState:
     input_active: bool = False
     output_active: bool = False
     processing: bool = False
+    protected_processing: bool = False
     suspended: bool = False
     self_announcement: bool = False
     terminal: bool = False
@@ -285,11 +286,14 @@ class NoInputWatchdog:
         self._log_transition(state, "caller_activity", source)
         self._wake(state)
 
-    async def note_processing(self, call_id: str, active: bool) -> None:
+    async def note_processing(self, call_id: str, active: bool, *, preserve_on_output_end: bool = False) -> None:
         """Pause timing while the agent processes a caller turn."""
         state = self._states.get(call_id)
         if not state or state.terminal:
             return
+        # Every admitted modular turn owns a completion, even if earlier
+        # audio has already stopped and this turn never produces output.
+        state.protected_processing = bool(active and preserve_on_output_end)
         changed = state.processing != bool(active)
         state.processing = bool(active)
         if active:
@@ -300,6 +304,12 @@ class NoInputWatchdog:
         if changed:
             self._log_transition(state, "processing_pause" if active else "processing_resume")
         self._wake(state)
+
+    async def finish_protected_processing(self, call_id: str) -> None:
+        """Release a modular no-output turn without changing ordinary processing policy."""
+        state = self._states.get(call_id)
+        if state and state.protected_processing:
+            await self.note_processing(call_id, False)
 
     async def note_input_state(self, call_id: str, active: bool, source: str) -> None:
         """Pause for acoustic input; short bursts resume the remaining budget."""
@@ -360,6 +370,7 @@ class NoInputWatchdog:
                 else None
             )
         state.output_active = True
+        state.protected_processing = False
         state.processing = False
         state.deadline = None
         if changed:
@@ -379,6 +390,13 @@ class NoInputWatchdog:
             return
         changed = state.output_active
         state.output_active = False
+        if state.protected_processing and state.processing:
+            # An old playback ending cannot complete a newer modular request.
+            # A new output start, or explicit no-output turn completion, releases it.
+            state.output_pause_remaining = None
+            state.deadline = None
+            self._wake(state)
+            return
         state.processing = False
         if preserve_policy_state:
             state.output_pause_remaining = None
