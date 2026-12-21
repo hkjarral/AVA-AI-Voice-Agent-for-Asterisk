@@ -345,7 +345,15 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
         if (snapshotToken !== token || receivedAt === null) return;
         const ttl = snapshot?.components?.local_ai_server?.details?.pipeline_llm?.usage_valid_for_ms;
         if (typeof ttl !== 'number' || !Number.isFinite(ttl) || ttl <= 0) return;
-        const timer = setTimeout(() => setClock(performance.now()), Math.max(0, receivedAt + ttl - performance.now()));
+        let timer: ReturnType<typeof setTimeout>;
+        const expire = () => {
+            const now = performance.now();
+            setClock(now);
+            const remaining = receivedAt + ttl - now;
+            // Browsers may wake early: keep the deadline armed until it passes.
+            if (remaining > 0) timer = setTimeout(expire, Math.max(1, remaining));
+        };
+        timer = setTimeout(expire, Math.max(0, receivedAt + ttl - performance.now()));
         return () => clearTimeout(timer);
     }, [snapshot, snapshotToken, token, receivedAt]);
 

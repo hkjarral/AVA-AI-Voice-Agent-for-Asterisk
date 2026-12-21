@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Re-arm the pipeline usage display deadline when the browser timer wakes early (#995).
+
 ## [8.0.3] - 2026-12-21
 
 ### Security
