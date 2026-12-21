@@ -23,10 +23,15 @@ def _components(monkeypatch, runtime_mode, *, tts_loaded=True, startup_errors=No
     return instance._build_live_status_components()["local_ai_server"]
 
 
-def test_minimal_mode_unloaded_builtin_llm_is_ready(monkeypatch):
+def test_minimal_push_leaves_route_aware_classification_to_admin(monkeypatch):
+    # Older Admin releases cannot check whether an enabled route still needs
+    # the built-in LLM. Keep the wire observation conservative across upgrades.
     component = _components(monkeypatch, "minimal")
-    assert component["state"] == "ready"
-    assert component["summary"] == "Local AI ready, 2/2 models loaded"
+    assert component["state"] == "degraded"
+    assert component["summary"] == "Local AI degraded, 2/3 models loaded"
+    assert component["details"]["config"]["runtime_mode"] == "minimal"
+    assert component["details"]["models"]["llm"]["loaded"] is False
+    assert component["metrics"]["models_total"] == 3
 
 
 @pytest.mark.parametrize(
