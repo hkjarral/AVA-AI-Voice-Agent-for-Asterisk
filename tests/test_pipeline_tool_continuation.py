@@ -1684,3 +1684,36 @@ async def test_silent_or_failed_pipeline_turn_releases_only_protected_processing
         resume.set()
         await engine._cleanup_call(CALL)
         await watchdog.stop(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transcript", [
+    "What can you help me with", "Can you tell me the opening hours",
+    "هل يمكنك مساعدتي؟", "営業時間 は 何時 ですか？", "What services do you offer?",
+])
+async def test_normal_pipeline_question_retries_premature_hangup(monkeypatch, transcript):
+    hangup = _Tool("hangup_call", {"status": "success", "will_hangup": True})
+    llm = _ScriptedLLM(
+        LLMResponse(text="", tool_calls=[_call("hangup_call", "premature")]),
+        LLMResponse(text="I can help with that.", tool_calls=[]),
+    )
+    engine, session = await _run(
+        monkeypatch, llm, [hangup], context_tools=["hangup_call"], transcript=transcript,
+    )
+    assert hangup.calls == []
+    assert len(llm.requests) == 2
+    assert llm.requests[1]["options"]["tools_enabled"] is False
+    assert "I can help with that." in _assistant(session)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transcript,mode", [
+    ("Can you end the call please?", "normal"),
+    ("Can you help me?", "relaxed"),
+])
+async def test_question_guard_preserves_closing_request_and_relaxed_policy(monkeypatch, transcript, mode):
+    hangup = _Tool("hangup_call", {"status": "success"})
+    llm = _ScriptedLLM(LLMResponse(text="", tool_calls=[_call("hangup_call", "allowed")]))
+    await _run(monkeypatch, llm, [hangup], context_tools=["hangup_call"],
+               transcript=transcript, tools_cfg={"hangup_call": {"policy": {"mode": mode}}})
+    assert len(hangup.calls) == 1
