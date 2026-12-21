@@ -194,6 +194,46 @@ async def test_openai_llm_adapter_chat_completion(monkeypatch):
     assert request["json"]["messages"][-1] == {"role": "user", "content": "hello"}
 
 
+async def _generate_tool_calls(arguments):
+    app_config = _build_app_config()
+    tool_call = {"id": "call_1", "type": "function", "function": {"name": "hangup_call", "arguments": arguments}}
+    message = {"role": "assistant", "content": None, "tool_calls": [tool_call]}
+    body = json.dumps({"choices": [{"finish_reason": "tool_calls", "message": message}]}).encode("utf-8")
+    adapter = OpenAILLMAdapter(
+        "openai_llm",
+        app_config,
+        OpenAIProviderConfig(**app_config.providers["openai"]),
+        {"use_realtime": False},
+        session_factory=lambda: _FakeSession(body),
+    )
+    await adapter.start()
+    return (await adapter.generate("call-1", "hello", {}, {})).tool_calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("arguments", "parameters"),
+    [
+        ("", {}),
+        (None, {}),
+        ("null", {}),
+        ({}, {}),
+        ({"reason": "done"}, {"reason": "done"}),
+        ('{"reason": "done"}', {"reason": "done"}),
+    ],
+)
+async def test_openai_llm_generate_keeps_tool_calls_with_lenient_arguments(arguments, parameters):
+    assert await _generate_tool_calls(arguments) == [
+        {"id": "call_1", "name": "hangup_call", "parameters": parameters, "type": "function"}
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", ["[]", "{not json"])
+async def test_openai_llm_generate_drops_tool_calls_without_an_arguments_object(arguments):
+    assert await _generate_tool_calls(arguments) == []
+
+
 @pytest.mark.asyncio
 async def test_openai_llm_uses_captured_registry_for_tool_schemas(monkeypatch):
     app_config = _build_app_config()
@@ -325,6 +365,16 @@ async def _stream_tool_calls(tool_call_deltas):
     await adapter.start()
     _ = [chunk async for chunk in adapter.generate_stream("call-1", "hello", {"system_prompt": "You are helpful."}, {})]
     return adapter._pending_tool_calls_by_call["call-1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", ["", "null", "[]", "{not json"])
+async def test_openai_llm_stream_tool_call_parameters_are_always_a_dict(arguments):
+    calls = await _stream_tool_calls(
+        [[{"index": 0, "id": "call_1", "function": {"name": "hangup_call", "arguments": arguments}}]]
+    )
+
+    assert [call["parameters"] for call in calls] == [{}]
 
 
 @pytest.mark.asyncio

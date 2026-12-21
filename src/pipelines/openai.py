@@ -33,7 +33,7 @@ from ..audio import (
 from ..config import AppConfig, OpenAIProviderConfig, resolve_openai_tts_transport
 from ..utils.provider_catalog import provider_default, provider_models
 from ..logging_config import get_logger
-from .base import LLMComponent, STTComponent, TTSComponent, LLMResponse
+from .base import LLMComponent, STTComponent, TTSComponent, LLMResponse, parse_tool_call_arguments
 from .openai_realtime_tts import RealtimeTTSPool
 from ..tools.registry import tool_registry
 from ..core.no_input_watchdog import _coerce_bool
@@ -688,7 +688,7 @@ class OpenAILLMAdapter(LLMComponent):
                                 parsed_tool_calls.append({
                                     "id": tc.get("id"),
                                     "name": name,
-                                    "parameters": json.loads(args),
+                                    "parameters": parse_tool_call_arguments(args),
                                     "type": tc.get("type", "function")
                                 })
                             except Exception as e:
@@ -879,8 +879,8 @@ class OpenAILLMAdapter(LLMComponent):
                 for idx in sorted(_tool_call_accum):
                     entry = _tool_call_accum[idx]
                     try:
-                        params = json.loads(entry["arguments"]) if entry["arguments"] else {}
-                    except json.JSONDecodeError:
+                        params = parse_tool_call_arguments(entry["arguments"])
+                    except (json.JSONDecodeError, TypeError):
                         params = {}
                     self._pending_tool_calls_by_call[call_id].append({
                         "id": entry["id"],
