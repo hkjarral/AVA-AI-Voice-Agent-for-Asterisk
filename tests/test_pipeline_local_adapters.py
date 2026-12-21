@@ -486,3 +486,81 @@ async def test_failed_one_shot_stt_does_not_detach_replacement(monkeypatch):
     assert adapter._sessions["call"] is replacement
     assert old.websocket.closed
     assert not replacement.websocket.closed
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["auth", "set_mode", "ack"])
+async def test_stt_acquisition_cancellation_retires_unindexed_or_indexed_socket(monkeypatch, stage):
+    config = _build_app_config()
+    adapter = LocalSTTAdapter("local_stt", config, LocalProviderConfig(**config.providers["local"]))
+    ws = _MockWebSocket()
+    reached = asyncio.Event()
+    async def connect(*args, **kwargs):
+        return ws
+    async def send(data):
+        ws.sent.append(data)
+        if stage == "set_mode":
+            reached.set()
+            await asyncio.Event().wait()
+    async def recv():
+        reached.set()
+        await asyncio.Event().wait()
+    monkeypatch.setattr("src.pipelines.local.websockets.connect", connect)
+    monkeypatch.setattr(ws, "send", send)
+    monkeypatch.setattr(ws, "recv", recv)
+    options = {"auth_token": "fixture"} if stage == "auth" else {}
+    task = asyncio.create_task(adapter.transcribe("call", b"audio", 16000, options))
+    await asyncio.wait_for(reached.wait(), 1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert "call" not in adapter._sessions
+    assert ws.closed
+
+
+@pytest.mark.asyncio
+async def test_stt_closed_call_rejects_queued_transcription(monkeypatch):
+    config = _build_app_config()
+    adapter = LocalSTTAdapter("local_stt", config, LocalProviderConfig(**config.providers["local"]))
+    lock = asyncio.Lock()
+    adapter._transcribe_locks["call"] = lock
+    await lock.acquire()
+    queued = asyncio.create_task(adapter.transcribe("call", b"audio", 16000, {}))
+    await asyncio.sleep(0)
+    await adapter.close_call("call")
+    lock.release()
+    with pytest.raises(RuntimeError, match="closed"):
+        await queued
+
+
+@pytest.mark.asyncio
+async def test_stt_cleanup_survives_second_cancellation(monkeypatch):
+    config = _build_app_config()
+    adapter = LocalSTTAdapter("local_stt", config, LocalProviderConfig(**config.providers["local"]))
+    ws = _MockWebSocket()
+    closing, release = asyncio.Event(), asyncio.Event()
+    async def close():
+        closing.set()
+        await release.wait()
+        ws.closed = True
+    monkeypatch.setattr(ws, "close", close)
+    task = asyncio.create_task(adapter._retire_websocket(ws))
+    await closing.wait()
+    task.cancel()
+    await task
+    release.set()
+    await asyncio.gather(*adapter._retiring_websockets)
+    assert ws.closed
+
+@pytest.mark.asyncio
+async def test_stt_setup_failure_closes_socket_before_indexing(monkeypatch):
+    config = _build_app_config()
+    adapter = LocalSTTAdapter("local_stt", config, LocalProviderConfig(**config.providers["local"]))
+    ws = _MockWebSocket()
+    ws.push(json.dumps(dict(type="auth_response", status="rejected")))
+    async def connect(*args, **kwargs):
+        return ws
+    monkeypatch.setattr("src.pipelines.local.websockets.connect", connect)
+    with pytest.raises(RuntimeError, match="authentication rejected"):
+        await adapter.transcribe("call", b"audio", 16000, {"auth_token": "fixture"})
+    assert ws.closed
+    assert "call" not in adapter._sessions
