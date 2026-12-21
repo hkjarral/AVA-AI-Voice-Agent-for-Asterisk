@@ -1334,3 +1334,67 @@ async def test_continuation_drain_teardown_propagates_and_stops_owned_stream():
     assert waiter.cancelled()
     assert manager.stop_streaming_playback.await_count == 2
     assert manager.stop_streaming_playback.await_args_list[-1].kwargs == {}
+
+
+@pytest.mark.asyncio
+async def test_ari_keypad_during_prompt_queues_one_reply_and_cleanup_retires_timer(monkeypatch):
+    """DTMF completes a queued turn; speech barge-in separately owns playback cancellation."""
+    from src.engine import KEYPAD_DONE_NOTE
+
+    draining = asyncio.Event()
+    release = asyncio.Event()
+
+    async def drain(engine, session):
+        if not draining.is_set():
+            draining.set()
+            await release.wait()
+        return None
+
+    pin = _ok_pin()
+    read = _Tool("read_messages", {"status": "success", "message": "One message."})
+    llm = _ScriptedLLM(
+        LLMResponse(tool_calls=[_call("check_pin", "initial")]),
+        LLMResponse(text="Please enter your PIN."),
+        LLMResponse(tool_calls=[_call("read_messages", "keypad-result")]),
+        LLMResponse(text="Your message is ready."),
+    )
+    engine, session = await _run(
+        monkeypatch, llm, [pin, read], real_stream=True, drain_hook=drain,
+        tools_cfg={"keypad_input": {"enabled": True, "pause_sec": 0.5}}, settle=0.1,
+    )
+    async def digit(value):
+        await engine._handle_dtmf_received({"channel": {"id": CALL}, "digit": value})
+
+    try:
+        await asyncio.wait_for(draining.wait(), 1)
+        generation = session.pipeline_speech_generation
+        await digit("1")
+        first_timer = engine._keypad_timers[CALL]
+        await digit("#")
+        assert first_timer.cancelled()
+        await asyncio.sleep(0.05)
+        assert CALL not in engine._keypad_timers
+        assert session.pipeline_speech_generation == generation
+        assert len(llm.requests) == 2  # Current prompt still owns the worker.
+        assert read.calls == []
+        release.set()
+        for _ in range(100):
+            if len(llm.requests) == 4:
+                break
+            await asyncio.sleep(0.02)
+        assert len(llm.requests) == 4
+        assert llm.requests[2]["transcript"] == KEYPAD_DONE_NOTE
+        assert len(pin.calls) == len(read.calls) == 1
+        await asyncio.sleep(0.6)  # Replaced digit timer cannot inject a second turn.
+        assert len(llm.requests) == 4
+        await digit("2")
+        pending = engine._keypad_timers[CALL]
+        await engine._cleanup_call(CALL)
+        assert pending.cancelled() and CALL not in engine._keypad_timers
+        assert await engine.session_store.get_by_call_id(CALL) is None
+        assert CALL not in engine._pipeline_transcript_queues
+        await asyncio.sleep(0.6)
+        assert len(llm.requests) == 4
+    finally:
+        release.set()
+        await engine._cleanup_call(CALL)
