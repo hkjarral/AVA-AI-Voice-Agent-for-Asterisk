@@ -10809,9 +10809,11 @@ class Engine:
             await self._put_pipeline_stream_chunk(
                 call_id, stream_id, stream_queue, None, owner_check=owner_check,
             )
-            await self.streaming_playback_manager.stop_streaming_playback(
+            drained = await self.streaming_playback_manager.stop_streaming_playback(
                 call_id, drain=True
             )
+            if not drained and owner_check is not None and not owner_check():
+                raise _PipelinePlaybackInterrupted("The caller turn changed during playback")
             logger.info(
                 "Pipeline tool continuation streaming completed",
                 call_id=call_id,
@@ -16590,6 +16592,18 @@ class Engine:
                     action_id=session.pending_deferred_transfer.get("id"),
                 )
                 return
+            # A modular pipeline may start its queued turn as soon as the stopped
+            # stream releases its drain waiter. Own only output present at acceptance.
+            pipeline_cleanup = provider is None and call_id in getattr(self, "_pipeline_transcript_queues", {})
+            interrupted_playbacks = {}
+            if pipeline_cleanup:
+                if not self.session_store.is_current_call(session):
+                    return
+                interrupted_playbacks = self.session_store.snapshot_playbacks_for_call(call_id)
+            interrupted_tokens = {
+                token: session.tts_token_generations.get(token, 0)
+                for token in session.tts_tokens
+            } if pipeline_cleanup else {}
             # Publish the accepted interruption before playback cleanup can
             # yield. A pipeline recovery request may finish while stop/drain
             # is still pending, before STT has a replacement transcript.
@@ -16697,9 +16711,13 @@ class Engine:
 
             # Stop any active ARI playbacks (file playback and edge cases).
             try:
-                playback_ids = await self.session_store.list_playbacks_for_call(call_id)
+                playback_ids = interrupted_playbacks if pipeline_cleanup else await self.session_store.list_playbacks_for_call(call_id)
                 for pid in playback_ids:
                     try:
+                        if pipeline_cleanup:
+                            current = await self.session_store.get_playback(pid)
+                            if current is not interrupted_playbacks[pid] or not self.session_store.is_current_call(session):
+                                continue
                         await self.ari_client.stop_playback(pid)
                     except Exception:
                         logger.debug("Playback stop error during barge-in", playback_id=pid, exc_info=True)
@@ -16708,13 +16726,14 @@ class Engine:
 
             # Clear any platform gating tokens (pipelines/file playback only).
             try:
-                tokens = list(getattr(session, "tts_tokens", set()) or [])
+                tokens = list(interrupted_tokens) if pipeline_cleanup else list(getattr(session, "tts_tokens", set()) or [])
                 for token in tokens:
                     try:
+                        guards = dict(expected_session=session, expected_generation=interrupted_tokens[token]) if pipeline_cleanup else {}
                         if self.conversation_coordinator:
-                            await self.conversation_coordinator.on_tts_end(call_id, token, reason="barge-in")
+                            await self.conversation_coordinator.on_tts_end(call_id, token, reason="barge-in", **guards)
                         else:
-                            await self.session_store.clear_gating_token(call_id, token)
+                            await self.session_store.clear_gating_token(call_id, token, **guards)
                     except Exception:
                         logger.debug("Failed to clear gating token during barge-in", token=token, exc_info=True)
             except Exception:
@@ -21462,6 +21481,7 @@ class Engine:
                         if _filler_phrases:
                             import random as _rnd
                             _filler_text = _rnd.choice(_filler_phrases)
+                            _filler_interrupted = False
                             try:
                                 _filler_q: asyncio.Queue = asyncio.Queue(maxsize=64)
                                 _old_pn = getattr(session, "provider_name", None)
@@ -21499,14 +21519,17 @@ class Engine:
                                     )
                                     # Wait for filler playback to finish, then release the
                                     # streaming slot so the real LLM→TTS overlap can use it.
-                                    await self.streaming_playback_manager.stop_streaming_playback(call_id, drain=True)
+                                    if not await self.streaming_playback_manager.stop_streaming_playback(call_id, drain=True):
+                                        # Barge-in stopped the filler: end the turn only if the caller has moved on.
+                                        _filler_interrupted = not continuation_current("pipeline-filler-drain")
                                     # Backdate tts_ended_ts so the post_tts_end_protection_ms
                                     # window has already expired. This avoids blocking barge-in
                                     # between filler and real response, while keeping the echo
                                     # protection mechanism intact for future TTS emissions.
                                     _post_guard = getattr(self.config, "barge_in", None)
                                     _post_ms = getattr(_post_guard, "post_tts_end_protection_ms", 250) if _post_guard else 250
-                                    session.tts_ended_ts = time.time() - (_post_ms / 1000.0) - 0.01
+                                    if continuation_current("pipeline-filler-guard"):
+                                        session.tts_ended_ts = time.time() - (_post_ms / 1000.0) - 0.01
                                 if _old_pn is not None:
                                     self._assign_session_provider(session, _old_pn)
                             except Exception:
@@ -21515,6 +21538,16 @@ class Engine:
                                     await self.streaming_playback_manager.stop_streaming_playback(call_id)
                                 except Exception:
                                     pass
+                            if _filler_interrupted:
+                                # Retain context, never requeue the stale request (which could
+                                # replay tools). Merge announcements added while filler drained.
+                                # No await between ownership validation and the history update.
+                                if (self.session_store.is_current_call(session)
+                                        and self._pipeline_output_allowed(call_id, session, stage="filler-retired-history")):
+                                    conversation_history = list(session.conversation_history or [])
+                                    append_history(session, "user", transcript_text, history=conversation_history)
+                                    session.conversation_history = list(conversation_history)
+                                return
 
                     # ── Streaming overlap: LLM tokens → sentence split → TTS ──
                     # Works even when tools are configured: if the LLM returns a tool
@@ -23186,11 +23219,22 @@ class Engine:
                     else:
                         await cancel_flush()
                         turn_task = None
+                    turn_transcript_count = caller_transcripts
                     try:
                         await run_turn(aggregated, speech_generation, transcript_generation)
                     finally:
-                        if turn_task is not None:
-                            running_flush_turns.discard(turn_task)
+                        try:
+                            watchdog = getattr(self, "no_input_watchdog", None)
+                            # Only an admitted nonempty transcript can take over
+                            # processing. A queued blank final can advance the STT
+                            # generation without ever starting a caller turn.
+                            if (watchdog is not None
+                                    and self.session_store.is_current_call(session)
+                                    and caller_transcripts == turn_transcript_count):
+                                await watchdog.finish_protected_processing(call_id)
+                        finally:
+                            if turn_task is not None:
+                                running_flush_turns.discard(turn_task)
 
                 async def schedule_flush() -> None:
                     nonlocal flush_task
@@ -23226,7 +23270,9 @@ class Engine:
                             continue
                         caller_transcripts += 1
                         await self._no_input_note_activity(call_id, "pipeline:transcript")
-                        await self._no_input_note_processing(call_id, True)
+                        watchdog = getattr(self, "no_input_watchdog", None)
+                        if watchdog is not None:
+                            await watchdog.note_processing(call_id, True, preserve_on_output_end=True)
                         if not pending_segments:
                             pending_speech_generation = queued_speech_generation
                         elif pending_speech_generation is not None:

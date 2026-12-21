@@ -64,6 +64,10 @@ class Refusal(Exception):
     pass
 
 
+class NetworkTableMountError(Refusal):
+    """The runtime could not bind a procfs socket table before helper startup."""
+
+
 class ExternalEvidenceUnavailable(Refusal):
     """External store proof is absent/stale, never a measured capacity failure."""
 
@@ -510,6 +514,14 @@ def command(args, timeout=12, *, input=None):
     except FileNotFoundError:
         raise Refusal("Docker CLI is missing from the environment running this check. Install the matching Docker CLI and Buildx plugin there, then retry.") from None
     if result.returncode:
+        # Some runtimes cannot bind this dynamic procfs leaf even when
+        # the daemon is live. Only recognize the pre-exec mount error.
+        if (args[:2] == ["docker", "run"] and result.returncode == 127
+                and "--helper" in args and "measure" in args
+                and re.search(r'error mounting "/proc/[1-9][0-9]*/net/unix" to rootfs at '
+                              r'"/external/(?:dockerd|containerd)/net/unix".*no such file or directory',
+                              (result.stderr or "")[:4096])):
+            raise NetworkTableMountError("Cannot mount the daemon socket table.")
         if args[:2] == ["docker", "buildx"]:
             error = (result.stderr or "")[:4096].lower()
             if "buildx" in error and ("not a docker command" in error or "unknown command" in error):
@@ -788,9 +800,17 @@ def require_web_version(info):
 
 def measure_web(info, project):
     require_web_version(info)
-    def helper_command(args, *, external_proof=False):
+    def helper_command(args, *, external_proof=False, net_binds=None):
         try:
-            return command(args, input=source)
+            try:
+                return command(args, input=source)
+            except NetworkTableMountError:
+                if not net_binds or not external_proof:
+                    raise
+                # Retry startup once using only those same PIDs' read-only
+                # network metadata directories. Never include submounts.
+                # The helper still reads only net/unix and verifies both inodes.
+                return command([net_binds.get(arg, arg) for arg in args], input=source)
         except Refusal:
             # Only launches which consume the external evidence are classified
             # as unavailable proof. A fresh base measurement still must pass.
@@ -858,6 +878,7 @@ def measure_web(info, project):
     original_mounts = list(mounts)
     storage_args = []
     evidence = None
+    net_binds = {}
     if external_containerd(info):
         try:
             mounts += ["--mount", "type=bind,src=" + info["DockerRootDir"] + "/" + EXTERNAL_EVIDENCE + ",dst=/evidence,readonly"]
@@ -871,7 +892,11 @@ def measure_web(info, project):
                     source_path = evidence[name]["exe_path"] if field == "exe" else "/proc/" + str(evidence[name]["pid"]) + "/" + field
                     mounts += ["--mount", "type=bind,src=" + source_path + ",dst=/external/" + name + "/" + field + ",readonly"]
                 proc = evidence[name]
-                mounts += ["--mount", "type=bind,src=/proc/" + str(proc["pid"]) + "/net/unix,dst=/external/" + name + "/net-unix,readonly"]
+                src = "/proc/" + str(proc["pid"]) + "/net"
+                dst = "/external/" + name + "/net"
+                leaf = "type=bind,src=" + src + "/unix,dst=" + dst + "/unix,readonly"
+                mounts += ["--mount", leaf]
+                net_binds[leaf] = "type=bind,src=" + src + ",dst=" + dst + ",bind-recursive=disabled,readonly"
             mounts += ["--mount", "type=bind,src=/proc/sys/kernel/random/boot_id,dst=/external/boot,readonly",
                        "--mount", "type=bind,src=/proc/" + str(evidence["containerd"]["pid"]) + "/mountinfo,dst=/external/mountinfo,readonly"]
             mounts += ["--mount", "type=bind,src=" + evidence["marker"]["path"] + ",dst=/external/marker,readonly"]
@@ -883,7 +908,7 @@ def measure_web(info, project):
     def measurement():
         return json.loads(helper_command(base + ["--user=0:0"] + mounts +
             [image, "-I", "-S", "-c", MEASURE_BOOTSTRAP, "--helper", "measure", "--expected-id", info["ID"],
-             "--host-project", project, "--host-docker-root", info["DockerRootDir"]] + storage_args, external_proof=evidence is not None))
+             "--host-project", project, "--host-docker-root", info["DockerRootDir"]] + storage_args, external_proof=evidence is not None, net_binds=net_binds))
     try:
         measured = measurement()
     except ExternalEvidenceUnavailable:
@@ -1310,7 +1335,7 @@ def verify_external_runtime(evidence, prefix=""):
                 raise external_refusal()
         if (exe.st_dev, exe.st_ino) != (proc["exe_device"], proc["exe_inode"]):
             raise external_refusal()
-        net_path = base + "/net-unix" if prefix else base + "/net/unix"
+        net_path = base + "/net/unix"
         if listening_socket(bounded_read(net_path, 2 * 1024 * 1024), proc["socket"]["path"]) != proc["socket"]["inode"]:
             raise external_refusal()
     roots = [item["path"] for item in evidence["stores"]]

@@ -4073,7 +4073,14 @@ class StreamingPlaybackManager:
                     except (asyncio.TimeoutError, TypeError, ValueError):
                         logger.warning("Streaming drain timed out; aborting playback", call_id=call_id, stream_id=stream_id)
                     except asyncio.CancelledError:
-                        raise
+                        current = asyncio.current_task()
+                        if not task.cancelled() or (current is not None and current.cancelling()):
+                            raise
+                        # Barge-in stopped the stream while this caller waited for it to drain. That
+                        # cancellation belongs to the stream, not to the waiter: re-raising it ends the
+                        # pipeline dialog worker, and the call stops answering.
+                        logger.info("🎵 STREAMING PLAYBACK - Stopped before drain finished", call_id=call_id, stream_id=stream_id)
+                        return False
                     except Exception:
                         logger.debug("Streaming drain failed; aborting playback", call_id=call_id, stream_id=stream_id, exc_info=True)
 

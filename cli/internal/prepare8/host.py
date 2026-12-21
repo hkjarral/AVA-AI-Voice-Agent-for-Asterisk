@@ -370,6 +370,11 @@ def snapshot(root, *, host_processes=True):
                 and name not in services and str(label.get(PREFIX+'oneoff')).lower() in ('false', 'none'))
         require(re.fullmatch('[0-9a-f]{64}', row.get('Id', '')) and re.fullmatch('sha256:[0-9a-f]{64}', row.get('Image', '')))
         require(row.get('State', {}).get('Status') in ('running', 'exited', 'created'))
+        # Docker may reorder inspect Mounts between reads of the same
+        # container. Preserve every record and duplicate. Other lists such
+        # as Compose file order remain significant for admission.
+        if isinstance(row.get('Mounts'), list):
+            row['Mounts'] = sorted(row['Mounts'], key=lambda mount: json.dumps(mount, sort_keys=True))
         services[name] = row
     require(envfiles == ['.env'] and 'admin_ui' in services and 'ai_engine' in services)
     if not host_processes:

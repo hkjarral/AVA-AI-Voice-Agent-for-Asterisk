@@ -89,7 +89,8 @@ def runtime_fixture(tmp_path, monkeypatch):
         (directory / "stat").write_bytes(str(pid).encode() + b" (" + name.encode() + b") " + b" ".join([b"S"] + [b"0"]*18 + [b"1234"] + [b"0"]*10))
         (directory / "cmdline").write_bytes(name.encode() + b"\0")
         (directory / "exe").write_bytes(b"binary")
-        (directory / "net-unix").write_text("Num RefCount Protocol Flags Type St Inode Path\n0: 2 0 00010000 0001 01 987 /run/" + name + ".sock\n")
+        (directory / "net").mkdir()
+        (directory / "net/unix").write_text("Num RefCount Protocol Flags Type St Inode Path\n0: 2 0 00010000 0001 01 987 /run/" + name + ".sock\n")
         (directory / "fdinfo").write_text("ino:\t987\n")
         st = (directory / "exe").stat()
         evidence[name] = {"pid": pid, "start": "1234", "cmdline": p.hashlib.sha256((directory / "cmdline").read_bytes()).hexdigest(), "exe_device": st.st_dev, "exe_inode": st.st_ino, "exe_path": "/usr/bin/" + name, "socket": {"path": "/run/" + name + ".sock", "inode": "987", "fd": 3}}
@@ -135,7 +136,7 @@ def test_runtime_refuses_restarts_replacement_or_mount_drift(tmp_path, monkeypat
     elif change == "exe":
         evidence["containerd"]["exe_inode"] += 1
     elif change == "socket_path":
-        (prefix / "containerd" / "net-unix").write_text("Num RefCount Protocol Flags Type St Inode Path\n0: 2 0 00010000 0001 01 988 /run/containerd.sock\n")
+        (prefix / "containerd" / "net/unix").write_text("Num RefCount Protocol Flags Type St Inode Path\n0: 2 0 00010000 0001 01 988 /run/containerd.sock\n")
     elif change == "mount":
         (prefix / "mountinfo").write_bytes(b"1 0 8:2 / / rw - ext4 /dev/other rw\n")
     elif change == "deep_mount":
@@ -169,7 +170,8 @@ def test_normal_nonroot_host_falls_back_to_installed_admin_helper(monkeypatch):
     assert called == [(info, "/install")]
 
 
-def test_775_admin_image_receives_candidate_source_and_only_metadata_file_binds(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", [None, "leaf", "unavailable", "identity"])
+def test_775_admin_image_receives_candidate_source_and_scoped_metadata_binds(tmp_path, monkeypatch, failure):
     prefix, evidence = runtime_fixture(tmp_path, monkeypatch)
     info = {"ID": "engine", "DockerRootDir": "/docker", "Containerd": {"Address": "/run/containerd.sock"}, "ServerVersion": "29.0.0"}
     image = "sha256:" + "a"*64
@@ -190,6 +192,21 @@ def test_775_admin_image_receives_candidate_source_and_only_metadata_file_binds(
         if mode == "measure":
             mounts = [arg for arg in args if arg.startswith("type=bind")]
             assert all(arg.endswith(",readonly") for arg in mounts)
+            if len(calls) == 2:
+                assert "type=bind,src=/proc/100/net/unix,dst=/external/dockerd/net/unix,readonly" in mounts
+                if failure == "identity":
+                    raise p.Refusal("Evidence mismatch")
+                if failure:
+                    raise p.NetworkTableMountError("Cannot mount socket table")
+            else:
+                assert len(calls) == 3
+                assert [arg for arg in mounts if "/net" in arg] == [
+                    "type=bind,src=/proc/100/net,dst=/external/dockerd/net,bind-recursive=disabled,readonly",
+                    "type=bind,src=/proc/200/net,dst=/external/containerd/net,bind-recursive=disabled,readonly",
+                ]
+                assert [a for a in args if "/net" not in a] == [a for a in calls[1] if "/net" not in a]
+                if failure == "unavailable":
+                    raise p.NetworkTableMountError("Cannot mount directory")
             assert not any("sock,dst=" in arg or "src=/proc,dst=" in arg or "src=/,dst=" in arg for arg in mounts)
             assert not any("src=/content" in arg or "src=/overlay" in arg or "src=/metadata" in arg for arg in mounts)
             assert any("dst=/external/marker,readonly" in arg for arg in mounts)
@@ -200,9 +217,14 @@ def test_775_admin_image_receives_candidate_source_and_only_metadata_file_binds(
                                  "project_free": 40*p.G, "external_stores": [{"device": 2, "free": 40*p.G}]})
         return p.json.dumps({"snapshot_required": 2*p.G} if mode == "spool" else {})
     monkeypatch.setattr(p, "command", command)
+    if failure in ("unavailable", "identity"):
+        with pytest.raises(p.ExternalEvidenceUnavailable):
+            p.measure_web(info, "/install")
+        assert len(calls) == (2 if failure == "identity" else 3)
+        return
     result = p.measure_web(info, "/install")
     assert result["external_stores"][0]["free"] == 40*p.G
-    assert len(calls) == 4
+    assert len(calls) == (5 if failure else 4)
 
 
 def test_remote_external_daemon_never_uses_local_checkout_capacity(monkeypatch):
@@ -218,7 +240,7 @@ def test_remote_external_daemon_never_uses_local_checkout_capacity(monkeypatch):
 def test_nonroot_native_socket_activated_host_checks_local_process_and_checkout(tmp_path, monkeypatch):
     prefix, evidence = runtime_fixture(tmp_path, monkeypatch)
     evidence["dockerd"]["socket"]["path"] = "/run/docker.sock"
-    (prefix / "dockerd" / "net-unix").write_text("Num RefCount Protocol Flags Type St Inode Path\n0: 2 0 00010000 0001 01 987 /run/docker.sock\n")
+    (prefix / "dockerd" / "net/unix").write_text("Num RefCount Protocol Flags Type St Inode Path\n0: 2 0 00010000 0001 01 987 /run/docker.sock\n")
     info = {"ID": "engine", "DockerRootDir": "/docker", "Containerd": {"Address": "/run/containerd.sock"}}
     project = tmp_path / "install"
     project.mkdir()
@@ -241,7 +263,7 @@ def test_nonroot_native_socket_activated_host_checks_local_process_and_checkout(
         for name in ("dockerd", "containerd"):
             base = "/proc/" + str(evidence[name]["pid"]) + "/"
             if str(path).startswith(base):
-                tail = str(path)[len(base):].replace("net/unix", "net-unix")
+                tail = str(path)[len(base):]
                 return read(prefix / name / tail, limit)
         return read(path, limit)
     monkeypatch.setattr(p, "bounded_read", local_read)
@@ -249,3 +271,19 @@ def test_nonroot_native_socket_activated_host_checks_local_process_and_checkout(
     measured["project_inode"] += 1
     with pytest.raises(p.Refusal):
         p.measure_external_host(info, str(project))
+
+
+@pytest.mark.parametrize("code,detail,eligible", [
+    (127, 'no such file or directory', True),
+    (127, 'permission denied', False),
+    (125, 'no such file or directory', False),
+])
+def test_proc_table_retry_only_for_specific_startup_failure(monkeypatch, code, detail, eligible):
+    from types import SimpleNamespace
+    error = ('runc create failed: error mounting "/proc/100/net/unix" to rootfs at '
+             '"/external/dockerd/net/unix": mount src=/proc/100/net/unix: ' + detail)
+    monkeypatch.setattr(p.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=code, stderr=error))
+    for role in ("measure", "spool", "storage-discover"):
+        with pytest.raises(p.Refusal) as caught:
+            p.command(["docker", "run", "--helper", role])
+        assert isinstance(caught.value, p.NetworkTableMountError) == (eligible and role == "measure")
