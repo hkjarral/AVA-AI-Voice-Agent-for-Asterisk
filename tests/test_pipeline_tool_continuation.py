@@ -925,6 +925,19 @@ async def test_balanced_braces_allow_speech_before_the_next_token(monkeypatch):
         await engine._cleanup_call(CALL)
 
 
+def test_blank_final_does_not_invalidate_stream_or_displace_real_input():
+    queue = asyncio.Queue(maxsize=1)
+    engine = SimpleNamespace(_pipeline_transcript_queues={CALL: queue})
+    session = CallSession(call_id=CALL, caller_channel_id=CALL)
+    Engine._queue_pipeline_transcript(engine, session, "  ", None)
+    assert queue.empty()
+    Engine._queue_pipeline_transcript(engine, session, "Sales", None)
+    generation = session.pipeline_transcript_generation
+    Engine._queue_pipeline_transcript(engine, session, "", None)
+    assert session.pipeline_transcript_generation == generation
+    assert queue.get_nowait() == ("Sales", None, generation)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("when", ["completion", "playback"])
 async def test_interrupted_stream_cannot_dispatch_its_retained_call(monkeypatch, when):

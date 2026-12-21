@@ -20572,6 +20572,10 @@ class Engine:
         return _PipelineAudioFrame(pcm16, session.pipeline_speech_generation if len(pcm16) <= 640 and len(pcm16) % 2 == 0 else None)
 
     def _queue_pipeline_transcript(self, session: CallSession, text: str, speech_generation: Optional[int]) -> None:
+        # The dialog worker ignores blank finals. They must not retire an
+        # active stream or displace a real transcript from a full queue.
+        if not (text or "").strip():
+            return
         session.pipeline_transcript_generation += 1
         item = (text, speech_generation, session.pipeline_transcript_generation)
         queue = self._pipeline_transcript_queues.get(session.call_id)
@@ -21783,10 +21787,24 @@ class Engine:
                                 pass
 
                         if stream_result is not None:
-                            if not continuation_current("stream-result"):
-                                return
                             _pending_tools = stream_result.tool_calls
                             finish_reason = stream_result.metadata.get("finish_reason")
+                            if not continuation_current("stream-result"):
+                                # New input retires live actions. A completed spoken
+                                # save claim still needs the original turn's opt-in,
+                                # owner-checked background recovery.
+                                if streamed_chars and spoken_text.strip() and not _pending_tools and finish_reason == "stop":
+                                    self._pipeline_message_recovery(
+                                        call_id=call_id,
+                                        session=session,
+                                        pipeline=pipeline,
+                                        transcript_text=transcript_text,
+                                        context_for_llm=context_for_llm,
+                                        llm_options=llm_options,
+                                        response_text=spoken_text.strip(),
+                                        finish_reason=finish_reason,
+                                    )
+                                return
                         else:
                             # Preserve the original interface for older adapters.
                             pending = getattr(pipeline.llm_adapter, "_pending_tool_calls_by_call", {})

@@ -352,6 +352,46 @@ class _ClaimOnlyLLM(LLMComponent):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("caller, enabled, reason, saves", [
+    (ASK, True, "stop", 1),
+    (ASK, False, "stop", 0),
+    ("What time do you close?", True, "stop", 0),
+    (ASK, True, "tool_calls", 0),
+    (ASK, True, None, 0),
+])
+async def test_new_speech_after_streamed_save_claim_preserves_only_eligible_recovery(
+    monkeypatch, caller, enabled, reason, saves,
+):
+    from tests.test_pipeline_tool_continuation import _run, _TextTTS
+
+    tts = _TextTTS()
+
+    class StreamedPromise(_ClaimOnlyLLM):
+        supports_streaming = True
+        supports_stream_result = True
+
+        async def generate_stream(self, call_id, transcript, context, options, *, stream_result):
+            yield SHORT_REPLY
+            stream_result.metadata["finish_reason"] = reason
+            tts.session.pipeline_speech_generation += 1
+
+    tool = _TakeMessage()
+    llm = StreamedPromise([_call(args={"message": "Call me back about Saturday."})])
+    engine, session = await _run(
+        monkeypatch, llm, [tool], transcript=caller, context_tools=[TOOL], tools_cfg=CFG if enabled else {},
+        tts=tts, tts_options={"streaming_overlap": True}, real_stream=True,
+    )
+    try:
+        assert tts.texts == [SHORT_REPLY]
+        assert llm.generated == 0
+        assert llm.recovery_requests == [TOOL] * saves
+        assert len(tool.calls) == saves
+        engine.ari_client.hangup_channel.assert_not_awaited()
+    finally:
+        await engine._cleanup_call(session.call_id)
+
+
+@pytest.mark.asyncio
 async def test_turn_runs_the_recovered_tool_once_with_no_follow_up_reply(monkeypatch):
     engine = Engine(
         AppConfig(
