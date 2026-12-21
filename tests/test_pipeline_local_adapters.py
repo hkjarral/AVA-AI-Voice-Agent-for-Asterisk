@@ -403,3 +403,188 @@ async def test_pipeline_orchestrator_resolves_local_adapters():
     assert resolution.pipeline_name == "local_only"
 
     await orchestrator.stop()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["timeout", "cancel", "receive", "send"])
+async def test_one_shot_stt_retires_failed_connection_before_next_turn(monkeypatch, failure):
+    config = _build_app_config()
+    adapter = LocalSTTAdapter("local_stt", config, LocalProviderConfig(**config.providers["local"]))
+    old, fresh = _MockWebSocket(), _MockWebSocket()
+    old.push(json.dumps(dict(type="mode_ready", mode="stt")))
+    fresh.push(json.dumps(dict(type="mode_ready", mode="stt")))
+    sockets = iter([old, fresh])
+    async def connect(*args, **kwargs):
+        return next(sockets)
+    monkeypatch.setattr("src.pipelines.local.websockets.connect", connect)
+    await adapter.open_call("call", {})
+    if failure == "send":
+        async def failed_send(data):
+            raise RuntimeError("send failed")
+        monkeypatch.setattr(old, "send", failed_send)
+    task = asyncio.create_task(adapter.transcribe("call", b"\x00\x01"*80, 16000, {"response_timeout_sec": .02}))
+    for _ in range(20):
+        if len(old.sent) > 1:
+            break
+        await asyncio.sleep(.001)
+    if failure == "cancel":
+        task.cancel()
+        expected = asyncio.CancelledError
+    elif failure == "send":
+        expected = RuntimeError
+    elif failure == "receive":
+        old.push(RuntimeError("receive failed"))
+        expected = RuntimeError
+    else:
+        expected = asyncio.TimeoutError
+    with pytest.raises(expected):
+        await task
+    assert old.closed and "call" not in adapter._sessions
+    old.push(json.dumps(dict(type="stt_result", text="late old final", is_final=True)))
+    fresh.push(json.dumps(dict(type="stt_result", text="new final", is_final=True)))
+    assert await adapter.transcribe("call", b"\x00\x01"*80, 16000, {}) == "new final"
+    await adapter.stop()
+
+
+@pytest.mark.asyncio
+async def test_one_shot_stt_serializes_concurrent_turns(monkeypatch):
+    config = _build_app_config()
+    adapter = LocalSTTAdapter("local_stt", config, LocalProviderConfig(**config.providers["local"]))
+    ws = _MockWebSocket()
+    async def connect(*args, **kwargs):
+        return ws
+    monkeypatch.setattr("src.pipelines.local.websockets.connect", connect)
+    await adapter.open_call("call", {})
+    first = asyncio.create_task(adapter.transcribe("call", b"\x00\x01", 16000, {}))
+    second = asyncio.create_task(adapter.transcribe("call", b"\x00\x02", 16000, {}))
+    await asyncio.sleep(.01)
+    assert len(ws.sent) == 2  # set_mode plus first audio only
+    ws.push(json.dumps(dict(type="stt_result", text="first", is_final=True)))
+    assert await first == "first"
+    await asyncio.sleep(.01)
+    assert len(ws.sent) == 3
+    ws.push(json.dumps(dict(type="stt_result", text="second", is_final=True)))
+    assert await second == "second"
+    await adapter.stop()
+
+@pytest.mark.asyncio
+async def test_failed_one_shot_stt_does_not_detach_replacement(monkeypatch):
+    from types import SimpleNamespace
+    config = _build_app_config()
+    adapter = LocalSTTAdapter("local_stt", config, LocalProviderConfig(**config.providers["local"]))
+    old = SimpleNamespace(websocket=_MockWebSocket())
+    replacement = SimpleNamespace(websocket=_MockWebSocket())
+    async def ensure(*args):
+        adapter._sessions["call"] = old
+        return old
+    async def fail(*args):
+        adapter._sessions["call"] = replacement
+        raise RuntimeError("old request failed")
+    monkeypatch.setattr(adapter, "_ensure_session", ensure)
+    monkeypatch.setattr(adapter, "_transcribe_owned", fail)
+    with pytest.raises(RuntimeError):
+        await adapter.transcribe("call", b"audio", 16000, {})
+    assert adapter._sessions["call"] is replacement
+    assert old.websocket.closed
+    assert not replacement.websocket.closed
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["auth", "set_mode", "ack"])
+async def test_stt_acquisition_cancellation_retires_unindexed_or_indexed_socket(monkeypatch, stage):
+    config = _build_app_config()
+    adapter = LocalSTTAdapter("local_stt", config, LocalProviderConfig(**config.providers["local"]))
+    ws = _MockWebSocket()
+    reached = asyncio.Event()
+    async def connect(*args, **kwargs):
+        return ws
+    async def send(data):
+        ws.sent.append(data)
+        if stage == "set_mode":
+            reached.set()
+            await asyncio.Event().wait()
+    async def recv():
+        reached.set()
+        await asyncio.Event().wait()
+    monkeypatch.setattr("src.pipelines.local.websockets.connect", connect)
+    monkeypatch.setattr(ws, "send", send)
+    monkeypatch.setattr(ws, "recv", recv)
+    options = {"auth_token": "fixture"} if stage == "auth" else {}
+    task = asyncio.create_task(adapter.transcribe("call", b"audio", 16000, options))
+    await asyncio.wait_for(reached.wait(), 1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert "call" not in adapter._sessions
+    assert ws.closed
+
+
+@pytest.mark.asyncio
+async def test_stt_closed_call_rejects_queued_transcription(monkeypatch):
+    config = _build_app_config()
+    adapter = LocalSTTAdapter("local_stt", config, LocalProviderConfig(**config.providers["local"]))
+    lock = asyncio.Lock()
+    adapter._transcribe_locks["call"] = lock
+    await lock.acquire()
+    queued = asyncio.create_task(adapter.transcribe("call", b"audio", 16000, {}))
+    await asyncio.sleep(0)
+    await adapter.close_call("call")
+    lock.release()
+    with pytest.raises(RuntimeError, match="closed"):
+        await queued
+
+
+@pytest.mark.asyncio
+async def test_stt_cleanup_survives_second_cancellation(monkeypatch):
+    config = _build_app_config()
+    adapter = LocalSTTAdapter("local_stt", config, LocalProviderConfig(**config.providers["local"]))
+    ws = _MockWebSocket()
+    closing, release = asyncio.Event(), asyncio.Event()
+    async def close():
+        closing.set()
+        await release.wait()
+        ws.closed = True
+    monkeypatch.setattr(ws, "close", close)
+    task = asyncio.create_task(adapter._retire_websocket(ws))
+    await closing.wait()
+    task.cancel()
+    await task
+    release.set()
+    await asyncio.gather(*adapter._retiring_websockets)
+    assert ws.closed
+
+@pytest.mark.asyncio
+async def test_stt_setup_failure_closes_socket_before_indexing(monkeypatch):
+    config = _build_app_config()
+    adapter = LocalSTTAdapter("local_stt", config, LocalProviderConfig(**config.providers["local"]))
+    ws = _MockWebSocket()
+    ws.push(json.dumps(dict(type="auth_response", status="rejected")))
+    async def connect(*args, **kwargs):
+        return ws
+    monkeypatch.setattr("src.pipelines.local.websockets.connect", connect)
+    with pytest.raises(RuntimeError, match="authentication rejected"):
+        await adapter.transcribe("call", b"audio", 16000, {"auth_token": "fixture"})
+    assert ws.closed
+    assert "call" not in adapter._sessions
+
+
+@pytest.mark.asyncio
+async def test_stt_hangup_during_connect_retires_socket_before_audio(monkeypatch):
+    config = _build_app_config()
+    adapter = LocalSTTAdapter("local_stt", config, LocalProviderConfig(**config.providers["local"]))
+    ws = _MockWebSocket()
+    ws.push(json.dumps({"type": "mode_ready", "mode": "stt"}))
+    connecting, release = asyncio.Event(), asyncio.Event()
+
+    async def connect(*args, **kwargs):
+        connecting.set()
+        await release.wait()
+        return ws
+
+    monkeypatch.setattr("src.pipelines.local.websockets.connect", connect)
+    task = asyncio.create_task(adapter.transcribe("call", b"audio", 16000, {}))
+    await asyncio.wait_for(connecting.wait(), 1)
+    await adapter.close_call("call")
+    release.set()
+    with pytest.raises(RuntimeError, match="closed during connection setup"):
+        await asyncio.wait_for(task, 2)
+    assert ws.closed and "call" not in adapter._sessions
+    assert all(json.loads(frame)["type"] != "audio" for frame in ws.sent)

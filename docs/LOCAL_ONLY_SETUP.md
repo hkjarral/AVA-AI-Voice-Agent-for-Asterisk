@@ -728,6 +728,14 @@ The `local_ai_server` runtime mode controls which components are preloaded at st
 
 Set explicitly in `.env` to override: `LOCAL_AI_MODE=full`
 
+Before choosing `minimal`, check every enabled pipeline and local full Agent, including inherited routes. The stock `local_only` pipeline uses the built-in LLM. Remove unused routes or choose `full` for callers that need it. Speech recognition and synthesis must remain available in both modes.
+
+Models and Dashboard display saved LLM settings. For unassigned pipeline calls, `active_pipeline` takes precedence over definition order. A full-agent default stays separate. The saved settings do not confirm which model is running or whether it is ready.
+
+Admin clears the unloaded LLM warning in minimal mode only when the saved routes and a fresh engine snapshot both indicate that no pipeline needs the built-in LLM, and no enabled local full Agent requires it. Older engines, unresolved routes and unapplied edits can keep this warning visible. If the combined health probe takes longer than the freshness window, Admin also keeps the warning. Check for unreachable Local AI endpoints and set `HEALTH_CHECK_LOCAL_AI_URL` to the working WebSocket URL. Status pushes alone cannot clear the warning. Apply the configuration and verify engine health. The periodic local connectivity check tests a WebSocket handshake. Model loading and cloud inference are separate checks. On mixed pipelines with a `local_*` stage, a failed cloud startup check can retry after local connectivity recovers. A successful cloud check does not run again on each refresh.
+
+Check dialplan overrides separately. A call routed to a local full Agent with `AI_PROVIDER` still requires the built-in model. Admin can see the override during a call, but cannot predict future dialplan choices. Use `full` if the dialplan permits those calls.
+
 ---
 
 ## Verify and Test

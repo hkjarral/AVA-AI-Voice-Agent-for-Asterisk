@@ -13,6 +13,7 @@ import base64
 import json
 import time
 import audioop
+from weakref import WeakValueDictionary
 from ..audio.resampler import resample_audio
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Dict, Optional, Tuple
@@ -200,97 +201,120 @@ class _LocalAdapterBase:
             )
             raise
 
-        # Optional auth handshake for local-ai-server.
-        auth_token = (merged.get("auth_token") or "").strip()
-        if auth_token:
-            try:
-                await websocket.send(
-                    json.dumps(
-                        {
-                            "type": "auth",
-                            "auth_token": auth_token,
-                            "call_id": call_id,
-                        }
-                    )
-                )
-                raw = await asyncio.wait_for(websocket.recv(), timeout=connect_timeout)
-                if isinstance(raw, (bytes, bytearray)):
-                    raise RuntimeError("Unexpected binary auth response")
-                resp = json.loads(raw)
-                if resp.get("type") != "auth_response" or resp.get("status") != "ok":
-                    raise RuntimeError("Local adapter authentication rejected")
-                logger.info(
-                    "Local adapter authenticated",
-                    component=self.component_key,
-                    call_id=call_id,
-                )
-            except Exception as exc:
+        try:
+            # Optional auth handshake for local-ai-server.
+            auth_token = (merged.get("auth_token") or "").strip()
+            if auth_token:
                 try:
-                    await websocket.close()
-                except Exception:
-                    pass
-                logger.error(
-                    "Local adapter auth failed",
+                    await websocket.send(
+                        json.dumps(
+                            {
+                                "type": "auth",
+                                "auth_token": auth_token,
+                                "call_id": call_id,
+                            }
+                        )
+                    )
+                    raw = await asyncio.wait_for(websocket.recv(), timeout=connect_timeout)
+                    if isinstance(raw, (bytes, bytearray)):
+                        raise RuntimeError("Unexpected binary auth response")
+                    resp = json.loads(raw)
+                    if resp.get("type") != "auth_response" or resp.get("status") != "ok":
+                        raise RuntimeError("Local adapter authentication rejected")
+                    logger.info(
+                        "Local adapter authenticated",
+                        component=self.component_key,
+                        call_id=call_id,
+                    )
+                except Exception as exc:
+                    logger.error(
+                        "Local adapter auth failed",
+                        component=self.component_key,
+                        call_id=call_id,
+                        error=str(exc),
+                    )
+                    raise
+
+            session = _LocalSessionState(
+                websocket=websocket,
+                options=merged,
+                mode=mode,
+                call_id=call_id,
+                handshake_complete=False,
+            )
+            call_lock = getattr(self, "_transcribe_locks", {}).get(call_id)
+            if self._closed or (call_lock is not None and getattr(call_lock, "_call_closed", False)):
+                raise RuntimeError("Local adapter call closed during connection setup")
+            self._sessions[call_id] = session
+
+            set_mode_payload: Dict[str, Any] = {
+                "type": "set_mode",
+                "mode": mode,
+                "call_id": call_id,
+            }
+            if mode == "stt":
+                for key in ("segment_energy_threshold", "segment_silence_ms"):
+                    if merged.get(key) is not None:
+                        set_mode_payload[key] = merged[key]
+            elif mode == "tts":
+                output_encoding, output_rate = _tts_output_contract(merged)
+                set_mode_payload["output_encoding"] = output_encoding
+                set_mode_payload["output_sample_rate_hz"] = output_rate
+            await self._send_json(session, set_mode_payload)
+            try:
+                logger.info(
+                    "Local adapter set_mode sent",
                     component=self.component_key,
                     call_id=call_id,
-                    error=str(exc),
+                    mode=mode,
                 )
-                raise
+            except Exception:
+                pass
+            try:
+                # Best-effort handshake; proceed without failing if ack not received
+                await self._await_mode_ready(session, merged)
+            except Exception:
+                logger.warning(
+                    "Local adapter handshake not confirmed; proceeding without mode_ready",
+                    component=self.component_key,
+                    call_id=call_id,
+                    exc_info=True,
+                )
+            try:
+                # Diagnostic: confirm session index and mode after set_mode send
+                logger.info(
+                    "Local adapter session opened",
+                    component=self.component_key,
+                    call_id=call_id,
+                    mode=mode,
+                    session_keys=list(self._sessions.keys()),
+                    url=ws_url,
+                )
+            except Exception:
+                logger.debug("Local adapter session open logging failed", exc_info=True)
+        except (Exception, asyncio.CancelledError):
+            owned = self._sessions.get(call_id)
+            if owned is not None and owned.websocket is websocket:
+                self._sessions.pop(call_id, None)
+            await self._retire_websocket(websocket)
+            raise
 
-        session = _LocalSessionState(
-            websocket=websocket,
-            options=merged,
-            mode=mode,
-            call_id=call_id,
-            handshake_complete=False,
-        )
-        self._sessions[call_id] = session
-
-        set_mode_payload: Dict[str, Any] = {
-            "type": "set_mode",
-            "mode": mode,
-            "call_id": call_id,
-        }
-        if mode == "stt":
-            for key in ("segment_energy_threshold", "segment_silence_ms"):
-                if merged.get(key) is not None:
-                    set_mode_payload[key] = merged[key]
-        elif mode == "tts":
-            output_encoding, output_rate = _tts_output_contract(merged)
-            set_mode_payload["output_encoding"] = output_encoding
-            set_mode_payload["output_sample_rate_hz"] = output_rate
-        await self._send_json(session, set_mode_payload)
+    async def _retire_websocket(self, websocket) -> None:
+        # Keep cleanup running if the caller is cancelled a second time.
+        task = asyncio.create_task(asyncio.wait_for(websocket.close(), timeout=2.0))
+        tasks = getattr(self, "_retiring_websockets", None)
+        if tasks is None:
+            tasks = self._retiring_websockets = set()
+        tasks.add(task)
+        def finished(done):
+            tasks.discard(done)
+            if not done.cancelled():
+                done.exception()
+        task.add_done_callback(finished)
         try:
-            logger.info(
-                "Local adapter set_mode sent",
-                component=self.component_key,
-                call_id=call_id,
-                mode=mode,
-            )
-        except Exception:
+            await asyncio.shield(task)
+        except (Exception, asyncio.CancelledError):
             pass
-        try:
-            # Best-effort handshake; proceed without failing if ack not received
-            await self._await_mode_ready(session, merged)
-        except Exception:
-            logger.warning(
-                "Local adapter handshake not confirmed; proceeding without mode_ready",
-                component=self.component_key,
-                call_id=call_id,
-                exc_info=True,
-            )
-        try:
-            # Diagnostic: confirm session index and mode after set_mode send
-            logger.info(
-                "Local adapter session opened",
-                component=self.component_key,
-                call_id=call_id,
-                mode=mode,
-                session_keys=list(self._sessions.keys()),
-                url=ws_url,
-            )
-        except Exception:
-            logger.debug("Local adapter session open logging failed", exc_info=True)
 
     async def close_call(self, call_id: str) -> None:
         session = self._sessions.pop(call_id, None)
@@ -316,7 +340,7 @@ class _LocalAdapterBase:
     def _compose_options(self, runtime_options: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         merged = _merge_dicts(dict(self._provider_defaults or {}), self._pipeline_defaults)
         merged = _merge_dicts(merged, runtime_options)
-        merged.setdefault("ws_url", merged.get("ws_url") or _DEFAULT_WS_URL)
+        merged["ws_url"] = merged.get("ws_url") or _DEFAULT_WS_URL
         merged.setdefault("connect_timeout_sec", merged.get("connect_timeout_sec", 5.0))
         merged.setdefault("response_timeout_sec", merged.get("response_timeout_sec", 5.0))
         merged.setdefault("mode", merged.get("mode", self._default_mode))
@@ -624,6 +648,7 @@ class LocalSTTAdapter(_LocalAdapterBase, STTComponent):
             default_mode="stt",
         )
         self._resample_states: Dict[str, Optional[tuple]] = {}
+        self._transcribe_locks = WeakValueDictionary()
 
     async def start_stream(
         self,
@@ -834,6 +859,9 @@ class LocalSTTAdapter(_LocalAdapterBase, STTComponent):
         )
 
     async def close_call(self, call_id: str) -> None:
+        lock = self._transcribe_locks.get(call_id)
+        if lock is not None:
+            lock._call_closed = True
         await self.stop_stream(call_id)
         self._resample_states.pop(call_id, None)
         await super().close_call(call_id)
@@ -941,9 +969,26 @@ class LocalSTTAdapter(_LocalAdapterBase, STTComponent):
         sample_rate_hz: int,
         options: Dict[str, Any],
     ) -> str:
-        runtime_options = options or {}
-        session = await self._ensure_session(call_id, runtime_options)
+        # One-shot messages carry no request IDs: serialize the whole exchange,
+        # not just sends, and acquire the session only after admission.
+        lock = self._transcribe_locks.setdefault(call_id, asyncio.Lock())
+        async with lock:
+            if self._closed or getattr(lock, "_call_closed", False):
+                raise RuntimeError("Local STT call closed before transcription admission")
+            runtime_options = options or {}
+            session = await self._ensure_session(call_id, runtime_options)
+            try:
+                if self._closed or getattr(lock, "_call_closed", False):
+                    raise RuntimeError("Local STT call closed during session acquisition")
+                return await self._transcribe_owned(session, call_id, audio_pcm16, sample_rate_hz, runtime_options)
+            except (Exception, asyncio.CancelledError):
+                # Detach before yielding; never retire a replacement connection.
+                if self._sessions.get(call_id) is session:
+                    self._sessions.pop(call_id, None)
+                await self._retire_websocket(session.websocket)
+                raise
 
+    async def _transcribe_owned(self, session, call_id, audio_pcm16, sample_rate_hz, runtime_options) -> str:
         merged = self._compose_options(runtime_options)
         logger.debug(
             "Sending STT audio chunk",

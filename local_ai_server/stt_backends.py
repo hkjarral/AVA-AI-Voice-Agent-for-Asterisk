@@ -8,7 +8,8 @@ import math
 import os
 import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+import threading
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 from websockets.exceptions import ConnectionClosed
@@ -1253,6 +1254,7 @@ class FasterWhisperSTTBackend:
         compute_type: str = "int8",
         language: str = "en",
         sample_rate: int = 16000,
+        cpu_fallback: Optional[str] = None,
     ):
         """
         Initialize Faster-Whisper backend.
@@ -1263,6 +1265,9 @@ class FasterWhisperSTTBackend:
             compute_type: Computation type (int8, float16, float32)
             language: Language code for transcription
             sample_rate: Audio sample rate (default 16000 Hz)
+            cpu_fallback: On CUDA, what to do when the GPU runs out of memory mid-call: "lazy" (default) loads a
+                CPU copy on the first out-of-memory error, "preload" loads it at startup, "off" returns no text.
+                Defaults to FASTER_WHISPER_CPU_FALLBACK.
         """
         self.model_size = model_size
         self.device = device
@@ -1271,6 +1276,16 @@ class FasterWhisperSTTBackend:
         self.sample_rate = sample_rate
         self.model = None
         self._initialized = False
+        self._device: Optional[str] = None
+        self._cpu_model = None
+        self._cpu_fallback_lock = threading.Lock()
+        self._live_cpu_slot = asyncio.Lock()
+        self._cache_dir = os.path.join("/app", "models", "stt", "faster_whisper_cache")
+        fallback = (cpu_fallback or os.getenv("FASTER_WHISPER_CPU_FALLBACK", "") or "lazy").strip().lower()
+        if fallback not in ("lazy", "preload", "off"):
+            logging.warning("FASTER_WHISPER_CPU_FALLBACK=%r is not lazy, preload or off; using lazy", fallback)
+            fallback = "lazy"
+        self._cpu_fallback = fallback
         # Audio buffer for chunked processing
         self._audio_buffer = np.array([], dtype=np.float32)
         # Minimum audio length for processing (1.5 seconds)
@@ -1319,7 +1334,7 @@ class FasterWhisperSTTBackend:
             # Store downloaded models under the bind-mounted volume so they
             # persist across container rebuilds (default HuggingFace cache is
             # ephemeral inside the container).
-            cache_dir = os.path.join("/app", "models", "stt", "faster_whisper_cache")
+            cache_dir = self._cache_dir
             os.makedirs(cache_dir, exist_ok=True)
 
             model_options = {
@@ -1337,6 +1352,21 @@ class FasterWhisperSTTBackend:
                 self.model = WhisperModel(self.model_size, local_files_only=True, **model_options)
             
             self._initialized = True
+            self._device = device
+            if device == "cuda":
+                # Whisper pads every input to 30 s, so one pass at load shows whether the encoder fits next to the
+                # other GPU users, instead of on the first call.
+                try:
+                    list(self.model.transcribe(np.zeros(self.sample_rate, dtype=np.float32), beam_size=1, vad_filter=False, temperature=0)[0])
+                    logging.info("🔥 FASTER-WHISPER - CUDA warm-up done")
+                except Exception:
+                    logging.warning("FASTER-WHISPER - CUDA warm-up failed", exc_info=True)
+                if self._cpu_fallback == "preload":
+                    try:
+                        # Loaded now so a mid-call CUDA out-of-memory falls back without a load delay.
+                        self._cpu_model = self._load_cpu_model()
+                    except Exception:
+                        logging.warning("FASTER-WHISPER - CPU fallback copy not loaded", exc_info=True)
             logging.info("✅ FASTER-WHISPER - Model loaded successfully")
             return True
             
@@ -1378,7 +1408,7 @@ class FasterWhisperSTTBackend:
             
             # Transcribe the buffered audio
             # Disable VAD for telephony audio - it often filters out speech
-            segments, info = self.model.transcribe(
+            segments, info = self._transcribe(
                 self._audio_buffer,
                 language=self.language,
                 beam_size=1,  # Faster decoding
@@ -1418,7 +1448,7 @@ class FasterWhisperSTTBackend:
         
         try:
             # Transcribe remaining audio
-            segments, info = self.model.transcribe(
+            segments, info = self._transcribe(
                 self._audio_buffer,
                 language=self.language,
                 beam_size=5,  # Better quality for final
@@ -1446,6 +1476,92 @@ class FasterWhisperSTTBackend:
         self._audio_buffer = np.array([], dtype=np.float32)
         self._last_text = ""
 
+    def _primary(self, audio, **kwargs):
+        segments, info = self.model.transcribe(audio, **kwargs)
+        return list(segments), info  # CTranslate2 can fail during iteration.
+
+    def _can_retry(self, exc: RuntimeError) -> bool:
+        message = str(exc).lower()
+        return self._device == "cuda" and self._cpu_fallback != "off" and (
+            "out of memory" in message or "alloc_failed" in message
+        )
+
+    def _transcribe(self, audio, **kwargs):
+        try:
+            return self._primary(audio, **kwargs)
+        except RuntimeError as exc:
+            if not self._can_retry(exc):
+                raise
+            return self._retry_cpu(exc, audio, **kwargs)
+
+    def _retry_cpu(self, exc, audio, **kwargs):
+        with self._cpu_fallback_lock:
+            if not self._initialized:
+                raise exc
+            if self._cpu_model is None:
+                logging.warning("FASTER-WHISPER - CUDA out of memory, loading CPU fallback")
+                try:
+                    self._cpu_model = self._load_cpu_model()
+                except Exception:
+                    logging.warning("FASTER-WHISPER - CPU copy failed to load", exc_info=True)
+                    raise exc from None
+            logging.warning("FASTER-WHISPER - CUDA out of memory, transcribing on CPU")
+            segments, info = self._cpu_model.transcribe(audio, **kwargs)
+            return list(segments), info
+
+    @staticmethod
+    async def _run_decode(slot, decode, *args, current=None):
+        # Cancelling the waiting coroutine does not stop a native worker. Hold
+        # this model's slot until the actual decode exits, including on hangup.
+        await slot.acquire()
+        try:
+            if current is not None and not current():
+                slot.release()
+                return ""
+            worker = asyncio.create_task(asyncio.to_thread(decode, *args))
+        except BaseException:
+            slot.release()
+            raise
+
+        def finished(task):
+            slot.release()
+            if not task.cancelled():
+                task.exception()  # Observe errors even when the caller left.
+
+        worker.add_done_callback(finished)
+        return await asyncio.shield(worker)
+
+    @property
+    def live_retry_active(self) -> bool:
+        return self._live_cpu_slot.locked()
+
+    async def transcribe_live_pcm16(
+        self, pcm16_audio: bytes, primary_slot: asyncio.Lock, *,
+        current: Optional[Callable[[], bool]] = None,
+    ) -> str:
+        """Release the shared GPU before queuing this segment for a CPU retry."""
+        if not self._initialized or not pcm16_audio:
+            return ""
+        try:
+            return await self._run_decode(
+                primary_slot, self._decode_pcm16, pcm16_audio, None, self._primary, current=current,
+            )
+        except RuntimeError as exc:
+            if not self._can_retry(exc):
+                raise
+            from functools import partial
+            retry = partial(self._retry_cpu, exc)
+        return await self._run_decode(
+            self._live_cpu_slot, self._decode_pcm16, pcm16_audio, None, retry, current=current,
+        )
+
+    def _load_cpu_model(self):
+        from faster_whisper import WhisperModel
+
+        return WhisperModel(
+            self.model_size, device="cpu", compute_type="int8", download_root=self._cache_dir, local_files_only=True,
+        )
+
     def transcribe_pcm16(
         self, pcm16_audio: bytes, language: Optional[str] = None, *, raise_on_error: bool = False
     ) -> str:
@@ -1464,30 +1580,34 @@ class FasterWhisperSTTBackend:
             return ""
 
         try:
-            samples = np.frombuffer(pcm16_audio, dtype=np.int16)
-            float_samples = samples.astype(np.float32) / 32768.0
-            requested_language = (language or "").strip().lower()
-            configured_language = (self.language or "").strip().lower()
-            effective_language = requested_language or configured_language
-            model_language = None if not effective_language or effective_language == "auto" else effective_language
-            segments, _info = self.model.transcribe(
-                float_samples,
-                language=model_language,
-                beam_size=1,
-                vad_filter=False,
-                **self._hints,
-            )
-            text = " ".join(segment.text.strip() for segment in segments if getattr(segment, "text", None))
-            return (text or "").strip()
+            return self._decode_pcm16(pcm16_audio, language, self._transcribe)
         except Exception:
             logging.error("❌ FASTER-WHISPER - transcribe_pcm16 failed", exc_info=True)
             if raise_on_error:
                 raise
             return ""
     
+    def _decode_pcm16(self, pcm16_audio, language, decode):
+        samples = np.frombuffer(pcm16_audio, dtype=np.int16)
+        float_samples = samples.astype(np.float32) / 32768.0
+        requested_language = (language or "").strip().lower()
+        configured_language = (self.language or "").strip().lower()
+        effective_language = requested_language or configured_language
+        model_language = None if not effective_language or effective_language == "auto" else effective_language
+        segments, _info = decode(
+            float_samples,
+            language=model_language,
+            beam_size=1,
+            vad_filter=False,
+            **self._hints,
+        )
+        text = " ".join(segment.text.strip() for segment in segments if getattr(segment, "text", None))
+        return (text or "").strip()
+
     def shutdown(self) -> None:
         """Shutdown the model."""
         self.model = None
+        self._cpu_model = None
         self._initialized = False
         self._audio_buffer = np.array([], dtype=np.float32)
         logging.info("🛑 FASTER-WHISPER - Model shutdown")

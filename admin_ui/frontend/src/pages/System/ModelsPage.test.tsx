@@ -86,7 +86,7 @@ const localAIComponent = {
 const liveStatusSnapshot = (): LiveStatusSnapshot => ({
     version: 1,
     event_id: 7,
-    generated_at: '2026-06-27T05:31:22Z',
+    generated_at: new Date().toISOString(),
     summary: { state: 'degraded', component_count: 1 },
     components: {
         local_ai_server: localAIComponent,
@@ -170,6 +170,46 @@ describe('ModelsPage Local AI status', () => {
         expect(screen.queryByRole('button', { name: /^Start Local AI Server/i })).not.toBeInTheDocument();
         expect(screen.getAllByText('vosk-model-en-us-0.22').length).toBeGreaterThan(0);
         expect(screen.getAllByText('en_US-lessac-medium.onnx').length).toBeGreaterThan(0);
+    });
+
+    it('shows the pipeline LLM and its limits instead of a warning when minimal mode leaves the built-in LLM unloaded', async () => {
+        const loaded = { ...localAIComponent.details.models, stt: { ...localAIComponent.details.models.stt, loaded: true }, tts: { ...localAIComponent.details.models.tts, loaded: true } };
+        const pipeline_llm = { pipeline: 'local_hybrid', provider: 'native_llm', type: 'openai', local: false, model: 'big-model', max_tokens: 200, context: null, builtin_llm_needed: false, usage_valid_for_ms: 250 };
+        liveStatusState.current.snapshot = { ...liveStatusSnapshot(), components: { local_ai_server: {
+            ...localAIComponent, state: 'ready', warnings: [], details: { ...localAIComponent.details, runtime_mode: 'minimal', config: { runtime_mode: 'minimal' }, models: loaded, pipeline_llm },
+        } } };
+        mockModelsPageApis();
+        render(<MemoryRouter><ModelsPage /></MemoryRouter>);
+
+        await waitFor(() => expect(screen.getByText(/Saved configuration:/)).toHaveTextContent('Saved configuration: native_llm LLM of pipeline local_hybrid: big-model · max 200 tokens · context is set on the LLM server. Saved configuration; active engine settings are not verified.'));
+        expect(screen.getAllByText('Not used').length).toBeGreaterThan(0);
+        expect(screen.queryByText(/Local AI Server is reachable but degraded/i)).not.toBeInTheDocument();
+        expect(screen.queryByText(/LOCAL_AI_MODE=full/)).not.toBeInTheDocument();
+        const requests = vi.mocked(axios.get).mock.calls.length;
+        await waitFor(() => expect(screen.queryAllByText('Not used')).toHaveLength(0));
+        expect(vi.mocked(axios.get).mock.calls.length).toBe(requests);
+    });
+
+    it('keeps the normal LLM state and advice when another enabled pipeline needs the built-in LLM', async () => {
+        const pipeline_llm = { pipeline: 'local_hybrid', provider: 'native_llm', type: 'openai', local: false, model: 'big-model', max_tokens: 200, builtin_llm_needed: true };
+        liveStatusState.current.snapshot = { ...liveStatusSnapshot(), components: { local_ai_server: {
+            ...localAIComponent, details: { ...localAIComponent.details, runtime_mode: 'minimal', pipeline_llm },
+        } } };
+        mockModelsPageApis();
+        render(<MemoryRouter><ModelsPage /></MemoryRouter>);
+
+        await waitFor(() => expect(screen.getByText('LOCAL_AI_MODE=full')).toBeInTheDocument());
+        expect(screen.queryByText('Not used')).not.toBeInTheDocument();
+        expect(screen.queryByText(/Saved configuration:/)).not.toBeInTheDocument();
+    });
+
+    it('keeps the minimal-mode LLM advice when no pipeline LLM replaces the built-in one', async () => {
+        liveStatusState.current.snapshot = liveStatusSnapshot();
+        mockModelsPageApis();
+        render(<MemoryRouter><ModelsPage /></MemoryRouter>);
+
+        await waitFor(() => expect(screen.getByText('LOCAL_AI_MODE=full')).toBeInTheDocument());
+        expect(screen.queryByText('Not used')).not.toBeInTheDocument();
     });
 
     it.each(['stale', 'expired'])('uses current health instead of a %s failure, including stream updates', async (freshness) => {
@@ -354,6 +394,41 @@ describe('ModelsPage Local AI status', () => {
         await waitFor(() => expect(confirmMock).toHaveBeenCalledWith(expect.objectContaining({
             title: 'Delete Model?', impact: expect.objectContaining({ callsInProgress: calls }),
         })));
+    });
+
+    it.each(['stale', 'expired'])('does not renew usage proof through %s status and health fallback', async freshness => {
+        const details={...localAIComponent.details,runtime_mode:'minimal',pipeline_llm:{pipeline:'local_hybrid',provider:'native_llm',local:false,builtin_llm_needed:false,usage_valid_for_ms:30000}};
+        liveStatusState.current.snapshot={...liveStatusSnapshot(),components:{local_ai_server:{...localAIComponent,freshness,details}}};
+        mockModelsPageApis('connected');
+        const baseGet=vi.mocked(axios.get).getMockImplementation()!;
+        vi.mocked(axios.get).mockImplementation((url, config)=>url==='/api/system/health'?Promise.resolve({data:{local_ai_server:{status:'connected',details}}}):baseGet(url,config));
+        render(<MemoryRouter><ModelsPage/></MemoryRouter>);
+        await waitFor(()=>expect(serverCard().getByText('Reachable')).toBeInTheDocument());
+        expect(screen.queryByText(/Saved configuration:/)).not.toBeInTheDocument();
+        expect(screen.queryAllByText('Not used')).toHaveLength(0);
+    });
+
+    it('does not reinstate an older hook proof after HTTP, and accepts a new backend epoch',async()=>{
+        const proof={...localAIComponent.details,runtime_mode:'minimal',pipeline_llm:{pipeline:'local_hybrid',provider:'native_llm',local:false,builtin_llm_needed:false,usage_valid_for_ms:30000}};
+        const old={...liveStatusSnapshot(),generated_at:new Date(Date.now()-1000).toISOString(),event_id:100,observed_at_monotonic_ms:performance.now()-1000,components:{local_ai_server:{...localAIComponent,state:'ready',details:proof}}};
+        liveStatusState.current.snapshot=old;
+        mockModelsPageApis('connected');
+        const baseGet=vi.mocked(axios.get).getMockImplementation()!;
+        vi.mocked(axios.get).mockImplementation((url,config)=>url==='/api/system/live-status'?Promise.resolve({data:{...liveStatusSnapshot(),event_id:1,components:{local_ai_server:{...localAIComponent,state:'ready',details:{...proof,pipeline_llm:null}}}}}):baseGet(url,config));
+        const view=render(<MemoryRouter><ModelsPage/></MemoryRouter>);
+        await waitFor(()=>expect(serverCard().getByText('Reachable')).toBeInTheDocument());
+        liveStatusState.current.snapshot={...old,components:{...old.components,local_ai_server:{...old.components.local_ai_server,details:{...proof,pipeline_llm:{...proof.pipeline_llm,usage_valid_for_ms:29000}}}}};
+        view.rerender(<MemoryRouter><ModelsPage/></MemoryRouter>);
+        expect(screen.queryAllByText('Not used')).toHaveLength(0);
+        const reads = () => vi.mocked(axios.get).mock.calls.filter(([url]) => url === '/api/system/health').length;
+        const before = reads();
+        liveStatusState.current.snapshot = {...old, components: {local_ai_server: {...old.components.local_ai_server, freshness: 'stale'}}};
+        view.rerender(<MemoryRouter><ModelsPage/></MemoryRouter>);
+        await waitFor(() => expect(reads()).toBeGreaterThan(before));
+        expect(screen.queryAllByText('Not used')).toHaveLength(0);
+        liveStatusState.current.snapshot={...old,event_id:0,generated_at:new Date(Date.now()+1000).toISOString(),observed_at_monotonic_ms:performance.now()};
+        view.rerender(<MemoryRouter><ModelsPage/></MemoryRouter>);
+        await waitFor(()=>expect(screen.getAllByText('Not used').length).toBeGreaterThan(0));
     });
 
 });

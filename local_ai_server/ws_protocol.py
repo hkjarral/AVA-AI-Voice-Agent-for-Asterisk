@@ -114,10 +114,22 @@ class WebSocketProtocol:
             and str(data.get("scope") or "").strip().lower() == "session"
         )
         call_id = data.get("call_id")
+        if msg_type == "tool_result" and (
+            session.call_stopped or (call_id and session.call_id not in ("", "unknown", call_id))
+        ):
+            # Late results carry their originating call ID. They cannot claim
+            # a reusable connection or cancel the current caller's response.
+            return
         if call_scoped_setup and isinstance(call_id, str) and call_id.strip():
+            session.call_stopped = False
             self._server._mark_live_session(session)
+            if msg_type in {"tts_request", "llm_request", "tool_result"}:
+                # Bind synchronously so an immediately following stop targets
+                # this pending output even before its coroutine first runs.
+                session.call_id = call_id
 
         if msg_type == "set_mode":
+            session.call_stopped = False
             self._server._mark_live_session(session)
             requested = data.get("mode", DEFAULT_MODE)
             if requested in SUPPORTED_MODES:
@@ -181,17 +193,30 @@ class WebSocketProtocol:
             call_id = data.get("call_id")
             previous_call_id = session.call_id
             stop_session = str(data.get("reason") or "").strip().lower() == "stop_session"
-            if call_id and (not stop_session or call_id == previous_call_id):
+            if call_id and previous_call_id not in ("", "unknown", call_id):
+                # A delayed control must never tear down a replacement call.
+                await self._server._send_json(websocket, {
+                    "type": "barge_in_ack", "status": "ok", "call_id": call_id,
+                    "request_id": data.get("request_id"),
+                })
+                return
+            if call_id:
                 session.call_id = call_id
             cancel_reason = "stop_session" if stop_session else "barge_in"
             suppression_reason = "engine_stop_session" if stop_session else "engine_barge_in"
             self._server._cancel_session_response_tasks(session, reason=cancel_reason)
+            if not stop_session:
+                session.stt_barge_generation += 1
             if not stop_session and bool(data.get("rollback_assistant", False)):
                 self._server._rollback_interrupted_exchange(session)
             self._server._clear_whisper_stt_suppression(
                 session, reason=suppression_reason
             )
-            if stop_session and (not call_id or call_id == previous_call_id):
+            if stop_session:
+                session.call_stopped = True
+                # This socket may be used again, even with the same call ID.
+                if session.stt_audio_owner is not None:
+                    self._server._reset_stt_session(session)
                 self._server._release_live_session(session)
             await self._server._send_json(
                 websocket,

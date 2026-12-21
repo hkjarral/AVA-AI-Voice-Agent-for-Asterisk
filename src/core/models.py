@@ -222,6 +222,8 @@ class CallSession:
     audio_capture_enabled: bool = False
     tts_playing: bool = False
     tts_tokens: Set[str] = field(default_factory=set)
+    tts_token_generation: int = 0
+    tts_token_generations: Dict[str, int] = field(default_factory=dict)
     tts_active_count: int = 0
     # TTS timing for barge-in/protection windows
     tts_started_ts: float = 0.0

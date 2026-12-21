@@ -15,6 +15,7 @@ import { formatBytes, relativeTime } from './systemFormat';
 import HelpTooltip from '../../components/ui/HelpTooltip';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import { useLiveStatus, type LiveStatusComponent } from '../../hooks/useLiveStatus';
+import { compareLiveObservations, type LiveObservation, agePipelineUsage, savedPipelineLLM, pipelineLLMLimits, useExpiringPipelineLLM, type PipelineLLM } from '../../utils/liveStatus';
 import { RebuildBackendDialog } from '../../components/models/RebuildBackendDialog';
 import { CustomModelsPanel } from '../../components/models/CustomModelsPanel';
 import axios from 'axios';
@@ -119,13 +120,16 @@ interface LoadContext {
     serverStatus: ServerStatus;
     runtimeMode: string | null;
     models: Partial<Record<LoadEngine, { path: string; loaded: boolean }>> | null;
+    /** Minimal mode with a pipeline that uses its own LLM: the built-in LLM is unloaded on purpose. */
+    llmNotUsed?: boolean;
 }
 
 /** Three-tier load status (green loaded · amber expected gap · red blocker · grey while checking). */
 // eslint-disable-next-line react-refresh/only-export-components
-export function loadState(engine: LoadEngine, { serverStatus, runtimeMode, models }: LoadContext): { tone: BadgeTone; label: string } {
+export function loadState(engine: LoadEngine, { serverStatus, runtimeMode, models, llmNotUsed }: LoadContext): { tone: BadgeTone; label: string } {
     if (serverStatus === 'loading') return { tone: 'neutral', label: 'Checking…' };
     if (serverStatus === 'error') return { tone: 'failed', label: 'Unreachable' };
+    if (engine === 'llm' && llmNotUsed) return { tone: 'neutral', label: 'Not used' };
     const model = models?.[engine];
     if (model?.loaded) return { tone: 'completed', label: 'Loaded' };
     const expected = serverStatus === 'degraded' || (engine === 'llm' && runtimeMode === 'minimal') || !model?.path;
@@ -148,6 +152,7 @@ const ModelsPage = () => {
     useLayoutEffect(() => {
         latestLive.current = { snapshot: liveStatus.snapshot, usable: !liveStatus.loading && !liveStatus.error };
     }, [liveStatus.snapshot, liveStatus.loading, liveStatus.error]);
+    const acceptedObservation = useRef<LiveObservation | null>(null);
     const downloadOwner = useRef<object | null>(null);
     const downloadTimer = useRef<number | undefined>(undefined);
 
@@ -175,6 +180,8 @@ const ModelsPage = () => {
     const [forceIncompatibleApply, setForceIncompatibleApply] = useState(false);
     const [runtimeGpu, setRuntimeGpu] = useState<RuntimeGpuStatus | null>(null);
     const [runtimeMode, setRuntimeMode] = useState<string | null>(null);
+    const [pipelineLLMObservation, setPipelineLLM] = useState<PipelineLLM | null>(null);
+    const pipelineLLM = useExpiringPipelineLLM(pipelineLLMObservation);
     const [applyProgress, setApplyProgress] = useState<ApplyProgressState | null>(null);
     const [checkedAt, setCheckedAt] = useState<number | null>(null);
     const [catalogFit, setCatalogFit] = useState<CatalogFit | null>(null);
@@ -218,6 +225,7 @@ const ModelsPage = () => {
         setCheckedAt(Date.now());
         setRuntimeGpu((details?.gpu || null) as RuntimeGpuStatus | null);
         setRuntimeMode((details?.config?.runtime_mode || details?.runtime_mode || null) as string | null);
+        setPipelineLLM(savedPipelineLLM(details));
         setActiveModels({
             stt: {
                 backend: details?.models?.stt?.backend || 'unknown',
@@ -266,6 +274,7 @@ const ModelsPage = () => {
         setServerStatus('error');
         setRuntimeGpu(null);
         setRuntimeMode(null);
+        setPipelineLLM(null);
         return true;
     }, [hydrateLocalAIStatus]);
 
@@ -354,6 +363,7 @@ const ModelsPage = () => {
     const fetchActiveModels = useCallback(async (skipIfPending = false) => {
         const request = beginRead('active-models', skipIfPending);
         if (!request) return;
+        const observationStarted = performance.now();
         const [liveStatusRes, healthRes, modelsRes, capabilitiesRes, envRes] = await Promise.allSettled([
             axios.get('/api/system/live-status', { signal: request.signal, timeout: 15000 }),
             axios.get('/api/system/health', { signal: request.signal, timeout: 15000 }),
@@ -366,29 +376,37 @@ const ModelsPage = () => {
         const current = latestLive.current;
         const currentComponent = current.snapshot?.components?.local_ai_server || current.snapshot?.local_ai_server;
         const httpSnapshot = liveStatusRes.status === 'fulfilled' ? liveStatusRes.value.data : null;
+        const rawComponent = httpSnapshot?.components?.local_ai_server || httpSnapshot?.local_ai_server;
+        const httpComponent = rawComponent ? {...rawComponent, details: agePipelineUsage(rawComponent.details || {}, performance.now() - observationStarted)} : null;
         // Select the newest usable component before checking freshness. If that
         // observation is stale, use health rather than resurrecting an older snapshot.
         const streamHasStatus = !!currentComponent &&
             ['ready', 'degraded', 'error', 'unreachable'].includes(currentComponent.state);
-        const useStream = current.usable && streamHasStatus &&
-            (current.snapshot?.event_id ?? -1) >= (httpSnapshot?.event_id ?? -1);
-        const component = useStream ? currentComponent :
-            httpSnapshot?.components?.local_ai_server || httpSnapshot?.local_ai_server;
-        const hydratedFromStatus = applyLocalAILiveStatus(component);
+        const httpObservation = {...httpSnapshot, observed_at_monotonic_ms: observationStarted};
+        const useStream = current.usable && streamHasStatus && current.snapshot &&
+            compareLiveObservations(current.snapshot, httpObservation) >= 0;
+        const observation = useStream ? current.snapshot! : httpObservation;
+        const component = useStream ? currentComponent : httpComponent;
+        const superseded = acceptedObservation.current && compareLiveObservations(observation, acceptedObservation.current) < 0;
+        if (!superseded) acceptedObservation.current = observation;
+        // On disconnect keep the direct health fallback, but never replay older proof.
+        const hydratedFromStatus = superseded ? current.usable : applyLocalAILiveStatus(component);
 
         if (!hydratedFromStatus && healthRes.status === 'fulfilled') {
             const localAI = healthRes.value.data?.local_ai_server;
             if (localAI?.status === 'connected') {
-                hydrateLocalAIStatus(localAI.details || {}, 'connected');
+                hydrateLocalAIStatus({...localAI.details, pipeline_llm: null}, 'connected');
             } else {
                 setServerStatus('error');
                 setRuntimeGpu(null);
                 setRuntimeMode(null);
+                setPipelineLLM(null);
             }
         } else if (!hydratedFromStatus) {
             setServerStatus('error');
             setRuntimeGpu(null);
             setRuntimeMode(null);
+            setPipelineLLM(null);
         }
 
         if (modelsRes.status === 'fulfilled' && modelsRes.value.data) {
@@ -478,7 +496,16 @@ const ModelsPage = () => {
     useEffect(() => { void fetchModels(); void fetchActiveModels(); }, [fetchModels, fetchActiveModels]);
     const localAI = liveStatus.snapshot?.components?.local_ai_server || liveStatus.snapshot?.local_ai_server;
     useEffect(() => {
-        if (liveStatus.error || !applyLocalAILiveStatus(localAI)) {
+        const observation = liveStatus.snapshot;
+        const usable = !liveStatus.error && localAI && ['ready', 'degraded', 'error', 'unreachable'].includes(localAI.state);
+        if (usable && observation) {
+            if (acceptedObservation.current && compareLiveObservations(observation, acceptedObservation.current) < 0) {
+                if (localAI.freshness !== 'fresh' && !liveStatus.loading) void fetchActiveModels(true);
+                return;
+            }
+            acceptedObservation.current = observation;
+        }
+        if (!usable || !applyLocalAILiveStatus(localAI)) {
             if (!liveStatus.loading) void fetchActiveModels(true);
         }
     }, [localAI, liveStatus.error, liveStatus.loading, applyLocalAILiveStatus, fetchActiveModels]);
@@ -980,7 +1007,7 @@ const ModelsPage = () => {
         openRebuildDialog(backend, names[backend] || model.backend || 'Backend', seconds[backend] ?? 180);
     };
 
-    const loadOf = (engine: LoadEngine) => loadState(engine, { serverStatus, runtimeMode, models: activeModels });
+    const loadOf = (engine: LoadEngine) => loadState(engine, { serverStatus, runtimeMode, models: activeModels, llmNotUsed: !!pipelineLLM });
     const sttName = activeModels ? activeModels.stt.display || getModelName(activeModels.stt.path) : '';
     const llmName = activeModels ? activeModels.llm.display || getModelName(activeModels.llm.path) : '';
     const ttsName = activeModels ? activeModels.tts.display || getModelName(activeModels.tts.path) : '';
@@ -1407,7 +1434,12 @@ const ModelsPage = () => {
                                     <h3 id="runtime-llm" className="mb-3 flex flex-wrap items-center gap-2 font-semibold">LLM{loadBadge('llm')}
                                         {runtimeMode === 'minimal' && <span className="rounded-md bg-brand-muted px-2 py-0.5 text-xs font-medium text-brand-text">Minimal mode</span>}
                                     </h3>
-                                    {runtimeMode === 'minimal' && (
+                                    {runtimeMode === 'minimal' && pipelineLLM && (
+                                        <div className={`mb-3 rounded border border-border bg-surface-2 px-2 py-1.5 text-xs text-muted-foreground`}>
+                                            Saved configuration: <code>{pipelineLLM.provider}</code> LLM of pipeline <code>{pipelineLLM.pipeline}</code>: {pipelineLLMLimits(pipelineLLM)}. Saved configuration; active engine settings are not verified. The built-in LLM is not loaded in minimal mode and is not used, so the settings below have no effect.
+                                        </div>
+                                    )}
+                                    {runtimeMode === 'minimal' && !pipelineLLM && (
                                         <div className="mb-3 flex items-start gap-1.5 text-xs text-amber-500 bg-amber-500/10 rounded px-2 py-1.5">
                                             <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
                                             <span>Minimal mode — no LLM loaded; tuning changes (context, max tokens, filler) have no effect. Set <code>LOCAL_AI_MODE=full</code> with an LLM model, or add a GPU.</span>
