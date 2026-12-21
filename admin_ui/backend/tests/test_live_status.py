@@ -1184,3 +1184,43 @@ async def test_slow_health_batch_does_not_renew_direct_llm_evidence(monkeypatch)
     assert local["freshness"] == "fresh"
     assert local["state"] == "degraded"
     assert local["details"]["pipeline_llm"]["builtin_llm_needed"] is True
+
+
+@pytest.mark.parametrize("component_key", ["telnyx_llm", "telenyx_llm"])
+@pytest.mark.parametrize("provider_key", ["telnyx_llm", "telenyx_llm", "telnyx", "telenyx"])
+def test_telnyx_hydrated_alias_order_and_overrides(component_key, provider_key):
+    config = _minimal_mode_results()["config"]
+    pipeline = config["pipelines"]["local_hybrid_ollama"]
+    pipeline.update(llm=component_key, options={})
+    config["providers"] = {provider_key: {"chat_model": "fallback"}}
+
+    def model():
+        return live_status._default_pipeline_llm(config, _catalog())["model"]
+
+    assert model() == "fallback"
+    config["providers"]["telnyx_llm"] = {"chat_model": "canonical"}
+    assert model() == "canonical"
+    config["providers"][component_key] = {"type": "telnyx", "chat_model": "explicit"}
+    assert model() == "explicit"
+    pipeline["options"] = {"llm": {"chat_model": "override"}}
+    assert model() == "override"
+
+
+@pytest.mark.asyncio
+async def test_delayed_direct_probe_cannot_restore_revoked_proof():
+    now = [1.0]
+    hub = StatusHub(monotonic_clock=lambda: now[0])
+    data = live_status.normalize_probe_results(_minimal_mode_results())
+    engine = data["ai_engine"]
+    pushed = {**engine, "source": "push"}
+    await hub.upsert_components(data)
+    started = hub.probe_clock()
+    now[0] += 1
+    await hub.upsert_components({"ai_engine": {**pushed, "details": {**pushed["details"], "local_full_agent_in_use": True}}})
+    now[0] += 1
+    await hub.upsert_components(data, engine_probe_started_at=started)
+    snapshot = await hub.upsert_components({"ai_engine": pushed})
+    assert snapshot["components"]["local_ai_server"]["state"] == "degraded"
+    now[0] += 1
+    snapshot = await hub.upsert_components(data, engine_probe_started_at=hub.probe_clock())
+    assert snapshot["components"]["local_ai_server"]["state"] == "ready"

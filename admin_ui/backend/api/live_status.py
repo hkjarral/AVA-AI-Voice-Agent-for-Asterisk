@@ -211,7 +211,15 @@ def _default_pipeline_llm(config: Any, catalog: Any = None) -> dict | None:
         return None
     # Same lookup as the pipeline orchestrator: the full component key, then its prefix (openai_llm -> openai).
     prefix = key.rsplit("_", 1)[0]
-    resolved = next((k for k in (key, prefix) if isinstance(providers.get(k), dict)), None)
+    candidates = (key, prefix)
+    if key in {"telnyx_llm", "telenyx_llm"}:
+        # Both spellings share the hydrated factory unless an explicit typed
+        # component later replaces it in _register_configured_llm_factories.
+        explicit = providers.get(key)
+        if not isinstance(explicit, dict) or not explicit.get("type"):
+            candidates = ("telnyx_llm", "telenyx_llm", "telnyx", "telenyx")
+    resolved = next((k for k in candidates if isinstance(providers.get(k), dict)
+                     and (providers[k] or key not in {"telnyx_llm", "telenyx_llm", "minimax_llm"})), None)
     if resolved is None:
         return None  # Unknown provider: do not assume the built-in LLM is unused.
     provider = providers[resolved]

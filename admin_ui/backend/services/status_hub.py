@@ -111,6 +111,7 @@ class StatusHub:
         # exemption, but only a direct engine probe can establish or renew it.
         self._probed_external: frozenset[str] = frozenset()
         self._engine_probe_at = float("-inf")
+        self._engine_push_at = float("-inf")
         self._event_id = 0
         self._lock = asyncio.Lock()
         self._subscribers: set[asyncio.Queue[dict]] = set()
@@ -139,9 +140,16 @@ class StatusHub:
                 normalized.setdefault("updated_at", now_wall)
                 normalized.setdefault("source", "probe")
                 if name == "ai_engine" and normalized["source"] == "probe":
-                    self._probed_external = _confirmed_external_pipelines(normalized)
-                    self._engine_probe_at = now_mono if engine_probe_started_at is None else min(now_mono, engine_probe_started_at)
+                    started = now_mono if engine_probe_started_at is None else min(now_mono, engine_probe_started_at)
+                    # An in-flight result cannot undo a newer revocation. Do
+                    # not renew the prior proof's expiry on a late arrival.
+                    if started >= max(self._engine_push_at, self._engine_probe_at):
+                        self._probed_external = _confirmed_external_pipelines(normalized)
+                        self._engine_probe_at = started
+                    else:
+                        self._probed_external &= _confirmed_external_pipelines(normalized)
                 elif name == "ai_engine":
+                    self._engine_push_at = now_mono
                     self._probed_external &= _confirmed_external_pipelines(normalized)
                 if self._should_keep_existing_locked(name, normalized, now_mono):
                     continue
