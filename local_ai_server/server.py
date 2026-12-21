@@ -2100,8 +2100,13 @@ class LocalAIServer:
                 {"type": "transcribe_response", "status": "error", "error": "invalid_audio_data", "request_id": request_id},
             )
             return
-        if self._live_session_ids or self._batch_reserved:
-            reason = "live_call_active" if self._live_session_ids else "batch_busy"
+        def live_busy() -> bool:
+            # A stopped call can still have a native CPU worker unwinding.
+            backend = getattr(self, "faster_whisper_backend", None)
+            return bool(self._live_session_ids) or getattr(backend, "live_retry_active", False) is True
+
+        if live_busy() or self._batch_reserved:
+            reason = "live_call_active" if live_busy() else "batch_busy"
             await self._send_json(
                 websocket,
                 {"type": "transcribe_response", "status": "error", "error": reason, "request_id": request_id},
@@ -2142,7 +2147,7 @@ class LocalAIServer:
                     {"type": "transcribe_response", "status": "error", "error": "unsupported_language", "request_id": request_id},
                 )
                 return
-        if self._live_session_ids:
+        if live_busy():
             await self._send_json(
                 websocket,
                 {"type": "transcribe_response", "status": "error", "error": "live_call_active", "request_id": request_id},
@@ -5072,19 +5077,15 @@ class LocalAIServer:
                 "Do not mention JSON, tools, placeholders, or internal fields."
             )
 
-        # Save the conversation history BEFORE `_prepare_llm_prompt` mutates
-        # `session.llm_messages` to include the synthetic tool-turn user
-        # message. Otherwise the tool JSON persists in history as if the
-        # caller had said it, which (a) leaks internal payloads into later
-        # turns and (b) accumulates context budget pressure across calls
-        # with multiple tool executions. We restore the original history
-        # below before appending only the final assistant answer to the
-        # session. Per CodeRabbit review of PR #384 comment 3214117419.
-        _saved_llm_messages = list(session.llm_messages)
-        _saved_llm_user_turns = list(session.llm_user_turns)
-
+        # Build the synthetic tool turn on a private history. Inference may
+        # overlap a caller transcript. Never restore an obsolete snapshot
+        # over that turn or expose tool JSON while awaiting the model.
+        prompt_session = replace(
+            session, llm_messages=list(session.llm_messages),
+            llm_user_turns=list(session.llm_user_turns),
+        )
         prompt_text, prompt_tokens, truncated, raw_tokens, chat_messages = self._prepare_llm_prompt(
-            session, tool_turn
+            prompt_session, tool_turn
         )
         use_chat_path = bool(self.llm_chat_format)
         infer_timeout = self.config.llm_infer_timeout_sec
@@ -5122,13 +5123,6 @@ class LocalAIServer:
                 exc_info=True,
             )
             llm_response = "I found the result, but I could not format it clearly."
-
-        # Restore the pre-tool history (drops the synthetic tool-turn user
-        # message), then append ONLY the final assistant answer. This keeps
-        # raw tool JSON out of permanent conversation history — see comment
-        # at the save point above.
-        session.llm_messages = _saved_llm_messages
-        session.llm_user_turns = _saved_llm_user_turns
 
         assistant_text = self._strip_tool_calls_for_tts(llm_response or "").strip()
         if assistant_text:

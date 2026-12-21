@@ -1312,3 +1312,47 @@ async def test_speech_after_dispatch_preserves_both_histories_without_reply():
     assert session.llm_user_turns == ["order number seven"]
     assert session.stt_segment_buffer == _frame(3000)
     assert session.output_generation == 0
+
+
+@pytest.mark.asyncio
+async def test_tool_prompt_is_private_and_cannot_restore_over_later_caller_words():
+    server, session_mod = _load("server"), _load("session")
+    instance, session, _ = _server_and_session(server, session_mod)
+    instance.llm_chat_format = ""
+    instance.config.llm_infer_timeout_sec = 2
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def infer(prompt):
+        assert "fixture-value" in prompt
+        started.set()
+        await release.wait()
+        return "processed"
+
+    instance.process_llm = infer
+    instance._emit_llm_response = AsyncMock(return_value=False)
+    task = asyncio.create_task(instance._handle_tool_result(object(), session, {
+        "call_id": session.call_id, "tool_name": "lookup", "result": {"data": "fixture-value"},
+    }))
+    await asyncio.wait_for(started.wait(), 1)
+    assert not session.llm_messages
+    instance._prepare_llm_prompt(session, "additional words")
+    release.set()
+    await task
+    assert session.llm_user_turns == ["additional words"]
+    assert "fixture-value" not in str(session.llm_messages)
+
+
+@pytest.mark.asyncio
+async def test_native_cpu_recovery_blocks_batch_even_after_call_stops():
+    server, session_mod = _load("server"), _load("session")
+    instance, session, _ = _server_and_session(server, session_mod)
+    backend = instance.faster_whisper_backend = _cuda_backend(_load("stt_backends"))
+    instance._live_session_ids = set()
+    instance._batch_reserved = False
+    instance._send_json = AsyncMock(return_value=True)
+    async with backend._live_cpu_slot:
+        await instance._handle_transcribe_request(object(), {
+            "request_id": "fixture", "data": "AAA=", "encoding": "pcm_s16le", "sample_rate_hz": 16000,
+        })
+        assert instance._send_json.await_args.args[1]["error"] == "live_call_active"
+    assert not backend.live_retry_active

@@ -1531,6 +1531,10 @@ class FasterWhisperSTTBackend:
         worker.add_done_callback(finished)
         return await asyncio.shield(worker)
 
+    @property
+    def live_retry_active(self) -> bool:
+        return self._live_cpu_slot.locked()
+
     async def transcribe_live_pcm16(
         self, pcm16_audio: bytes, primary_slot: asyncio.Lock, *,
         current: Optional[Callable[[], bool]] = None,

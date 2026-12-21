@@ -41,6 +41,7 @@ class SessionContext:
     # completes after barge-in, a replacement turn, or connection teardown.
     output_generation: int = 0
     closed: bool = False
+    call_stopped: bool = False
     response_tasks: set[asyncio.Task] = field(default_factory=set)
     allowed_tools: List[str] = field(default_factory=list)
     tool_schemas: List[Dict[str, Any]] = field(default_factory=list)
