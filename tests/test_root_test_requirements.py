@@ -34,8 +34,8 @@ def test_union_keeps_extras_compatible_pins_and_ranges():
 @pytest.mark.parametrize("relative", [MANIFESTS[0], MANIFESTS[2]])
 def test_changed_conflicting_pin_requires_explicit_review(relative):
     inputs = examples()
-    inputs[relative] = inputs[relative].replace("aiohttp==", "aiohttp>=1,==")
-    with pytest.raises(ValueError, match="pin precedence: aiohttp"):
+    inputs[relative] = inputs[relative].replace("structlog==", "structlog>=1,==")
+    with pytest.raises(ValueError, match="pin precedence: structlog"):
         union(inputs)
 
 

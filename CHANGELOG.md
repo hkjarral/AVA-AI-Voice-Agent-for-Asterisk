@@ -7,11 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Show a disabled MCP server as Disabled instead of Not responding, and show a running Faster Whisper model that the Models page does not list, such as `small.en`, in the STT menu instead of the first option.
+### Changed
 
+- Update the Admin API dependency group, align engine aiohttp, Prometheus client and PyYAML pins, and raise the Admin google-auth floor to 2.63.7 (Dependabot #1058, compatible subset of #1062, and #1035). Retain strict cross-stack dependency checks and align the agent-evaluation PyYAML pin.
 - Specialize stateful linear PCM16 8 to 16 kHz interpolation while preserving first-frame and other conversion paths.
-
 - Avoid preparing provider per-frame DEBUG events when the effective logger level disables them; runtime logging changes remain effective.
+
+### Fixed
+
+- Show disabled MCP servers accurately and keep both active and pending Faster Whisper models visible in the Admin menu across status updates. Thanks to @olliemaller for the report, fixes and tests (#1070).
+- Re-arm the pipeline usage display deadline when the browser timer wakes early (#995).
+- Age delayed pipeline status frames using a server monotonic interval; expire the browser proof across hub restarts and preserve compatibility with older servers (#995). Refresh the HTTP timing reference after a hub change with bounded retries so replacement-hub usage labels recover.
 
 ## [8.0.3] - 2026-12-21
 

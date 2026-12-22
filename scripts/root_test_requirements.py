@@ -6,9 +6,7 @@ import re
 # ROOT runtime pins remain authoritative only for these incompatible Admin pins.
 # Every other canonical constraint participates in the same pip resolution.
 TEST_OVERRIDES = {
-    "aiohttp": ("aiohttp==3.14.4", "aiohttp==3.14.5"),
     "structlog": ("structlog==26.1.0", "structlog==25.5.0"),
-    "prometheus-client": ("prometheus-client==0.24.1", "prometheus_client==0.26.0"),
 }
 
 

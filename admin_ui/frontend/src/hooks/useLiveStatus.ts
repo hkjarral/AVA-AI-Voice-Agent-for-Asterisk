@@ -20,6 +20,8 @@ export interface LiveStatusSnapshot {
     event_id: number;
     observation_cadence_seconds?: number;
     generated_at: string;
+    clock_id?: string;
+    generated_monotonic_ms?: number;
     observed_at_monotonic_ms?: number;
     summary: {
         state: 'ready' | 'degraded' | 'error' | 'unknown' | string;
@@ -53,7 +55,12 @@ function staleAfterMs(snapshot: LiveStatusSnapshot): number {
 /** The HTTP request began before its snapshot was generated. Compare elapsed
  * durations on each side of the stream, never browser and server wall clocks. */
 export function streamDeliveryAge(reference: LiveStatusSnapshot, frame: LiveStatusSnapshot, elapsedMs: number): number {
-    const serverElapsed = Date.parse(frame.generated_at) - Date.parse(reference.generated_at);
+    if (reference.clock_id && frame.clock_id && reference.clock_id !== frame.clock_id) return Infinity;
+    const monotonic = reference.clock_id && reference.clock_id === frame.clock_id &&
+        Number.isFinite(reference.generated_monotonic_ms) && Number.isFinite(frame.generated_monotonic_ms);
+    const serverElapsed = monotonic
+        ? frame.generated_monotonic_ms! - reference.generated_monotonic_ms!
+        : Date.parse(frame.generated_at) - Date.parse(reference.generated_at);
     if (!Number.isFinite(serverElapsed) || serverElapsed < 0) return Infinity;
     return Math.max(0, elapsedMs - serverElapsed);
 }
@@ -159,6 +166,7 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
         let lastSnapshotAt = performance.now();
         let expiresAfterMs = 45_000;
         let requestInFlight = false;
+        let hubMismatch = false;
         let watchdog: ReturnType<typeof setInterval> | null = null;
         setSnapshot(null);
         setReceivedAt(null);
@@ -221,7 +229,7 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
         const schedulePoll = () => {
             clearPollTimer();
             if (stopped || document.hidden) return;
-            pollTimer = setTimeout(pollOnce, pollIntervalMs);
+            pollTimer = setTimeout(pollOnce, Math.max(hubMismatch ? 1000 : 0, pollIntervalMs));
         };
 
         const openStream = async (reference: LiveStatusSnapshot, requestStarted: number) => {
@@ -261,6 +269,15 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
                         if (message.event === 'snapshot') {
                             try {
                                 const frame: LiveStatusSnapshot = JSON.parse(message.data);
+                                if (reference.clock_id && frame.clock_id && reference.clock_id !== frame.clock_id) {
+                                    // Neither proof nor event ordering survives a hub replacement.
+                                    // Re-anchor via bounded HTTP retry, not an immediate reopen loop
+                                    // (HTTP and SSE may repeatedly land on different workers).
+                                    setSnapshot(current => current ? ageLiveSnapshot(current, 0, Infinity) : null);
+                                    acceptedSnapshot = null;
+                                    hubMismatch = true;
+                                    throw new Error('Live status hub changed; refreshing timing reference');
+                                }
                                 const delay = streamDeliveryAge(reference, frame, performance.now() - requestStarted);
                                 applySnapshot(frame, delay);
                             } catch {
@@ -345,7 +362,15 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
         if (snapshotToken !== token || receivedAt === null) return;
         const ttl = snapshot?.components?.local_ai_server?.details?.pipeline_llm?.usage_valid_for_ms;
         if (typeof ttl !== 'number' || !Number.isFinite(ttl) || ttl <= 0) return;
-        const timer = setTimeout(() => setClock(performance.now()), Math.max(0, receivedAt + ttl - performance.now()));
+        let timer: ReturnType<typeof setTimeout>;
+        const expire = () => {
+            const now = performance.now();
+            setClock(now);
+            const remaining = receivedAt + ttl - now;
+            // Browsers may wake early: keep the deadline armed until it passes.
+            if (remaining > 0) timer = setTimeout(expire, Math.max(1, remaining));
+        };
+        timer = setTimeout(expire, Math.max(0, receivedAt + ttl - performance.now()));
         return () => clearTimeout(timer);
     }, [snapshot, snapshotToken, token, receivedAt]);
 
