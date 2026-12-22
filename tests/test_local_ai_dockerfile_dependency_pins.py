@@ -153,3 +153,46 @@ def test_engine_and_local_ai_use_the_same_websockets_pin() -> None:
         assert match is not None, path
         pins.append(match.group(1))
     assert len(set(pins)) == 1, pins
+
+
+def test_speech_images_use_hub2_and_prepare_melo_before_install():
+    pins = dict(re.findall(r"^([\w-]+)==([\d.]+)$", (LOCAL_AI_ROOT / "requirements.txt").read_text(), re.M))
+    assert tuple(map(int, pins["transformers"].split("."))) >= (5, 25, 0)
+    assert (2, 4, 0) <= tuple(map(int, pins["huggingface-hub"].split("."))) < (3, 0, 0)
+    for dockerfile in DOCKERFILES:
+        text = dockerfile.read_text()
+        assert "huggingface-hub (>=2.4.0,<3.0.0)" in text
+        assert text.index("COPY prepare_melotts.py") < text.index("python /tmp/prepare_melotts.py")
+        assert text.index("python /tmp/prepare_melotts.py") < text.index("-r requirements.filtered.txt")
+
+
+def test_melo_inference_does_not_require_the_alternate_downloader(tmp_path, monkeypatch):
+    import runpy
+    import sys
+    from local_ai_server.prepare_melotts import prepare
+
+    (tmp_path / "melo").mkdir()
+    module = tmp_path / "melo/download_utils.py"
+    module.write_text("from cached_path import cached_path\n"
+                      "def load(use_hf=True):\n"
+                      "    return 'hub' if use_hf else cached_path('other')\n")
+    requirements = tmp_path / "requirements.txt"
+    requirements.write_text("torch\ntorchaudio\ntransformers==5.27.1\ncached_path\ngradio\nsoxr\n")
+    prepare(tmp_path)
+    assert "cached_path" not in requirements.read_text()
+    assert (tmp_path / "requirements.filtered.txt").read_text().splitlines() == ["transformers==5.27.1", "soxr"]
+    monkeypatch.setitem(sys.modules, "cached_path", None)
+    assert runpy.run_path(str(module))["load"]() == "hub"
+
+
+def test_melo_unknown_source_layout_fails_before_editing(tmp_path):
+    import pytest
+    from local_ai_server.prepare_melotts import prepare
+
+    (tmp_path / "melo").mkdir()
+    (tmp_path / "melo/download_utils.py").write_text("import cached_path\n")
+    requirements = tmp_path / "requirements.txt"
+    requirements.write_text("cached_path\n")
+    with pytest.raises(ValueError, match="MeloTTS"):
+        prepare(tmp_path)
+    assert requirements.read_text() == "cached_path\n"

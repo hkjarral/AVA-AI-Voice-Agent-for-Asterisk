@@ -41,6 +41,37 @@ def test_faster_whisper_retries_with_local_cache_after_proxy_failure(monkeypatch
     assert retry.kwargs == {**initial.kwargs, "local_files_only": True}
 
 
+@pytest.mark.parametrize("legacy_installed", [False, True])
+def test_whisper_hub2_proxy_retry_with_or_without_legacy_httpx(monkeypatch, tmp_path, legacy_installed):
+    stt = _load("stt_backends")
+
+    class Hub2ProxyError(Exception):
+        pass
+
+    monkeypatch.setitem(sys.modules, "httpx2", SimpleNamespace(ProxyError=Hub2ProxyError))
+    if not legacy_installed:
+        monkeypatch.setitem(sys.modules, "httpx", None)
+    model = object()
+    load = Mock(side_effect=[Hub2ProxyError(), model])
+    monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=load))
+    backend = stt.FasterWhisperSTTBackend(model_size="tiny.en", device="cpu")
+    backend._cache_dir = str(tmp_path)
+    assert backend.initialize() and backend.model is model
+    first, retry = load.call_args_list
+    assert retry.args == first.args == ("tiny.en",)
+    assert retry.kwargs == {**first.kwargs, "local_files_only": True}
+
+
+def test_whisper_does_not_retry_an_unrelated_model_failure(monkeypatch, tmp_path):
+    stt = _load("stt_backends")
+    load = Mock(side_effect=RuntimeError("model could not initialize"))
+    monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=load))
+    backend = stt.FasterWhisperSTTBackend(model_size="tiny.en", device="cpu")
+    backend._cache_dir = str(tmp_path)
+    assert not backend.initialize()
+    load.assert_called_once()
+
+
 def test_faster_whisper_passes_vocabulary_hints_from_env(monkeypatch):
     stt = _load("stt_backends")
     monkeypatch.setenv("FASTER_WHISPER_INITIAL_PROMPT", " Jordan Lee, Priya, the billing team. ")

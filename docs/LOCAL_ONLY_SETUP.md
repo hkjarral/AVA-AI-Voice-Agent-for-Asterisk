@@ -182,6 +182,20 @@ and venv at the same paths, without requiring uv or host Python. Both stages
 point Python TLS at Ubuntu's maintained CA bundle. Native GPU
 inference still requires the NVIDIA driver/toolkit and separate hardware testing.
 
+#### Current Local AI dependency update
+
+Rebuild the Local AI image with your existing CPU or GPU profile and backend flags.
+Keep the models volume mounted. Transformers 5.27.1 and Hugging Face Hub 2.8.0
+must be upgraded together. This changes no configured voices or model choices.
+Use the previous image with its matching source if recovery is needed.
+
+Faster Whisper retries a failed proxy connection once using the persistent cache.
+An uncached model still requires network access. Both builds adapt the pinned
+T-one package for Hub 2. MeloTTS uses its default Hugging Face downloader.
+The image omits the incompatible `cached-path` dependency used by upstream
+training helpers and the alternate `use_hf=False` downloader. Those modes are
+outside AVA's speech backend. Keep the existing Python 3.11 image runtime.
+
 <a id="v774-dependency-and-gpu-compatibility"></a>
 
 #### v7.7.5 dependency and GPU compatibility

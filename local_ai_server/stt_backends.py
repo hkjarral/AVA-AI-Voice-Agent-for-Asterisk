@@ -1236,6 +1236,24 @@ class ToneSTTBackend:
 FASTER_WHISPER_PROMPT_TOKEN_LIMIT = 223
 
 
+def _hub_proxy_errors() -> tuple[type[Exception], ...]:
+    """Match only proxy failures, including older Hub environments during upgrades."""
+    errors = []
+    try:
+        from httpx2 import ProxyError as Hub2ProxyError
+    except ImportError:
+        pass
+    else:
+        errors.append(Hub2ProxyError)
+    try:
+        from httpx import ProxyError as Hub1ProxyError
+    except ImportError:
+        pass
+    else:
+        errors.append(Hub1ProxyError)
+    return tuple(errors)
+
+
 class FasterWhisperSTTBackend:
     """
     Faster-Whisper STT backend using CTranslate2-optimized Whisper.
@@ -1315,7 +1333,6 @@ class FasterWhisperSTTBackend:
         """Initialize the Faster-Whisper model."""
         try:
             from faster_whisper import WhisperModel
-            from httpx import ProxyError
             
             logging.info(
                 "🎤 FASTER-WHISPER - Loading model=%s device=%s compute=%s",
@@ -1344,8 +1361,7 @@ class FasterWhisperSTTBackend:
             }
             try:
                 self.model = WhisperModel(self.model_size, **model_options)
-            except ProxyError:
-                # Hub 1.x propagates HTTPX proxy errors through Faster-Whisper.
+            except _hub_proxy_errors():
                 logging.warning(
                     "Faster-Whisper model download proxy failed, retrying with the local cache"
                 )

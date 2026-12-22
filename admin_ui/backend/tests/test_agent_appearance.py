@@ -36,6 +36,22 @@ def test_normalizes_real_images_without_metadata(format):
     assert normalize_avatar(None) is None
 
 
+def test_high_bit_depth_avatar_uses_raster_conversion_only(monkeypatch):
+    from PIL import ImageMath
+
+    def reject_math(*args, **kwargs):
+        pytest.fail("Uploaded pixels must stay out of ImageMath expressions")
+
+    monkeypatch.setattr(ImageMath, "lambda_eval", reject_math)
+    monkeypatch.setattr(ImageMath, "unsafe_eval", reject_math)
+    upload = io.BytesIO()
+    Image.new("I;16", (400, 300), 100).save(upload, format="PNG")
+    value = "data:image/png;base64," + base64.b64encode(upload.getvalue()).decode()
+    result = normalize_avatar(value)
+    with Image.open(io.BytesIO(base64.b64decode(result.split(",", 1)[1]))) as image:
+        assert (image.format, image.mode, image.size) == ("PNG", "RGBA", (256, 192))
+
+
 @pytest.mark.parametrize("value", [
     "data:image/svg+xml;base64,PHN2Zy8+", "https://example.com/avatar.png",
     "data:image/png;base64,!!!!", "data:image/png;base64,YmFk",

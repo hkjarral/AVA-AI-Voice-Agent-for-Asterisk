@@ -100,12 +100,12 @@ RUN if [ "$INCLUDE_WHISPER_CPP" = "true" ]; then \
         pip install --no-cache-dir pywhispercpp==1.2.0; \
     fi
 
-# T-one uses hf_hub_download, whose call signature is compatible with Hub 1.x.
+# T-one uses hf_hub_download, whose call signature is compatible with Hub 2.x.
 RUN if [ "$INCLUDE_TONE" = "true" ]; then \
         echo "📦 Installing T-one STT..." && \
         git clone --no-checkout https://github.com/voicekit-team/T-one.git /tmp/T-one && \
         git -C /tmp/T-one checkout --detach 3c5b6c015038173840e62cea99e10cdb1c759116 && \
-        sed -i 's|huggingface-hub (>=0.14.0,<1.0.0)|huggingface-hub (>=0.14.0,<2.0.0)|' /tmp/T-one/pyproject.toml && \
+        sed -i 's|huggingface-hub (>=0.14.0,<1.0.0)|huggingface-hub (>=2.4.0,<3.0.0)|' /tmp/T-one/pyproject.toml && \
         pip install --no-cache-dir /tmp/T-one && \
         python -c "from tone.onnx_wrapper import StreamingCTCModel" && \
         rm -rf /tmp/T-one; \
@@ -130,6 +130,7 @@ RUN if [ "$INCLUDE_KOKORO" = "true" ]; then \
         pip install --no-cache-dir "$KOKORO_REQUIREMENT"; \
     fi
 
+COPY prepare_melotts.py /tmp/prepare_melotts.py
 RUN if [ "$INCLUDE_MELOTTS" = "true" ]; then \
         echo "📦 Installing MeloTTS..." && \
         git clone https://github.com/myshell-ai/MeloTTS.git /tmp/MeloTTS && \
@@ -142,7 +143,7 @@ RUN if [ "$INCLUDE_MELOTTS" = "true" ]; then \
         if ! python -c "import importlib.util,sys; sys.exit(0 if importlib.util.find_spec('torchaudio') else 1)"; then pip install --no-cache-dir "$TORCHAUDIO_REQUIREMENT" --index-url https://download.pytorch.org/whl/cpu; fi && \
         TRANSFORMERS_REQUIREMENT="$(grep -m 1 '^transformers==' /usr/src/app/requirements.txt)" && \
         sed -i "s/^transformers==.*/$TRANSFORMERS_REQUIREMENT/" requirements.txt && \
-        python -c "from pathlib import Path; p=Path('/tmp/MeloTTS/setup.py'); s=p.read_text(); s=s.replace(\"from pip.req import parse_requirements\\n\", \"\"); s=s.replace(\"install_reqs = parse_requirements('requirements.txt')\\nreqs = [str(ir.req) for ir in install_reqs]\\n\", \"with open(os.path.join(cwd, 'requirements.txt'), encoding='utf-8') as _f:\\n    reqs = [ln.strip() for ln in _f if ln.strip() and not ln.startswith('#')]\\n\"); p.write_text(s); req=[]; ex=('torch','torchaudio','gradio'); [req.append(ln.strip()) for ln in Path('/tmp/MeloTTS/requirements.txt').read_text().splitlines() if ln.strip() and not ln.strip().startswith('#') and not ln.strip().lower().startswith(ex)]; Path('/tmp/MeloTTS/requirements.filtered.txt').write_text('\\n'.join(req)+'\\n'); print(f'MeloTTS filtered requirements prepared: {len(req)} packages')" && \
+        python /tmp/prepare_melotts.py && \
         pip install --no-cache-dir -r requirements.filtered.txt soxr && \
         pip install --no-cache-dir "setuptools<81" && \
         pip install --no-cache-dir --no-build-isolation --no-deps . && \
