@@ -5221,42 +5221,38 @@ async def test_ari_connection(request: AriTestRequest):
             username=request.username, ssl_verify=request.ssl_verify,
         )
     try:
-        # Build ARI URL
-        ari_url = f"{request.scheme}://{request.host}:{request.port}/ari/asterisk/info"
-        
-        # Configure SSL verification (disable for self-signed certs)
-        verify = request.ssl_verify if request.scheme == "https" else True
-        
-        async with httpx.AsyncClient(timeout=10.0, verify=verify) as client:
-            response = await client.get(
-                ari_url,
-                auth=(request.username, password)
-            )
-            
-            if response.status_code == 200:
-                data = response.json()
-                return {
-                    "success": True,
-                    "message": "Successfully connected to Asterisk ARI",
-                    "asterisk_version": data.get("system", {}).get("version", "Unknown"),
-                    "build": data.get("build", {})
-                }
-            elif response.status_code == 401:
-                return {
-                    "success": False,
-                    "error": "Authentication failed - check username and password"
-                }
-            elif response.status_code == 403:
-                return {
-                    "success": False,
-                    "error": "Access forbidden - check ARI user permissions"
-                }
-            else:
-                return {
-                    "success": False,
-                    "error": f"Unexpected response: HTTP {response.status_code}"
-                }
-                
+        from services.admin_destinations import ari_base, service_get, ProviderValidationError
+
+        response = await service_get(
+            ari_base(request.host, request.port, request.scheme), "/ari/asterisk/info",
+            auth=(request.username, password), timeout=10.0,
+            verify=request.ssl_verify if request.scheme == "https" else True,
+        )
+        if response.status_code == 200:
+            data = response.json()
+            return {
+                "success": True,
+                "message": "Successfully connected to Asterisk ARI",
+                "asterisk_version": data.get("system", {}).get("version", "Unknown"),
+                "build": data.get("build", {})
+            }
+        elif response.status_code == 401:
+            return {
+                "success": False,
+                "error": "Authentication failed - check username and password"
+            }
+        elif response.status_code == 403:
+            return {
+                "success": False,
+                "error": "Access forbidden - check ARI user permissions"
+            }
+        else:
+            return {
+                "success": False,
+                "error": f"Unexpected response: HTTP {response.status_code}"
+            }
+    except ProviderValidationError:
+        return {"success": False, "error": "Check the service hostname, port and scheme. Public endpoints require verified HTTPS."}
     except httpx.ConnectError as e:
         logger.debug("ARI connection error", exc_info=True)
         error_str = str(e).lower()

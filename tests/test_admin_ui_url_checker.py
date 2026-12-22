@@ -69,6 +69,9 @@ def test_skip_reason_filters_non_links(url: str, reason_fragment: str) -> None:
 def test_classification_and_stable_api_probes() -> None:
     assert classify_url("https://api.openai.com/v1") == "api"
     assert classify_url("https://platform.openai.com/docs") == "ui"
+    for base in ("https://api.elevenlabs.io", "https://api.elevenlabs.io/v1"):
+        assert probe_url_for(base) == "https://api.elevenlabs.io/v1/voices"
+    assert probe_url_for("https://api.elevenlabs.io/v1/user") == "https://api.elevenlabs.io/v1/user"
     assert probe_url_for("https://api.openai.com/v1/") == (
         "https://api.openai.com/v1/models"
     )

@@ -2,6 +2,47 @@
 
 CI is the hard gate for code quality (unit tests + lint/compile checks). Real-call “golden baselines” are the hard gate for **behavior**.
 
+## Local CodeQL pre-tag gate
+
+Immediately before tagging, run this read-only command for the exact current
+main revision. CI success does not exempt preexisting alerts. All open CodeQL
+high/critical alerts on main block by default.
+
+```bash
+python3 scripts/check_release_codeql.py --release v8.0.4 --sha "$(git rev-parse HEAD)"
+```
+
+The authenticated `gh` session requires read access to code scanning. The gate
+reads every page, verifies the latest scan for each observed CodeQL category,
+requires `/language:python`, checks the scan SHA and error status, and rechecks
+main before success. Missing scans, access/schema errors and stale scans block.
+Add new required categories to the gate when adding languages to CodeQL.
+No GitHub writes or additional CI permissions are involved.
+
+For explicit maintainer acceptance of a remaining item, create an owner-only
+JSON file outside the repository. Use the reviewed release, commit, alert numbers, maintainer and rationale in place of these examples.
+
+```json
+{
+  "release": "v8.0.4",
+  "sha": "<40-character-main-SHA>",
+  "acceptances": [
+    {"number": 123, "maintainer": "<login>", "reason": "<specific reviewed rationale>"}
+  ]
+}
+```
+
+Use `chmod 600 /private/path/release-acceptance.json`, then add
+`--acceptance-file /private/path/release-acceptance.json` to the command. Every
+remaining high/critical alert needs a separate number, maintainer and nonempty
+rationale. Duplicate, stale or wrong-release acceptances fail. The file records
+a maintainer decision; the script does not authenticate the named maintainer.
+Keep this file private with release evidence; never commit or upload it. Output
+contains alert numbers and gate status only, never raw API errors, alert text or
+private reasons. There is no blanket preexisting-alert exemption. Acceptance
+does not dismiss alerts, authorize tagging, or replace the other release gates.
+Rerun after any main change.
+
 ## Check the authenticated Updates page
 
 Run both checks on an approved test installation. Use the candidate before

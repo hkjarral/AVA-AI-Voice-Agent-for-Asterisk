@@ -71,7 +71,7 @@ not an extra YAML pipeline or Agent persona.
 
 Some pipeline LLMs can be overly eager to emit `hangup_call`. A per-pipeline guardrail can require explicit end-of-call intent in the user's transcript before honoring `hangup_call`.
 
-- `pipelines.<name>.options.llm.hangup_call_guardrail`: `true`/`false` (unset = auto; enabled by default for specific adapters)
+- `pipelines.<name>.options.llm.hangup_call_guardrail`: `true`/`false` (unset = auto). Under normal policy, automatic mode also blocks a model-requested hangup on a direct question unless the caller signals closing intent. It recognizes question punctuation and common English question openings when transcription omits punctuation. Use strict mode when every hangup needs closing intent. Explicit overrides and relaxed mode keep their current behavior.
 - `pipelines.<name>.options.llm.hangup_call_guardrail_mode`: `relaxed`/`normal`/`strict` (unset = use global hangup policy mode)
 - `pipelines.<name>.options.llm.hangup_call_guardrail_markers.end_call`: list of caller phrases that count as end-of-call intent (unset/empty = use global hangup policy defaults)
 
@@ -1312,3 +1312,10 @@ The window repeats until a low-energy warning is emitted, at most once per stage
 per call. The thresholds remain RMS 200 for PCM and RMS 50 for decoded mu-law.
 This observation does not establish recognition quality; healthy speech and
 initial silence should be checked alongside sustained quiet input.
+
+## Admin connection checks and media permissions
+
+- Use the host field for an Asterisk IP address or DNS name only. Set the port and scheme separately. Local Ollama and ARI checks support loopback, Docker hostnames and private LAN addresses. Public services require HTTPS with certificate verification. These checks connect directly to validated addresses and do not follow redirects or environment proxies.
+- Use HTTPS model URLs. The wizard validates size requests and downloads through `/local/download-model` and `/local/download-selected-models`, including companion files and CDN redirects. Use a direct URL for a private HTTPS mirror. These routes refuse redirects to private networks. The legacy `/local/download-models` route runs `scripts/model_setup.sh` with `curl -L` and does not apply this redirect check.
+- For a custom OpenAI-compatible or Deepgram endpoint, configure the API key together with its endpoint on the provider or component (an environment reference in YAML is supported). The generic readiness check only infers cloud keys for the matching provider over HTTPS or WSS on port 443. If you override the origin, supply a key for that endpoint. Use the final service endpoint instead of a redirect.
+- Ensure the engine and Asterisk share the media group before using the wizard. The wizard verifies the configured `ASTERISK_GID` before setting owner and group access with group inheritance (2770). If the GID is unknown it preserves existing directory permissions. Run host preflight to establish group access. Playback startup preserves the host permissions. Keep the Asterisk sounds link pointing to the shared directory. Outbound media previews require regular files there and reject linked recordings.

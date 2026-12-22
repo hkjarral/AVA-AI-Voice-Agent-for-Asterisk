@@ -657,7 +657,11 @@ class DeepgramTTSAdapter(TTSComponent):
         return
 
     async def validate_connectivity(self, options: Dict[str, Any]) -> Dict[str, Any]:
-        return await super().validate_connectivity(self._compose_options(options))
+        merged = self._compose_options(options)
+        binding_error = self._probe_key_binding_error(options, merged)
+        if binding_error:
+            return binding_error
+        return await super().validate_connectivity(merged)
 
     async def synthesize(
         self,

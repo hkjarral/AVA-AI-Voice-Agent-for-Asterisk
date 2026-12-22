@@ -367,3 +367,20 @@ def text_is_short_polite_closing(text: str) -> bool:
             compact,
         )
     )
+
+
+def text_is_explicit_question(text: str) -> bool:
+    """Positive question evidence; STT may omit punctuation.
+
+    This is not a closing-intent classifier. Callers must separately honor
+    configured closing markers and explicit requests to end the call.
+    """
+    if re.search(r"[?？؟]", text or ""):
+        return True
+    return bool(re.match(
+        r"^(?:(?:please|hi|hello|hey)[,\s]+)*(?:"
+        r"(?:what|why|when|where|who|whose|which|how)\b|"
+        r"(?:can|could|would|will|do|does|did|is|are|was|were|have|has)\s+"
+        r"(?:you|i|we|they|he|she|it|there)\b)",
+        (text or "").strip(), re.IGNORECASE,
+    ))

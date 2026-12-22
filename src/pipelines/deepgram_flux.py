@@ -116,6 +116,9 @@ class DeepgramFluxSTTAdapter(STTComponent):
     async def validate_connectivity(self, options: Dict[str, Any]) -> Dict[str, Any]:
         """Validate Deepgram Flux - uses base class but adds Flux-specific query params."""
         merged = self._compose_options(options)
+        binding_error = self._probe_key_binding_error(options, merged)
+        if binding_error:
+            return binding_error
         
         # Build Flux-specific URL with required query parameters
         # Always use WSS for Flux, ignore HTTP(S) from provider config
