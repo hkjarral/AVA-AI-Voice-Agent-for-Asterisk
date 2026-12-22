@@ -71,7 +71,7 @@ not an extra YAML pipeline or Agent persona.
 
 Some pipeline LLMs can be overly eager to emit `hangup_call`. A per-pipeline guardrail can require explicit end-of-call intent in the user's transcript before honoring `hangup_call`.
 
-- `pipelines.<name>.options.llm.hangup_call_guardrail`: `true`/`false` (unset = auto; enabled by default for specific adapters)
+- `pipelines.<name>.options.llm.hangup_call_guardrail`: `true`/`false` (unset = auto). Under normal policy, automatic mode also blocks a model-requested hangup on a direct question unless the caller signals closing intent. It recognizes question punctuation and common English question openings when transcription omits punctuation. Use strict mode when every hangup needs closing intent. Explicit overrides and relaxed mode keep their current behavior.
 - `pipelines.<name>.options.llm.hangup_call_guardrail_mode`: `relaxed`/`normal`/`strict` (unset = use global hangup policy mode)
 - `pipelines.<name>.options.llm.hangup_call_guardrail_markers.end_call`: list of caller phrases that count as end-of-call intent (unset/empty = use global hangup policy defaults)
 

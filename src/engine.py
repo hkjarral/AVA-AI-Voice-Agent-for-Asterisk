@@ -135,6 +135,7 @@ from src.tools.telephony.hangup_policy import (
     resolve_hangup_policy,
     text_contains_end_call_intent,
     text_is_short_polite_closing,
+    text_is_explicit_question,
     normalize_marker_list,
 )
 from src.tools.runtime_config import ToolConfigPolicyError
@@ -22120,7 +22121,13 @@ class Engine:
                         )
                         return has_end_intent, normalized_user_text, end_markers_source
 
-                    if hangup_guardrail_enabled and tool_calls and any(tc.get("name") == "hangup_call" for tc in tool_calls):
+                    # A direct question expects a response even when normal policy
+                    # otherwise trusts this adapter's terminal tool decisions.
+                    question_guard = (
+                        effective_mode == "normal" and guardrail_cfg is None
+                        and text_is_explicit_question(transcript_text)
+                    )
+                    if (hangup_guardrail_enabled or question_guard) and tool_calls and any(tc.get("name") == "hangup_call" for tc in tool_calls):
                         has_end_intent, normalized_user_text, end_markers_source = caller_end_intent()
                         before_count = len(tool_calls)
                         if not has_end_intent:
@@ -22150,9 +22157,10 @@ class Engine:
                                     context_for_llm,
                                     llm_options_no_tools,
                                 )
-                                if not self._pipeline_output_allowed(
-                                    call_id, session, stage="post-llm-retry"
-                                ):
+                                # The tools-disabled retry still belongs to the
+                                # original caller turn. New speech or a queued
+                                # transcript retires it before history or TTS.
+                                if not continuation_current("post-llm-retry"):
                                     return
                                 if isinstance(llm_result_retry, LLMResponse):
                                     response_text = (llm_result_retry.text or "").strip()
