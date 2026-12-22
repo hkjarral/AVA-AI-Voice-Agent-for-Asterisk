@@ -24,10 +24,12 @@ For how provider/Agent selection works (including `AI_AGENT` / `AI_PROVIDER`), s
 
 ## Long calls and session recovery
 
-Google limits the lifetime of each Live WebSocket connection to approximately ten
-minutes, on both Developer API and Vertex AI. Moving to Vertex does not remove
-the need for connection turnover. Audio sessions also have a separate context
-limit, approximately fifteen minutes without compression.
+Connection lifetime varies by model and API. Vertex AI and older Developer
+API conversational models typically turn over near ten minutes. On the
+Developer API, Gemini Live 1 and Gemini 4 Live can keep a connection open
+for about an hour. A short successful conversation cannot prove recovery.
+Audio-only context can reach a separate limit after about fifteen minutes
+without compression. Check the provider documentation below for your model.
 
 In **Providers → Google Live → API Mode → Long calls and connection recovery**:
 
@@ -81,14 +83,15 @@ Handles are memory-only and cleared on teardown; process restarts end calls and
 do not resume past sessions. Disable the two switches and restart to roll back.
 
 **Qualification before production:** on each intended API/model/transport, make a
-30-minute call and confirm multiple `Google Live session resumed` events, one
+call long enough to span two connection turnovers (at least 30 minutes on
+a ten-minute connection) and confirm multiple `Google Live session resumed` events, one
 greeting, conversation continuity, and clean teardown. Exercise interruption,
 tool use, and hangup/transfer during turnover with both long-response playback
 modes where applicable. Verify failed/rejected recovery produces one terminal
 disconnect and no duplicate tool writes. Synthetic tests do not establish live
 provider acceptance or an audio-gap guarantee.
 
-Research checked 2026-10-20: [Developer API session management](https://ai.google.dev/gemini-api/docs/live-api/session-management),
+See [Developer API session management](https://ai.google.dev/gemini-api/docs/live-session),
 [Live WebSocket schema](https://ai.google.dev/api/live), and
 [Vertex session management](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/live-api/start-manage-session).
 
@@ -776,18 +779,3 @@ Stasis(asterisk-ai-voice-agent)
 ## Optional startup connection recovery
 
 This full-agent provider supports bounded retries before session setup. Upgrades preserve a 10-second opening timeout and zero retries. Enable recovery per provider under **Startup connection recovery (Expert)** in the Admin UI, then restart AI Engine. Setup, keepalive, and mid-call behavior remain separate. See [connection recovery configuration and real-call tests](Provider-Connection-Recovery.md) for deadlines, rollback, and qualification steps.
-
-### v8.0.4 preparation qualification gate
-
-The session-recovery candidate is reconciled with the v8.0.3 mainline, retaining
-Gemini duplex/nonblocking tool scheduling, send-boundary admission guards,
-input reset, transfer-response release and call-owned phone routing. Recovery
-checkpoints and cached tool responses remain call-local. Synthetic regression
-checks do not establish long-call continuity or provider checkpoint acceptance.
-
-Keep session resumption disabled until extended live qualification passes: cross
-multiple provider session turnovers, exercise interruptions and tool writes,
-verify no repeated greeting or external effect, and test transfer ownership,
-rejected checkpoints, timeout, caller hangup and final cleanup. Provider protocol
-or account differences require actual live verification. This candidate alone
-does not qualify PR #764 for publication or deployment.
