@@ -5251,8 +5251,8 @@ async def test_ari_connection(request: AriTestRequest):
                 "success": False,
                 "error": f"Unexpected response: HTTP {response.status_code}"
             }
-    except ProviderValidationError as exc:
-        return {"success": False, "error": str(exc)}
+    except ProviderValidationError:
+        return {"success": False, "error": "Check the service hostname, port and scheme. Public endpoints require verified HTTPS."}
     except httpx.ConnectError as e:
         logger.debug("ARI connection error", exc_info=True)
         error_str = str(e).lower()

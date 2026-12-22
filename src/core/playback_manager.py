@@ -53,12 +53,9 @@ class PlaybackManager:
         # Note: Directory should be set up with setgid bit by preflight.sh
         # so files inherit group ownership from the directory (asterisk group)
         try:
-            os.makedirs(media_dir, exist_ok=True)
-            try:
-                # Group-writable so asterisk group members can access
-                os.chmod(media_dir, 0o2770, follow_symlinks=False)
-            except Exception:
-                pass
+            # Installer/wizard own group membership and mode. Do not override
+            # either on engine start, especially on a host with a custom GID.
+            os.makedirs(media_dir, mode=0o771, exist_ok=True)
 
             try:
                 mount_root = "/mnt/asterisk_media"

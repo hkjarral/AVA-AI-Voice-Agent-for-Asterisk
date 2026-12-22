@@ -82,8 +82,8 @@ async def list_ollama_models(base_url: str = "http://localhost:11434"):
             for m in raw
         ]
         return OllamaModelsResponse(success=True, models=models)
-    except ProviderValidationError as exc:
-        return OllamaModelsResponse(success=False, error=str(exc))
+    except ProviderValidationError:
+        return OllamaModelsResponse(success=False, error="Check the service hostname, port and scheme. Public endpoints require verified HTTPS.")
     except (asyncio.TimeoutError, httpx.TimeoutException):
         return OllamaModelsResponse(success=False, error="Connection timeout - is Ollama running?")
     except Exception:

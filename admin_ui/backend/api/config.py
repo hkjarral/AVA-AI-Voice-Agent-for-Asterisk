@@ -2733,8 +2733,8 @@ async def test_provider_connection(request: ProviderTestRequest):
                 if status == 200:
                     return {"success": True, "message": f"Connected to Ollama! Found {len(models)} models."}
                 return {"success": False, "message": f"Ollama returned status {status}"}
-            except ProviderValidationError as exc:
-                return {"success": False, "message": str(exc)}
+            except ProviderValidationError:
+                return {"success": False, "message": "Check the service hostname, port and scheme. Public endpoints require verified HTTPS."}
             except Exception:
                 return {"success": False, "message": "Ollama connection failed. Check the configured URL."}
 

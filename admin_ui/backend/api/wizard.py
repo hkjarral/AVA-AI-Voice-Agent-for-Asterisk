@@ -622,6 +622,23 @@ def setup_host_symlink() -> dict:
     return results
 
 
+def _prepare_shared_media(directory: str, gid: Optional[int]) -> None:
+    """Preserve host access unless a shared group can be established."""
+    os.makedirs(directory, mode=0o771, exist_ok=True)
+    fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        if gid is None:
+            # The installer owns host identity. Never assume Admin's GID is Asterisk's.
+            return
+        if os.fstat(fd).st_gid != gid:
+            os.fchown(fd, -1, gid)
+        if os.fstat(fd).st_gid != gid:
+            raise PermissionError("Asterisk media group mismatch")
+        os.fchmod(fd, 0o2770)
+    finally:
+        os.close(fd)
+
+
 def setup_media_paths() -> dict:
     """Setup media directories and symlink for Asterisk playback.
     
@@ -646,13 +663,12 @@ def setup_media_paths() -> dict:
     
     # Match the shared Asterisk group without widening existing permissions.
     try:
+        configured = str(dotenv_values(ENV_PATH).get("ASTERISK_GID") or os.getenv("ASTERISK_GID") or "").strip()
+        gid = int(configured) if configured.isdecimal() and 0 < int(configured) < 2**32 - 1 else None
         for directory in (os.path.dirname(host_media_dir), host_media_dir):
-            os.makedirs(directory, mode=0o770, exist_ok=True)
-            fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
-            try:
-                os.fchmod(fd, 0o2770)
-            finally:
-                os.close(fd)
+            _prepare_shared_media(directory, gid)
+        if gid is None:
+            results["messages"].append("Asterisk group unknown. Existing permissions preserved. Check host preflight.")
         results["messages"].append(f"Created media directory: {host_media_dir}")
     except Exception:
         logger.exception("Media directory creation failed")
@@ -2903,8 +2919,8 @@ async def validate_asterisk_connection(conn: AsteriskConnection):
             return {"valid": False, "error": "Invalid username or password"}
         else:
             return {"valid": False, "error": f"Connection failed: HTTP {response.status_code}"}
-    except ProviderValidationError as exc:
-        return {"valid": False, "error": str(exc)}
+    except ProviderValidationError:
+        return {"valid": False, "error": "Check the service hostname, port and scheme. Public endpoints require verified HTTPS."}
     except httpx.ConnectError as e:
         logger.debug("ARI validation connect error", exc_info=True)
         error_str = str(e).lower()

@@ -93,3 +93,42 @@ def test_model_download_streams_and_rejects_incomplete_transfers(monkeypatch):
     response.headers["Content-Length"] = "8"
     with pytest.raises(dest.ProviderValidationError, match="Incomplete"):
         dest.model_transfer(url, io.BytesIO())
+
+
+def test_shared_media_keeps_existing_host_access_without_group(tmp_path):
+    import stat
+    from api.wizard import _prepare_shared_media
+
+    directory = tmp_path / "media"
+    directory.mkdir()
+    directory.chmod(0o751)
+    _prepare_shared_media(str(directory), None)
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o751
+
+
+def test_shared_media_assigns_and_verifies_group_before_chmod(tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+    from api.wizard import _prepare_shared_media
+
+    events = []
+    group = 1000
+    from api import wizard
+    fake_os = MagicMock(wraps=os)
+    fake_os.O_DIRECTORY, fake_os.O_NOFOLLOW, fake_os.O_RDONLY = os.O_DIRECTORY, os.O_NOFOLLOW, os.O_RDONLY
+    fake_os.fstat.side_effect = lambda fd: SimpleNamespace(st_gid=group)
+    fake_os.fchmod.side_effect = lambda fd, mode: events.append(("mode", mode))
+    monkeypatch.setattr(wizard, "os", fake_os)
+
+    def assign(fd, owner, gid):
+        nonlocal group
+        events.append(("group", owner, gid))
+        group = gid
+
+    fake_os.fchown.side_effect = assign
+    _prepare_shared_media(str(tmp_path), 996)
+    assert events == [("group", -1, 996), ("mode", 0o2770)]
+    fake_os.fchown.side_effect = lambda *args: None
+    with pytest.raises(PermissionError):
+        _prepare_shared_media(str(tmp_path), 997)
+    assert events == [("group", -1, 996), ("mode", 0o2770)]
