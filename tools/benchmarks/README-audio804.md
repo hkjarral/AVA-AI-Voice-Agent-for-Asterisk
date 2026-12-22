@@ -21,10 +21,3 @@ remain unchanged; the guards precede event preparation only.
 Historical evidence was reviewed from the FreePBX17 evidence archive README:
 its source was e014bb3d and synthetic timing does not establish live capacity.
 Use these drivers to refresh measurements on the actual target host.
-
-Local descriptive run (paired medians, not FreePBX): resampler wall time
-6.7441 -> 5.4791 us/frame; 2400 equivalence comparisons passed. Encoder CPU
-INFO 8k: 6.0575 -> 1.395; INFO 16k: 15.8325 -> 7.75 us/frame.
-DEBUG 8k: 1350.8525 -> 1369.645; DEBUG 16k: 2006.655 -> 2160.9275.
-DEBUG guards therefore have a measurable enabled-level cost in this run;
-they do not make continuously enabled per-frame DEBUG suitable for calls.

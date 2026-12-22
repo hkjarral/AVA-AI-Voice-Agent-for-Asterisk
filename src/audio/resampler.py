@@ -236,18 +236,13 @@ def resample_audio(
         and np.isfinite(prev_last)
         and -32768 <= prev_last <= 32767
     ):
-        # Match np.interp's subtraction then multiply/add order, including
-        # fractional legacy state, before the existing truncation to PCM16.
-        resampled = np.empty(n_out, dtype=np.float64)
+        # Float64 arithmetic is exact for PCM16 pairs; assignment to int16
+        # preserves the legacy truncation toward zero without a clip pass.
+        resampled = np.empty(n_out, dtype=np.int16)
         resampled[1::2] = audio
-        previous = np.empty(n_in, dtype=np.float64)
-        previous[0] = prev_last
-        previous[1:] = audio[:-1]
-        resampled[0::2] = previous + (audio - previous) * 0.5
-        return (
-            np.clip(resampled, -32768, 32767).astype(np.int16).tobytes(),
-            (float(audio[-1]),),
-        )
+        resampled[0] = prev_last + (audio[0] - prev_last) * 0.5
+        resampled[2::2] = (audio[:-1] + audio[1:]) * 0.5
+        return resampled.tobytes(), (float(audio[-1]),)
 
     # Exact step between output samples in input-sample units.
     # For 2× upsampling (8 k→16 k): step = 0.5 exactly.
