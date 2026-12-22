@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Validate Admin destinations for Asterisk, Ollama, MCP, ElevenLabs and model downloads. Bind connectivity probes to the intended service and prevent credential forwarding through redirects.
+- Keep outbound media reads inside the shared Asterisk directory and restrict directory access to the owner and shared group. Verify the configured group before updating.
+- Require a separate review of existing high and critical CodeQL findings before tagging a release.
+
 ## [8.0.3] - 2026-12-21
 
 ### Security

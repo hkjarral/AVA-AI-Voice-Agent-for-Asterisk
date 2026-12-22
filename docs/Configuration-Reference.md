@@ -1312,3 +1312,10 @@ The window repeats until a low-energy warning is emitted, at most once per stage
 per call. The thresholds remain RMS 200 for PCM and RMS 50 for decoded mu-law.
 This observation does not establish recognition quality; healthy speech and
 initial silence should be checked alongside sustained quiet input.
+
+### Admin connection checks and media permissions
+
+- Use the host field for an Asterisk IP address or DNS name only. Set the port and scheme separately. Local Ollama and ARI checks support loopback, Docker hostnames and private LAN addresses. Public services require HTTPS with certificate verification. These checks connect directly to validated addresses and do not follow redirects or environment proxies.
+- Use HTTPS model URLs. The wizard checks each size request and download, including companion files and CDN redirects. Use a direct URL for a private HTTPS mirror. Redirects to private networks are refused.
+- For a custom OpenAI-compatible or Deepgram endpoint, configure the API key explicitly on the component (an environment reference in YAML is supported). The generic readiness check only infers cloud keys for the matching provider over HTTPS or WSS on port 443. Use the final service endpoint instead of a redirect.
+- Ensure the engine and Asterisk share the media group before using the wizard. The wizard sets the shared media directories to owner and group access with group inheritance (2770). The playback manager applies the same mode to its media directory. Keep the Asterisk sounds link pointing to the shared directory. Outbound media previews require regular files there and reject linked recordings.

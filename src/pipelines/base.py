@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from urllib.parse import urlsplit
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Dict, Any, Optional, List, Union
@@ -26,6 +27,26 @@ try:
     import websockets
 except ImportError:
     websockets = None
+
+
+def _probe_url(url: str):
+    if not isinstance(url, str) or "\\" in url or "#" in url or any(ord(c) <= 32 or ord(c) == 127 for c in url):
+        raise ValueError("Invalid probe URL")
+    parsed = urlsplit(url)
+    if "%" in parsed.netloc or parsed.port == 0 or parsed.scheme not in {"http", "https", "ws", "wss"} or not parsed.hostname or parsed.username is not None or parsed.password is not None:
+        raise ValueError("Invalid probe URL")
+    return parsed
+
+
+def _provider_host(host: str, domain: str) -> bool:
+    return host == domain or host.endswith("." + domain)
+
+
+if websockets:
+    class _ProbeConnect(websockets.connect):
+        def process_redirect(self, exc):
+            # Connectivity probes never follow redirects with credentials.
+            return exc
 
 
 STREAMING_STT_FORMAT_ALIASES: frozenset[str] = frozenset({
@@ -132,93 +153,85 @@ class Component(ABC):
         if not websockets:
             return {"healthy": False, "error": "websockets library not available", "details": {}}
         
+        try:
+            host = _probe_url(url).hostname.lower()
+        except ValueError:
+            return {"healthy": False, "error": "Invalid probe URL", "details": {}}
         headers = []
         if api_key and api_key != "service_account":
-            # Auto-detect authorization pattern based on URL
-            if "deepgram.com" in url:
-                headers.append(("Authorization", f"Token {api_key}"))
-            elif "openai.com" in url:
-                headers.append(("Authorization", f"Bearer {api_key}"))
-                # Only include Beta header for legacy beta API usage
-            else:
-                headers.append(("Authorization", f"Bearer {api_key}"))
-        
+            scheme = "Token" if _provider_host(host, "deepgram.com") else "Bearer"
+            headers.append(("Authorization", f"{scheme} {api_key}"))
+
         try:
             websocket = await asyncio.wait_for(
-                websockets.connect(url, additional_headers=headers if headers else None),
+                _ProbeConnect(url, additional_headers=headers if headers else None),
                 timeout=timeout
             )
             await websocket.close()
-            return {"healthy": True, "error": None, "details": {"endpoint": url, "protocol": "websocket"}}
+            return {"healthy": True, "error": None, "details": {"endpoint": url.split("?", 1)[0], "protocol": "websocket"}}
         except asyncio.TimeoutError:
-            return {"healthy": False, "error": f"Connection timeout after {timeout}s", "details": {"endpoint": url}}
+            return {"healthy": False, "error": f"Connection timeout after {timeout}s", "details": {"endpoint": url.split("?", 1)[0]}}
         except Exception as exc:
             error_str = str(exc)
             if "401" in error_str or "Unauthorized" in error_str:
                 detail = "Invalid API key"
             elif "400" in error_str or "Bad Request" in error_str:
-                detail = f"Invalid request parameters: {error_str}"
+                detail = "Invalid request parameters"
             elif "timeout" in error_str.lower():
                 detail = "Connection timeout - service unreachable"
             elif "refused" in error_str.lower():
                 detail = "Connection refused - service not running"
             else:
-                detail = f"Connection failed: {error_str}"
-            return {"healthy": False, "error": detail, "details": {"endpoint": url, "exception": error_str}}
+                detail = "WebSocket connection failed"
+            return {"healthy": False, "error": detail, "details": {"endpoint": url.split("?", 1)[0]}}
     
     async def _test_http_connection(self, url: str, api_key: Optional[str] = None, timeout: float = 5.0) -> Dict[str, Any]:
         """Test HTTP/HTTPS connectivity with smart header detection."""
         if not aiohttp:
             return {"healthy": False, "error": "aiohttp library not available", "details": {}}
         
+        try:
+            parsed = _probe_url(url)
+        except ValueError:
+            return {"healthy": False, "error": "Invalid probe URL", "details": {}}
+        host = parsed.hostname.lower()
         headers = {}
         if api_key and api_key != "service_account":
-            # Auto-detect authorization pattern based on URL
-            if "deepgram.com" in url:
-                headers["Authorization"] = f"Token {api_key}"
-            elif "openai.com" in url:
-                headers["Authorization"] = f"Bearer {api_key}"
-            elif "googleapis.com" in url or "generativelanguage.googleapis.com" in url:
-                headers["Authorization"] = f"Bearer {api_key}"
-            else:
-                headers["Authorization"] = f"Bearer {api_key}"
-        
-        # Build test endpoint
-        test_endpoint = url
-        if "openai.com/v1" in url and not url.endswith("/models"):
-            # Only append /models if it's a base v1 URL, not a specific service endpoint
-            if url.rstrip('/').endswith("/v1"):
-                test_endpoint = f"{url.rstrip('/')}/models"
-            else:
-                # For service endpoints like /audio/speech, /chat/completions, use as-is
-                test_endpoint = url
-        elif "deepgram.com" in url and not url.endswith("/projects"):
-            test_endpoint = f"{url.rstrip('/')}/v1/projects"
-        elif "generativelanguage.googleapis.com" in url:
-            test_endpoint = f"{url.rstrip('/')}/models"
-        
+            scheme = "Token" if _provider_host(host, "deepgram.com") else "Bearer"
+            headers["Authorization"] = f"{scheme} {api_key}"
+
+        path = parsed.path.rstrip("/")
+        if _provider_host(host, "openai.com") and path == "/v1":
+            path += "/models"
+        elif _provider_host(host, "deepgram.com") and not path.endswith("/projects"):
+            path += "/v1/projects"
+        elif host == "generativelanguage.googleapis.com" and not path.endswith("/models"):
+            path += "/models"
+        test_endpoint = parsed._replace(path=path).geturl() if path != parsed.path.rstrip("/") else url
+
         try:
             async with aiohttp.ClientSession() as session:
-                async with session.get(test_endpoint, headers=headers, timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
+                async with session.get(test_endpoint, headers=headers, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
+                    if 300 <= resp.status < 400:
+                        return {"healthy": False, "error": "Probe redirects are not followed", "details": {"status": resp.status}}
                     if resp.status == 401:
-                        return {"healthy": False, "error": "Invalid API key", "details": {"status": 401, "endpoint": test_endpoint}}
+                        return {"healthy": False, "error": "Invalid API key", "details": {"status": 401, "endpoint": test_endpoint.split("?", 1)[0]}}
                     elif resp.status == 403:
-                        return {"healthy": False, "error": "API key lacks required permissions", "details": {"status": 403, "endpoint": test_endpoint}}
+                        return {"healthy": False, "error": "API key lacks required permissions", "details": {"status": 403, "endpoint": test_endpoint.split("?", 1)[0]}}
                     elif resp.status == 405:
                         # Method not allowed - endpoint exists but requires POST (e.g., OpenAI TTS)
-                        return {"healthy": True, "error": None, "details": {"status": 405, "endpoint": test_endpoint, "note": "Endpoint exists (requires POST)"}}
+                        return {"healthy": True, "error": None, "details": {"status": 405, "endpoint": test_endpoint.split("?", 1)[0], "note": "Endpoint exists (requires POST)"}}
                     elif resp.status == 429:
                         # Rate limited but key is valid
-                        return {"healthy": True, "error": None, "details": {"status": 429, "endpoint": test_endpoint, "note": "Rate limited but API key valid"}}
+                        return {"healthy": True, "error": None, "details": {"status": 429, "endpoint": test_endpoint.split("?", 1)[0], "note": "Rate limited but API key valid"}}
                     elif resp.status >= 400:
-                        text = await resp.text()
-                        return {"healthy": False, "error": f"API error: HTTP {resp.status}", "details": {"status": resp.status, "endpoint": test_endpoint, "response": text[:200]}}
+                        return {"healthy": False, "error": f"API error: HTTP {resp.status}", "details": {"status": resp.status, "endpoint": test_endpoint.split("?", 1)[0]}}
                     else:
-                        return {"healthy": True, "error": None, "details": {"status": resp.status, "endpoint": test_endpoint, "protocol": "https"}}
+                        return {"healthy": True, "error": None, "details": {"status": resp.status, "endpoint": test_endpoint.split("?", 1)[0], "protocol": "https"}}
         except asyncio.TimeoutError:
-            return {"healthy": False, "error": f"Connection timeout after {timeout}s", "details": {"endpoint": test_endpoint}}
-        except Exception as exc:
-            return {"healthy": False, "error": f"Connection failed: {str(exc)}", "details": {"endpoint": test_endpoint, "exception": str(exc)}}
+            return {"healthy": False, "error": f"Connection timeout after {timeout}s", "details": {"endpoint": test_endpoint.split("?", 1)[0]}}
+        except Exception:
+            return {"healthy": False, "error": "HTTP connection failed", "details": {"endpoint": test_endpoint.split("?", 1)[0]}}
     
     async def validate_connectivity(self, options: Dict[str, Any]) -> Dict[str, Any]:
         """Smart generic validation that auto-detects URLs, credentials, and protocols.
@@ -260,6 +273,20 @@ class Component(ABC):
                 },
             }
         
+        try:
+            parsed = _probe_url(base_url)
+        except (ValueError, TypeError, AttributeError):
+            return {"healthy": False, "error": "Invalid probe URL", "details": {}}
+        provider = component_key.split("_")[0].lower()
+        domains = {"openai": "openai.com", "deepgram": "deepgram.com"}
+        # Explicit endpoint-bound keys support configured self-hosted services.
+        # Environment credentials belong exclusively to their named provider.
+        if provider in domains and not options.get("api_key") and not (
+            _provider_host(parsed.hostname.lower(), domains[provider])
+            and parsed.scheme in {"https", "wss"}
+            and parsed.port in {None, 443}
+        ):
+            return {"healthy": False, "error": "Explicit API key required for custom probe endpoint", "details": {}}
         # 2. Auto-detect credentials
         api_key = self._auto_detect_credentials(options)
         
@@ -275,7 +302,7 @@ class Component(ABC):
         # For non-primary providers: Just validate URL format and credentials presence
         if not is_primary:
             # Basic validation: URL is valid and credentials exist
-            if base_url.startswith(("http://", "https://", "ws://", "wss://")):
+            if parsed.scheme in {"http", "https", "ws", "wss"}:
                 return {
                     "healthy": True,
                     "error": None,
@@ -289,9 +316,9 @@ class Component(ABC):
                 return {"healthy": False, "error": f"Invalid URL format: {base_url}", "details": {"url": base_url}}
         
         # 4. For primary providers: Full connectivity testing
-        if base_url.startswith(("ws://", "wss://")):
+        if parsed.scheme in {"ws", "wss"}:
             return await self._test_websocket_connection(base_url, api_key)
-        elif base_url.startswith(("http://", "https://")):
+        elif parsed.scheme in {"http", "https"}:
             return await self._test_http_connection(base_url, api_key)
         else:
             return {"healthy": False, "error": f"Unknown protocol in URL: {base_url}", "details": {"url": base_url}}

@@ -56,7 +56,7 @@ class PlaybackManager:
             os.makedirs(media_dir, exist_ok=True)
             try:
                 # Group-writable so asterisk group members can access
-                os.chmod(media_dir, 0o775)
+                os.chmod(media_dir, 0o2770, follow_symlinks=False)
             except Exception:
                 pass
 

@@ -259,3 +259,35 @@ async def test_start_revalidates_after_concurrent_patch_changes_api_snapshot(tmp
     assert exc.value.status_code == 400
     assert exc.value.detail == outbound.VOICEMAIL_RECORDING_REQUIRED
     assert (await store.get_campaign(cid))["status"] == "draft"
+
+
+def test_media_reads_reject_links_and_nested_names(tmp_path, monkeypatch):
+    monkeypatch.setattr(outbound, "_media_dir", lambda: str(tmp_path))
+    original = tmp_path / "approved.ulaw"
+    original.write_bytes(b"sample")
+    (tmp_path / "link.ulaw").symlink_to(original)
+    for name in ("link", "prefix/approved"):
+        uri = "sound:ai-generated/" + name
+        assert not outbound._media_uri_exists(uri)
+        with pytest.raises(HTTPException):
+            outbound._read_media_ulaw(uri)
+
+
+def test_media_lookup_rechecks_leaf_at_open(tmp_path, monkeypatch):
+    monkeypatch.setattr(outbound, "_media_dir", lambda: str(tmp_path))
+    path = tmp_path / "promo.ulaw"
+    path.write_bytes(b"checked")
+    source = tmp_path / "other"
+    source.write_bytes(b"unrelated")
+    lookup = outbound._media_entry
+
+    def changed(directory, base):
+        entry = lookup(directory, base)
+        path.unlink()
+        path.symlink_to(source)
+        return entry
+
+    monkeypatch.setattr(outbound, "_media_entry", changed)
+    with pytest.raises(HTTPException) as exc:
+        outbound._read_media_ulaw("sound:ai-generated/promo")
+    assert exc.value.status_code == 404
