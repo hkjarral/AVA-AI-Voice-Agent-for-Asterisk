@@ -87,6 +87,7 @@ API_PROBES = {
     "https://api.deepgram.com": "https://api.deepgram.com/v1/projects",
     "https://api.deepgram.com/v1": "https://api.deepgram.com/v1/projects",
     "https://api.eu.deepgram.com": "https://api.eu.deepgram.com/v1/listen",
+    "https://api.elevenlabs.io": "https://api.elevenlabs.io/v1/voices",
     "https://api.elevenlabs.io/v1": "https://api.elevenlabs.io/v1/voices",
     "https://api.fish.audio/v1": "https://api.fish.audio/model",
     "https://api.groq.com/openai/v1": "https://api.groq.com/openai/v1/models",

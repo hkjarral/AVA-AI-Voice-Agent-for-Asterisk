@@ -166,3 +166,52 @@ def test_model_connect_timeout_preserves_identity_on_fallback(monkeypatch):
     assert second.urlopen.call_args.kwargs["headers"]["Host"] == "lab.test"
     first.close.assert_called_once()
     second.close.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent_id, expected", [
+    ("agent_A9-b.c", "/v1/convai/agents/agent_A9-b.c"),
+    (None, "/v1/user"),
+    ("", "/v1/user"),
+    ("invalid/id", None),
+    ("invalid?query", None),
+    ("..", None),
+])
+async def test_elevenlabs_validates_only_the_selected_resource(monkeypatch, agent_id, expected):
+    from api import wizard
+    from services import checklist
+
+    requests = []
+    monkeypatch.setattr(checklist, "note_verification", AsyncMock())
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(200, json={"name": "Fixture"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond), follow_redirects=True)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda: client)
+    data = wizard.ApiKeyValidation(provider="elevenlabs", api_key="fixture", agent_id=agent_id)
+    result = await wizard.validate_api_key(data)
+    assert result["valid"] is (expected is not None)
+    if expected is None:
+        assert requests == []
+    else:
+        request, = requests
+        assert request.url == httpx.URL("https://api.elevenlabs.io" + expected)
+        assert request.headers["xi-api-key"] == "fixture"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent_id", [None, "agent_1"])
+async def test_elevenlabs_declines_redirect_even_if_client_follows(monkeypatch, agent_id):
+    from api import wizard
+    from services import checklist
+
+    monkeypatch.setattr(checklist, "note_verification", AsyncMock())
+    respond = MagicMock(return_value=httpx.Response(302, headers={"Location": "https://other.test/"}))
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond), follow_redirects=True)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda: client)
+    data = wizard.ApiKeyValidation(provider="elevenlabs", api_key="fixture", agent_id=agent_id)
+    result = await wizard.validate_api_key(data)
+    assert not result["valid"] and "302" in result["error"]
+    respond.assert_called_once()

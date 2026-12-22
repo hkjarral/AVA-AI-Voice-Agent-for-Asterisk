@@ -22,7 +22,7 @@ import tarfile
 import tempfile
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from services.admin_destinations import model_transfer, service_id
 import uuid
 import zipfile
@@ -2819,19 +2819,21 @@ async def _validate_api_key(validation: ApiKeyValidation, api_key: str):
             elif provider == "elevenlabs":
                 # For ElevenLabs Conversational AI, validate using agent endpoint
                 # Agent-scoped API keys don't have user_read permission
-                agent_id = validation.agent_id
-                if agent_id:
+                if validation.agent_id:
                     try:
-                        agent_id = service_id(agent_id)
+                        agent_id = service_id(validation.agent_id)
                     except ValueError:
                         return {"valid": False, "error": "Invalid ElevenLabs agent ID"}
-                
-                if agent_id:
-                    # Validate by fetching agent details (works with agent-scoped keys)
+
+                    # Set only the final path segment on the fixed provider origin.
+                    endpoint = httpx.URL("https://api.elevenlabs.io").copy_with(
+                        path="/v1/convai/agents/" + quote(agent_id, safe="")
+                    )
                     response = await client.get(
-                        f"https://api.elevenlabs.io/v1/convai/agents/{agent_id}",
+                        endpoint,
                         headers={"xi-api-key": api_key},
-                        timeout=10.0
+                        follow_redirects=False,
+                        timeout=10.0,
                     )
                     logger.info(f"ElevenLabs agent API response: {response.status_code}")
                     if response.status_code == 200:
@@ -2849,6 +2851,7 @@ async def _validate_api_key(validation: ApiKeyValidation, api_key: str):
                     response = await client.get(
                         "https://api.elevenlabs.io/v1/user",
                         headers={"xi-api-key": api_key},
+                        follow_redirects=False,
                         timeout=10.0
                     )
                     if response.status_code == 200:
