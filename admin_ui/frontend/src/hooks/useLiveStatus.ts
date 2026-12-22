@@ -166,6 +166,7 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
         let lastSnapshotAt = performance.now();
         let expiresAfterMs = 45_000;
         let requestInFlight = false;
+        let hubMismatch = false;
         let watchdog: ReturnType<typeof setInterval> | null = null;
         setSnapshot(null);
         setReceivedAt(null);
@@ -228,7 +229,7 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
         const schedulePoll = () => {
             clearPollTimer();
             if (stopped || document.hidden) return;
-            pollTimer = setTimeout(pollOnce, pollIntervalMs);
+            pollTimer = setTimeout(pollOnce, Math.max(hubMismatch ? 1000 : 0, pollIntervalMs));
         };
 
         const openStream = async (reference: LiveStatusSnapshot, requestStarted: number) => {
@@ -268,6 +269,15 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
                         if (message.event === 'snapshot') {
                             try {
                                 const frame: LiveStatusSnapshot = JSON.parse(message.data);
+                                if (reference.clock_id && frame.clock_id && reference.clock_id !== frame.clock_id) {
+                                    // Neither proof nor event ordering survives a hub replacement.
+                                    // Re-anchor via bounded HTTP retry, not an immediate reopen loop
+                                    // (HTTP and SSE may repeatedly land on different workers).
+                                    setSnapshot(current => current ? ageLiveSnapshot(current, 0, Infinity) : null);
+                                    acceptedSnapshot = null;
+                                    hubMismatch = true;
+                                    throw new Error('Live status hub changed; refreshing timing reference');
+                                }
                                 const delay = streamDeliveryAge(reference, frame, performance.now() - requestStarted);
                                 applySnapshot(frame, delay);
                             } catch {

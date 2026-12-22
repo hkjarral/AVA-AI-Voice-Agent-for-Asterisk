@@ -435,3 +435,61 @@ it('ages delayed frames by server monotonic time across wall clock adjustments',
   expect(streamDeliveryAge(reference, frame, 5000)).toBe(2000);
   expect(streamDeliveryAge(reference, {...frame, clock_id: 'restart'}, 5000)).toBe(Infinity);
 });
+
+describe('hub handoff recovery', () => {
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+  const hubSnapshot = (hub: string, id: number) => ({
+    ...snapshot(id), clock_id: hub, generated_monotonic_ms: 1000,
+    components: {...snapshot(id).components, local_ai_server: {
+      ...snapshot(id).components.ai_engine,
+      details: {pipeline_llm: {usage_valid_for_ms: 10000}},
+    }},
+  });
+  const frameStream = (value: LiveStatusSnapshot, cancel = vi.fn()) => new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new TextEncoder().encode(`event: snapshot\ndata: ${JSON.stringify(value)}\n\n`)); },
+    cancel,
+  });
+
+  it('expires old proof, waits for retry, then accepts the new HTTP hub even with lower event IDs', async () => {
+    vi.useFakeTimers();
+    const cancel = vi.fn();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ok: true, json: async () => hubSnapshot('A', 50)})
+      .mockResolvedValueOnce({ok: true, body: frameStream(hubSnapshot('B', 1), cancel)})
+      .mockResolvedValueOnce({ok: true, json: async () => hubSnapshot('B', 1)})
+      .mockResolvedValueOnce({ok: true, body: frameStream(hubSnapshot('B', 2))});
+    vi.stubGlobal('fetch', fetchMock);
+    const {result, unmount} = renderHook(() => useLiveStatus(1000));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(result.current.connected).toBe(false);
+    expect(result.current.snapshot?.components.local_ai_server.details.pipeline_llm.usage_valid_for_ms).toBe(0);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(result.current.snapshot?.clock_id).toBe('B');
+    expect(result.current.snapshot?.event_id).toBe(2);
+    expect(result.current.snapshot?.components.local_ai_server.details.pipeline_llm.usage_valid_for_ms).toBeGreaterThan(0);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('bounds repeated multi-worker mismatches and cancels retries on unmount', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => url.endsWith('/stream')
+      ? {ok: true, body: frameStream(hubSnapshot('B', 1))}
+      : {ok: true, json: async () => hubSnapshot('A', 50)});
+    vi.stubGlobal('fetch', fetchMock);
+    const {result, unmount} = renderHook(() => useLiveStatus(0));
+    await act(async () => { await vi.advanceTimersByTimeAsync(999); });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.current.connected).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2001); });
+    expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(8);
+    unmount();
+    const count = fetchMock.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(fetchMock).toHaveBeenCalledTimes(count);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
