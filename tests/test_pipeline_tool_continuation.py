@@ -1728,3 +1728,54 @@ async def test_question_guard_respects_explicit_operator_opt_out(monkeypatch):
     await _run(monkeypatch, llm, [hangup], context_tools=["hangup_call"],
                transcript="Can you help me?", guardrail=False)
     assert len(hangup.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+@pytest.mark.parametrize("verified", [True, False])
+@pytest.mark.parametrize("new_input", ["speech", "transcript"])
+async def test_new_caller_input_retires_tools_disabled_hangup_retry(monkeypatch, streaming, verified, new_input):
+    started, resume = asyncio.Event(), asyncio.Event()
+
+    class DelayedRetry(_ScriptedLLM):
+        async def generate(self, *args):
+            response = await super().generate(*args)
+            if len(self.requests) == 2:
+                started.set()
+                await resume.wait()
+            return response
+
+    hangup = _Tool("hangup_call", {"status": "success", "will_hangup": True})
+    llm = DelayedRetry(
+        LLMResponse(tool_calls=[_call("hangup_call", "premature")]),
+        LLMResponse(text="Obsolete retry answer."),
+        LLMResponse(text="The current answer."),
+    )
+    engine, session = await _run(
+        monkeypatch, llm, [hangup], context_tools=["hangup_call"],
+        transcript="What can you help me with", streaming=streaming,
+        verified=verified, settle=0.02,
+    )
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        if new_input == "speech":
+            session.pipeline_speech_generation += 1
+        else:
+            engine._queue_pipeline_transcript(session, "Tell me your business hours", None)
+        resume.set()
+        for _ in range(100):
+            if new_input == "speech" or "The current answer." in _assistant(session):
+                await asyncio.sleep(0.04)
+                break
+            await asyncio.sleep(0.01)
+        assert hangup.calls == []
+        assert "Obsolete retry answer." not in _assistant(session)
+        assert "Obsolete retry answer." not in engine.spoken
+        if new_input == "speech":
+            assert engine.played == []
+            assert engine.spoken == []
+        if new_input == "transcript":
+            assert "The current answer." in _assistant(session)
+    finally:
+        resume.set()
+        await engine._cleanup_call(CALL)

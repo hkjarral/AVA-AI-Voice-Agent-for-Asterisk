@@ -22157,9 +22157,10 @@ class Engine:
                                     context_for_llm,
                                     llm_options_no_tools,
                                 )
-                                if not self._pipeline_output_allowed(
-                                    call_id, session, stage="post-llm-retry"
-                                ):
+                                # The tools-disabled retry still belongs to the
+                                # original caller turn. New speech or a queued
+                                # transcript retires it before history or TTS.
+                                if not continuation_current("post-llm-retry"):
                                     return
                                 if isinstance(llm_result_retry, LLMResponse):
                                     response_text = (llm_result_retry.text or "").strip()
