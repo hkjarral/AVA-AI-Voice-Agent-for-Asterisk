@@ -527,6 +527,8 @@ class NoInputWatchdog:
                     self._reset_initial_deadline(state)
                     _NO_INPUT_EVENTS.labels("policy_paused").inc()
                     continue
+                if state.event.is_set():
+                    continue  # the caller, the agent or a tool did something during that lookup
 
                 if state.phase == "grace" and state.check_ins >= state.policy.max_check_ins:
                     await self._finish_for_no_input(state)

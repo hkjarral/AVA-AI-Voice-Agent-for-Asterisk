@@ -928,3 +928,32 @@ async def test_modular_processing_survives_old_output_end_and_has_bounded_releas
         assert watchdog._states["overlap"].deadline is not None
     finally:
         await watchdog.stop("overlap")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("max_check_ins", [0, 1])
+@pytest.mark.parametrize("event", ["key", "speech"])
+async def test_activity_during_the_pause_lookup_cancels_the_expired_timer(max_check_ins, event):
+    announce, hangup, lookups = AsyncMock(return_value=True), AsyncMock(), []
+
+    async def should_pause(call_id):
+        lookups.append(call_id)
+        if len(lookups) == 1:  # the deadline has passed; the caller acts before the lookup returns
+            if event == "key":
+                await watchdog.note_activity(call_id, "pipeline:keypad")
+            else:
+                await watchdog.note_input_state(call_id, True, "asterisk:talk_detect")
+        await asyncio.sleep(0)
+        return False
+
+    watchdog = NoInputWatchdog(announce, hangup, should_pause=should_pause)
+    policy = NoInputPolicy(initial_timeout_sec=0.5, grace_timeout_sec=0.5, max_check_ins=max_check_ins)
+    await watchdog.register("call-late", policy, is_outbound=False)
+    await watchdog.mark_ready("call-late")
+    await _wait_until(lambda: lookups)
+    await asyncio.sleep(0.08)
+    announce.assert_not_awaited()
+    hangup.assert_not_awaited()
+    if event == "key":
+        await _wait_until(lambda: announce.await_count)  # the timer still runs again afterwards
+    await watchdog.stop("call-late")
