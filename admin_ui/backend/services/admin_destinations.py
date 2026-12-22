@@ -9,6 +9,7 @@ import asyncio
 import ipaddress
 import re
 import socket
+import time
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -64,19 +65,22 @@ def _addresses(host: str, port: int, *, secure: bool, public_only: bool = False)
 async def service_get(base: str, path: str, *, auth=None, verify=True, timeout=10.0):
     validate_url_shape(base)
     url = httpx.URL(base.rstrip("/") + path)
-    async with asyncio.timeout(timeout):
+    async with asyncio.timeout(timeout) as deadline:
         addresses = await asyncio.wait_for(asyncio.to_thread(
             _addresses, url.host, url.port or (443 if url.scheme == "https" else 80),
             secure=url.scheme == "https" and verify,
         ), 3.0)
         async with httpx.AsyncClient(verify=verify, timeout=timeout, follow_redirects=False, trust_env=False) as client:
             for index, addr in enumerate(addresses):
+                remaining = deadline.when() - asyncio.get_running_loop().time()
+                connect = max(0.001, remaining / (len(addresses) - index))
                 try:
                     return await client.get(
                         url.copy_with(host=addr), headers={"Host": url.netloc.decode("ascii")},
                         extensions={"sni_hostname": url.raw_host.decode("ascii")}, auth=auth,
+                        timeout=httpx.Timeout(timeout, connect=connect),
                     )
-                except httpx.ConnectError:
+                except (httpx.ConnectError, httpx.ConnectTimeout):
                     if index == len(addresses) - 1:
                         raise
 
@@ -108,10 +112,15 @@ def _transfer(url, output, progress) -> int:
         host = target.raw_host.decode("ascii")
         port = target.port or 443
         addresses = _addresses(host, port, secure=True, public_only=hop > 0)
+        deadline = time.monotonic() + 10
         for index, addr in enumerate(addresses):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ProviderValidationError("Model connection timed out")
+            connect = remaining / (len(addresses) - index)
             pool = urllib3.HTTPSConnectionPool(
                 addr, port, server_hostname=host, assert_hostname=host,
-                cert_reqs="CERT_REQUIRED", timeout=urllib3.Timeout(connect=10, read=60),
+                cert_reqs="CERT_REQUIRED", timeout=urllib3.Timeout(connect=connect, read=60),
             )
             try:
                 try:
@@ -120,7 +129,7 @@ def _transfer(url, output, progress) -> int:
                         headers={"Host": target.netloc.decode("ascii"), "Accept-Encoding": "identity"},
                         redirect=False, retries=False, preload_content=False,
                     )
-                except urllib3.exceptions.NewConnectionError:
+                except urllib3.exceptions.ConnectTimeoutError:
                     if index + 1 == len(addresses):
                         raise
                     continue

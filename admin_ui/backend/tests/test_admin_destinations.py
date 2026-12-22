@@ -132,3 +132,37 @@ def test_shared_media_assigns_and_verifies_group_before_chmod(tmp_path, monkeypa
     with pytest.raises(PermissionError):
         _prepare_shared_media(str(tmp_path), 997)
     assert events == [("group", -1, 996), ("mode", 0o2770)]
+
+
+@pytest.mark.asyncio
+async def test_service_connect_timeout_retries_next_validated_address(monkeypatch):
+    monkeypatch.setattr(dest, "_addresses", lambda *args, **kw: ["::1", "127.0.0.1"])
+    client = AsyncMock()
+    client.__aenter__.return_value = client
+    client.get.side_effect = [httpx.ConnectTimeout("timeout"), httpx.Response(200)]
+    monkeypatch.setattr(httpx, "AsyncClient", MagicMock(return_value=client))
+    assert (await dest.service_get("https://lab.test", "/health", timeout=8)).status_code == 200
+    first, second = client.get.await_args_list
+    assert 0 < first.kwargs["timeout"].connect <= 4
+    assert first.args[0].host == "::1"
+    assert second.args[0].host == "127.0.0.1"
+    assert second.kwargs["headers"]["Host"] == second.kwargs["extensions"]["sni_hostname"] == "lab.test"
+
+
+def test_model_connect_timeout_preserves_identity_on_fallback(monkeypatch):
+    monkeypatch.setattr(dest, "_addresses", lambda *args, **kw: ["::1", "127.0.0.1"])
+    first, second = MagicMock(), MagicMock()
+    first.urlopen.side_effect = dest.urllib3.exceptions.ConnectTimeoutError("timeout")
+    response = second.urlopen.return_value
+    response.get_redirect_location.return_value = False
+    response.status, response.headers = 200, {"Content-Length": "4"}
+    pools = MagicMock(side_effect=[first, second])
+    monkeypatch.setattr(dest.urllib3, "HTTPSConnectionPool", pools)
+    assert dest.model_transfer("https://lab.test/model") == 4
+    a, b = pools.call_args_list
+    assert 0 < a.kwargs["timeout"].connect_timeout <= 5
+    assert b.args[0] == "127.0.0.1"
+    assert b.kwargs["server_hostname"] == b.kwargs["assert_hostname"] == "lab.test"
+    assert second.urlopen.call_args.kwargs["headers"]["Host"] == "lab.test"
+    first.close.assert_called_once()
+    second.close.assert_called_once()
