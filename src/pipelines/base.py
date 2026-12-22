@@ -233,6 +233,32 @@ class Component(ABC):
         except Exception:
             return {"healthy": False, "error": "HTTP connection failed", "details": {"endpoint": test_endpoint.split("?", 1)[0]}}
     
+    def _probe_key_binding_error(self, runtime, merged, *, url_key=None):
+        """Keep inherited keys at their configured origin; explicit pairs may move.
+
+        Check provenance before composed defaults turn an inherited credential
+        into an apparently explicit probe key. This never changes call options.
+        """
+        runtime = runtime or {}
+        if runtime.get("api_key") or not merged.get("api_key"):
+            return None
+        pipeline = getattr(self, "_pipeline_defaults", {}) or {}
+        provider = vars(self._provider_defaults)
+        baseline = self._compose_options({}) if pipeline.get("api_key") else provider
+        if url_key is None:
+            url_key = next((key for key in ("base_url", "chat_base_url", "stt_base_url", "tts_base_url", "ws_url", "url", "endpoint") if merged.get(key)), None)
+        current = merged.get(url_key) if url_key else None
+        original = baseline.get(url_key) or baseline.get("base_url")
+        try:
+            def origin(url):
+                parsed = _probe_url(url)
+                return parsed.scheme, parsed.hostname.lower(), parsed.port or (443 if parsed.scheme in {"https", "wss"} else 80)
+            if origin(current) == origin(original):
+                return None
+        except (ValueError, TypeError, AttributeError):
+            pass
+        return {"healthy": False, "error": "Explicit API key required when overriding the configured probe origin", "details": {}}
+
     async def validate_connectivity(self, options: Dict[str, Any]) -> Dict[str, Any]:
         """Smart generic validation that auto-detects URLs, credentials, and protocols.
         

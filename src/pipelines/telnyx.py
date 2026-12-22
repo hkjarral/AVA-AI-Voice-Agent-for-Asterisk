@@ -271,6 +271,9 @@ class TelnyxLLMAdapter(LLMComponent):
 
     async def validate_connectivity(self, options: Dict[str, Any]) -> Dict[str, Any]:
         merged = self._compose_options(options or {})
+        binding_error = self._probe_key_binding_error(options, merged)
+        if binding_error:
+            return binding_error
         api_key = merged.get("api_key")
         if not api_key:
             return {"healthy": False, "error": "TELNYX_API_KEY not set", "details": {"component": self.component_key}}
