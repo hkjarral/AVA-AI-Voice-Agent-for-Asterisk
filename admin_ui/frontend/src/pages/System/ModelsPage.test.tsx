@@ -318,6 +318,27 @@ describe('ModelsPage Local AI status', () => {
         expect(menu.querySelectorAll(`option[value="faster_whisper:${path}"]`)).toHaveLength(1);
     });
 
+    it('keeps a pending Faster Whisper model selected when live status changes', async () => {
+        const updateModel = (path: string, event_id: number) => {
+            const component = { ...localAIComponent, details: { ...localAIComponent.details,
+                models: { ...localAIComponent.details.models, stt: { backend: 'faster_whisper', loaded: true, path } } } };
+            liveStatusState.current.snapshot = { ...liveStatusSnapshot(), event_id, components: { local_ai_server: component } };
+        };
+        updateModel('small.en', 7);
+        mockModelsPageApis('connected');
+        const view = render(<MemoryRouter><ModelsPage /></MemoryRouter>);
+        const menu = (await screen.findByRole('option', { name: 'Whisper Medium' })).closest('select')!;
+        fireEvent.change(menu, { target: { value: 'faster_whisper:medium' } });
+        fireEvent.change(menu, { target: { value: 'faster_whisper:small.en' } });
+        updateModel('large-v3', 8);
+        view.rerender(<MemoryRouter><ModelsPage /></MemoryRouter>);
+        expect(await within(menu).findByRole('option', { name: 'Whisper large-v3' })).toBeVisible();
+        expect(menu).toHaveValue('faster_whisper:small.en');
+        fireEvent.change(menu, { target: { value: 'faster_whisper:large-v3' } });
+        expect(within(menu).queryByRole('option', { name: 'Whisper small.en' })).toBeNull();
+        expect(within(menu).getAllByRole('option', { name: 'Whisper large-v3' })).toHaveLength(1);
+    });
+
     it.each([false, true])('updates only a noncredential chat format on model switch (protected=%s)', async protectedFormat => {
         const component = { ...localAIComponent, state: 'ready', details: {
             ...localAIComponent.details, config: { runtime_mode: 'full' },
