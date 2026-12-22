@@ -83,7 +83,7 @@ class _TextTTS(_ByteTTS):
 async def _run(
     monkeypatch, llm, tools, *, streaming=True, context_tools=ALLOWED, settle=0.3, verified=True,
     tts=None, tts_options=None, tools_cfg=None, transcript="My PIN is ready", play_result=None,
-    real_stream=False, drain_hook=None, filler=False, watchdog=None, legacy_transcript=False,
+    real_stream=False, drain_hook=None, filler=False, watchdog=None, legacy_transcript=False, guardrail=None,
 ):
     engine = Engine(
         AppConfig(
@@ -108,6 +108,8 @@ async def _run(
     resolution.tts_options = dict(tts_options or {})
     # Pipeline defaults that differ from the Agent: a continuation must never fall back to these.
     resolution.llm_options = {"system_prompt": "PIPELINE PROMPT", "tools": ["unlisted_tool"]}
+    if guardrail is not None:
+        resolution.llm_options["hangup_call_guardrail"] = guardrail
     monkeypatch.setattr(engine.pipeline_orchestrator, "get_pipeline", lambda *a, **k: resolution)
     monkeypatch.setattr(
         engine.transport_orchestrator,
@@ -1684,3 +1686,96 @@ async def test_silent_or_failed_pipeline_turn_releases_only_protected_processing
         resume.set()
         await engine._cleanup_call(CALL)
         await watchdog.stop(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transcript", [
+    "What can you help me with", "Can you tell me the opening hours",
+    "هل يمكنك مساعدتي؟", "営業時間 は 何時 ですか？", "What services do you offer?",
+])
+async def test_normal_pipeline_question_retries_premature_hangup(monkeypatch, transcript):
+    hangup = _Tool("hangup_call", {"status": "success", "will_hangup": True})
+    llm = _ScriptedLLM(
+        LLMResponse(text="", tool_calls=[_call("hangup_call", "premature")]),
+        LLMResponse(text="I can help with that.", tool_calls=[]),
+    )
+    engine, session = await _run(
+        monkeypatch, llm, [hangup], context_tools=["hangup_call"], transcript=transcript,
+    )
+    assert hangup.calls == []
+    assert len(llm.requests) == 2
+    assert llm.requests[1]["options"]["tools_enabled"] is False
+    assert "I can help with that." in _assistant(session)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transcript,mode", [
+    ("Can you end the call please?", "normal"),
+    ("Can you help me?", "relaxed"),
+])
+async def test_question_guard_preserves_closing_request_and_relaxed_policy(monkeypatch, transcript, mode):
+    hangup = _Tool("hangup_call", {"status": "success"})
+    llm = _ScriptedLLM(LLMResponse(text="", tool_calls=[_call("hangup_call", "allowed")]))
+    await _run(monkeypatch, llm, [hangup], context_tools=["hangup_call"],
+               transcript=transcript, tools_cfg={"hangup_call": {"policy": {"mode": mode}}})
+    assert len(hangup.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_question_guard_respects_explicit_operator_opt_out(monkeypatch):
+    hangup = _Tool("hangup_call", {"status": "success"})
+    llm = _ScriptedLLM(LLMResponse(text="", tool_calls=[_call("hangup_call", "allowed")]))
+    await _run(monkeypatch, llm, [hangup], context_tools=["hangup_call"],
+               transcript="Can you help me?", guardrail=False)
+    assert len(hangup.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+@pytest.mark.parametrize("verified", [True, False])
+@pytest.mark.parametrize("new_input", ["speech", "transcript"])
+async def test_new_caller_input_retires_tools_disabled_hangup_retry(monkeypatch, streaming, verified, new_input):
+    started, resume = asyncio.Event(), asyncio.Event()
+
+    class DelayedRetry(_ScriptedLLM):
+        async def generate(self, *args):
+            response = await super().generate(*args)
+            if len(self.requests) == 2:
+                started.set()
+                await resume.wait()
+            return response
+
+    hangup = _Tool("hangup_call", {"status": "success", "will_hangup": True})
+    llm = DelayedRetry(
+        LLMResponse(tool_calls=[_call("hangup_call", "premature")]),
+        LLMResponse(text="Obsolete retry answer."),
+        LLMResponse(text="The current answer."),
+    )
+    engine, session = await _run(
+        monkeypatch, llm, [hangup], context_tools=["hangup_call"],
+        transcript="What can you help me with", streaming=streaming,
+        verified=verified, settle=0.02,
+    )
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        if new_input == "speech":
+            session.pipeline_speech_generation += 1
+        else:
+            engine._queue_pipeline_transcript(session, "Tell me your business hours", None)
+        resume.set()
+        for _ in range(100):
+            if new_input == "speech" or "The current answer." in _assistant(session):
+                await asyncio.sleep(0.04)
+                break
+            await asyncio.sleep(0.01)
+        assert hangup.calls == []
+        assert "Obsolete retry answer." not in _assistant(session)
+        assert "Obsolete retry answer." not in engine.spoken
+        if new_input == "speech":
+            assert engine.played == []
+            assert engine.spoken == []
+        if new_input == "transcript":
+            assert "The current answer." in _assistant(session)
+    finally:
+        resume.set()
+        await engine._cleanup_call(CALL)

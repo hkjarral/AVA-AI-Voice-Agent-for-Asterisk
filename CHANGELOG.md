@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Keep modular calls open when the model requests hangup during a direct question under automatic normal policy. Preserve explicit closing requests and operator overrides.
 - Re-arm the pipeline usage display deadline when the browser timer wakes early (#995).
 - Age delayed pipeline status frames using a server monotonic interval; expire the browser proof across hub restarts and preserve compatibility with older servers (#995). Refresh the HTTP timing reference after a hub change with bounded retries so replacement-hub usage labels recover.
 
