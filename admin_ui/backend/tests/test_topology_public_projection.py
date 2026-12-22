@@ -234,3 +234,20 @@ def test_activity_fields_are_allowlisted_and_absent_values_stay_unknown():
     legacy=topology.session_details(data,include_calls=True)['topology_sessions'][0]
     assert legacy['route_roles'] is None and legacy['effective_route']['local_components']==[]
     assert 'PRIVATE' not in json.dumps(result)
+
+@pytest.mark.asyncio
+async def test_monotonic_snapshot_clock_survives_wall_adjustment_and_projects_admin_only():
+    from services.status_hub import StatusHub
+    from services.topology import public_snapshot
+    mono = [1.0]
+    wall = ['2026-12-01T00:00:00Z']
+    hub = StatusHub(monotonic_clock=lambda: mono[0], wall_clock=lambda: wall[0])
+    first = await hub.snapshot()
+    mono[0] = 4.0
+    wall[0] = '2026-12-01T03:00:00Z'
+    second = await hub.snapshot()
+    assert second['generated_monotonic_ms'] - first['generated_monotonic_ms'] == 3000
+    assert first['clock_id'] == second['clock_id']
+    assert (await StatusHub().snapshot())['clock_id'] != first['clock_id']
+    assert public_snapshot(second, ADMIN)['clock_id'] == first['clock_id']
+    assert 'clock_id' not in public_snapshot(second, LIMITED)

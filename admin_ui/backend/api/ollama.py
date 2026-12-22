@@ -6,10 +6,11 @@ Provides endpoints to:
 - List available models
 - Check model tool calling capabilities
 """
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from pydantic import BaseModel
-from typing import Optional, List, Dict, Any
-import aiohttp
+from typing import Optional, List
+import httpx
+from services.admin_destinations import ollama_tags, ProviderValidationError
 import asyncio
 
 router = APIRouter(prefix="/api/ollama", tags=["ollama"])
@@ -62,104 +63,31 @@ async def test_ollama_connection(request: OllamaTestRequest):
     
     Returns list of available models and their tool calling capabilities.
     """
-    base_url = request.base_url.rstrip("/")
-    
-    try:
-        async with aiohttp.ClientSession() as session:
-            url = f"{base_url}/api/tags"
-            timeout = aiohttp.ClientTimeout(total=10)
-            
-            async with session.get(url, timeout=timeout) as response:
-                if response.status == 200:
-                    data = await response.json()
-                    raw_models = data.get("models", [])
-                    
-                    models = [
-                        OllamaModel(
-                            name=m.get("name", ""),
-                            size=m.get("size", 0),
-                            modified_at=m.get("modified_at", ""),
-                            tools_capable=_model_supports_tools(m.get("name", "")),
-                        )
-                        for m in raw_models
-                    ]
-                    
-                    return OllamaTestResponse(
-                        success=True,
-                        message=f"Connected! Found {len(models)} models.",
-                        models=models,
-                    )
-                else:
-                    body = await response.text()
-                    return OllamaTestResponse(
-                        success=False,
-                        message=f"Ollama returned status {response.status}",
-                        hint=body[:200] if body else None,
-                    )
-                    
-    except asyncio.TimeoutError:
-        return OllamaTestResponse(
-            success=False,
-            message="Connection timeout - is Ollama running?",
-            hint="Run: OLLAMA_HOST=0.0.0.0 ollama serve",
-        )
-    except aiohttp.ClientConnectorError as e:
-        return OllamaTestResponse(
-            success=False,
-            message=f"Cannot connect to Ollama",
-            hint="Ensure Ollama is running. For Docker, use your host machine's IP address, not localhost.",
-        )
-    except Exception as e:
-        return OllamaTestResponse(
-            success=False,
-            message=f"Connection failed: {str(e)}",
-        )
+    result = await list_ollama_models(request.base_url)
+    if result.success:
+        return OllamaTestResponse(success=True, message=f"Connected! Found {len(result.models)} models.", models=result.models)
+    return OllamaTestResponse(success=False, message=result.error or "Cannot connect to Ollama")
 
 
 @router.get("/models", response_model=OllamaModelsResponse)
 async def list_ollama_models(base_url: str = "http://localhost:11434"):
-    """
-    List available models from an Ollama instance.
-    
-    Query param: base_url - The Ollama server URL (default: http://localhost:11434)
-    """
-    base_url = base_url.rstrip("/")
-    
+    """List models from a validated Ollama service without following redirects."""
     try:
-        async with aiohttp.ClientSession() as session:
-            url = f"{base_url}/api/tags"
-            timeout = aiohttp.ClientTimeout(total=10)
-            
-            async with session.get(url, timeout=timeout) as response:
-                if response.status == 200:
-                    data = await response.json()
-                    raw_models = data.get("models", [])
-                    
-                    models = [
-                        OllamaModel(
-                            name=m.get("name", ""),
-                            size=m.get("size", 0),
-                            modified_at=m.get("modified_at", ""),
-                            tools_capable=_model_supports_tools(m.get("name", "")),
-                        )
-                        for m in raw_models
-                    ]
-                    
-                    return OllamaModelsResponse(
-                        success=True,
-                        models=models,
-                    )
-                else:
-                    return OllamaModelsResponse(
-                        success=False,
-                        error=f"Ollama returned status {response.status}",
-                    )
-                    
-    except Exception as e:
-        return OllamaModelsResponse(
-            success=False,
-            error=str(e),
-        )
+        status, raw = await ollama_tags(base_url)
+        if status != 200:
+            return OllamaModelsResponse(success=False, error=f"Ollama returned status {status}")
+        models = [
+            OllamaModel(name=m.get("name", ""), size=m.get("size", 0),
+                        modified_at=m.get("modified_at", ""), tools_capable=_model_supports_tools(m.get("name", "")))
+            for m in raw
+        ]
+        return OllamaModelsResponse(success=True, models=models)
+    except ProviderValidationError:
+        return OllamaModelsResponse(success=False, error="Check the service hostname, port and scheme. Public endpoints require verified HTTPS.")
+    except (asyncio.TimeoutError, httpx.TimeoutException):
+        return OllamaModelsResponse(success=False, error="Connection timeout - is Ollama running?")
+    except Exception:
+        return OllamaModelsResponse(success=False, error="Cannot connect to Ollama. Check the URL and service.")
 
 
 @router.get("/tool-capable-models")

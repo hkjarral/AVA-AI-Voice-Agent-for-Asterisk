@@ -24910,18 +24910,19 @@ class Engine:
                     gain_max_db = 0.0
                 
                 # This function is called per-frame (50x/sec). Keep logs at debug to avoid IO/CPU jitter.
-                logger.debug(
-                    "ENCODE CONFIG",
-                    call_id=call_id,
-                    provider=provider_name,
-                    provider_enc=provider_enc,
-                    wire_enc=wire_enc,
-                    provider_rate=provider_rate,
-                    wire_rate=wire_rate,
-                    expected_enc=expected_enc,
-                    expected_rate=expected_rate,
-                    pcm_rate=pcm_rate,
-                )
+                if logging.getLogger(__name__).isEnabledFor(logging.DEBUG):
+                    logger.debug(
+                        "ENCODE CONFIG",
+                        call_id=call_id,
+                        provider=provider_name,
+                        provider_enc=provider_enc,
+                        wire_enc=wire_enc,
+                        provider_rate=provider_rate,
+                        wire_rate=wire_rate,
+                        expected_enc=expected_enc,
+                        expected_rate=expected_rate,
+                        pcm_rate=pcm_rate,
+                    )
         except Exception as e:
             logger.error(
                 "🔧 ENCODE CONFIG - Exception reading config",
@@ -24942,27 +24943,29 @@ class Engine:
             if expected_rate <= 0:
                 expected_rate = pcm_rate
             if pcm_rate != expected_rate and pcm_bytes:
-                logger.debug(
-                    "ENCODE RESAMPLE - needed",
-                    call_id=call_id,
-                    provider=provider_name,
-                    pcm_rate=pcm_rate,
-                    expected_rate=expected_rate,
-                    pcm_bytes=len(pcm_bytes),
-                )
+                if logging.getLogger(__name__).isEnabledFor(logging.DEBUG):
+                    logger.debug(
+                        "ENCODE RESAMPLE - needed",
+                        call_id=call_id,
+                        provider=provider_name,
+                        pcm_rate=pcm_rate,
+                        expected_rate=expected_rate,
+                        pcm_bytes=len(pcm_bytes),
+                    )
                 try:
                     # NumPy resampler produces exact output sizes — no pad/trim needed
                     state = prov_states.get(state_key)
                     pcm_bytes, state = resample_audio(pcm_bytes, pcm_rate, expected_rate, state=state)
                     prov_states[state_key] = state
                     pcm_rate = expected_rate
-                    logger.debug(
-                        "ENCODE RESAMPLE - completed",
-                        call_id=call_id,
-                        provider=provider_name,
-                        new_rate=pcm_rate,
-                        new_bytes=len(pcm_bytes),
-                    )
+                    if logging.getLogger(__name__).isEnabledFor(logging.DEBUG):
+                        logger.debug(
+                            "ENCODE RESAMPLE - completed",
+                            call_id=call_id,
+                            provider=provider_name,
+                            new_rate=pcm_rate,
+                            new_bytes=len(pcm_bytes),
+                        )
                 except Exception as e:
                     logger.error(
                         "ENCODE RESAMPLE - Resampling failed",
@@ -24972,13 +24975,14 @@ class Engine:
                         exc_info=True,
                     )
             else:
-                logger.debug(
-                    "ENCODE RESAMPLE - skipped",
-                    call_id=call_id,
-                    provider=provider_name,
-                    pcm_rate=pcm_rate,
-                    expected_rate=expected_rate,
-                )
+                if logging.getLogger(__name__).isEnabledFor(logging.DEBUG):
+                    logger.debug(
+                        "ENCODE RESAMPLE - skipped",
+                        call_id=call_id,
+                        provider=provider_name,
+                        pcm_rate=pcm_rate,
+                        expected_rate=expected_rate,
+                    )
             
             # Gain remains opt-in and PCM-only. Keep its envelope and counters
             # with the call-owned input state, never on a shared provider config.

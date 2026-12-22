@@ -22,7 +22,8 @@ import tarfile
 import tempfile
 import threading
 import time
-import urllib.request
+from urllib.parse import urlsplit
+from services.admin_destinations import model_transfer, service_id
 import uuid
 import zipfile
 
@@ -316,11 +317,7 @@ def _ensure_models_dir_ready(path: str) -> None:
 def _url_content_length(url: str) -> Optional[int]:
     """Return Content-Length for `url` (best-effort), or None when unavailable."""
     try:
-        req = urllib.request.Request(url, method="HEAD")
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            val = resp.headers.get("Content-Length")
-            if val:
-                return int(val)
+        return model_transfer(url) or None
     except Exception:
         return None
     return None
@@ -625,6 +622,23 @@ def setup_host_symlink() -> dict:
     return results
 
 
+def _prepare_shared_media(directory: str, gid: Optional[int]) -> None:
+    """Preserve host access unless a shared group can be established."""
+    os.makedirs(directory, mode=0o771, exist_ok=True)
+    fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        if gid is None:
+            # The installer owns host identity. Never assume Admin's GID is Asterisk's.
+            return
+        if os.fstat(fd).st_gid != gid:
+            os.fchown(fd, -1, gid)
+        if os.fstat(fd).st_gid != gid:
+            raise PermissionError("Asterisk media group mismatch")
+        os.fchmod(fd, 0o2770)
+    finally:
+        os.close(fd)
+
+
 def setup_media_paths() -> dict:
     """Setup media directories and symlink for Asterisk playback.
     
@@ -647,12 +661,14 @@ def setup_media_paths() -> dict:
     # Path on host (PROJECT_ROOT is mounted from host)
     host_media_dir = os.path.join(PROJECT_ROOT, "asterisk_media", "ai-generated")
     
-    # 1. Create directories with proper permissions (775 = rwxrwxr-x)
+    # Match the shared Asterisk group without widening existing permissions.
     try:
-        os.makedirs(host_media_dir, mode=0o775, exist_ok=True)
-        # Ensure parent also has correct permissions
-        os.chmod(os.path.dirname(host_media_dir), 0o775)
-        os.chmod(host_media_dir, 0o775)
+        configured = str(dotenv_values(ENV_PATH).get("ASTERISK_GID") or os.getenv("ASTERISK_GID") or "").strip()
+        gid = int(configured) if configured.isdecimal() and 0 < int(configured) < 2**32 - 1 else None
+        for directory in (os.path.dirname(host_media_dir), host_media_dir):
+            _prepare_shared_media(directory, gid)
+        if gid is None:
+            results["messages"].append("Asterisk group unknown. Existing permissions preserved. Check host preflight.")
         results["messages"].append(f"Created media directory: {host_media_dir}")
     except Exception:
         logger.exception("Media directory creation failed")
@@ -673,8 +689,6 @@ def setup_media_paths() -> dict:
         # Using alpine image with host volume mounts
         symlink_script = f'''
             mkdir -p /mnt/asterisk_media/ai-generated 2>/dev/null || true
-            chmod 775 /mnt/asterisk_media/ai-generated 2>/dev/null || true
-            chmod 775 /mnt/asterisk_media 2>/dev/null || true
             if [ -L /var/lib/asterisk/sounds/ai-generated ] || [ -e /var/lib/asterisk/sounds/ai-generated ]; then
                 rm -rf /var/lib/asterisk/sounds/ai-generated 2>/dev/null || true
             fi
@@ -1401,9 +1415,13 @@ async def download_single_model(request: SingleModelDownload):
     # Ensure target directory exists
     _ensure_models_dir_ready(target_dir)
 
-    url_lower = (request.download_url or "").lower()
+    try:
+        download_path = urlsplit(request.download_url).path
+    except ValueError:
+        return {"status": "error", "message": "Invalid download URL"}
+    url_lower = download_path.lower()
     is_archive_guess = any(x in url_lower for x in (".zip", ".tar.gz", ".tgz", ".tar.bz2", ".tar"))
-    content_len = _url_content_length(request.download_url) or 0
+    content_len = await asyncio.to_thread(_url_content_length, request.download_url) or 0
     required = content_len * (3 if is_archive_guess else 2)
     ok, warn_or_err = _disk_preflight(target_dir, required_bytes=required)
     if not ok:
@@ -1416,7 +1434,7 @@ async def download_single_model(request: SingleModelDownload):
             import json
 
             _job_output(job.id, f"📥 Starting download: {request.model_id}")
-            _job_output(job.id, f"   URL: {request.download_url}")
+
             
             # Determine file extension
             if '.zip' in url_lower:
@@ -1433,7 +1451,7 @@ async def download_single_model(request: SingleModelDownload):
                 is_archive = True
             else:
                 # Single file (e.g., ONNX model)
-                ext = os.path.splitext(request.download_url)[1] or ''
+                ext = os.path.splitext(download_path)[1] or ''
                 is_archive = False
             
             # Download to temp file (sanitize label to avoid path traversal in filenames)
@@ -1474,7 +1492,8 @@ async def download_single_model(request: SingleModelDownload):
                         eta_str = f"{int(eta_seconds // 60)}m {int(eta_seconds % 60)}s" if eta_seconds else "calculating..."
                         _job_output(job.id, f"   {mb_done:.1f}/{mb_total:.1f} MB ({percent}%) - {speed_mbps:.2f} MB/s - ETA: {eta_str}")
             
-            urllib.request.urlretrieve(request.download_url, temp_file, progress_hook)
+            with open(temp_file, "xb") as output:
+                model_transfer(request.download_url, output, progress_hook)
             _job_set_progress(job.id, percent=100)
             _job_output(job.id, "✅ Download complete, verifying checksum...")
 
@@ -1499,7 +1518,7 @@ async def download_single_model(request: SingleModelDownload):
                         meta_path,
                         json.dumps(
                             {
-                                "source_url": request.download_url,
+                                "source_url": request.download_url.split("?", 1)[0],
                                 "archive_sha256": sha,
                                 "downloaded_at": int(time.time()),
                             },
@@ -1519,16 +1538,17 @@ async def download_single_model(request: SingleModelDownload):
                 # Download vocoder for Matcha TTS models
                 if request.vocoder_url and request.type == "tts":
                     # Security: only allow https:// URLs for vocoder downloads
-                    if not request.vocoder_url.startswith(("https://", "http://")):
-                        _job_output(job.id, f"⚠️ Vocoder URL rejected (invalid scheme): {request.vocoder_url}")
+                    if not request.vocoder_url.startswith("https://"):
+                        _job_output(job.id, "⚠️ Vocoder URL rejected (invalid scheme)")
                     else:
                         vocoder_dir = os.path.join(target_dir, root_folder) if root_folder else target_dir
-                        vocoder_filename = os.path.basename(request.vocoder_url)
+                        vocoder_filename = _safe_filename(os.path.basename(urlsplit(request.vocoder_url).path), default="vocoder")
                         vocoder_dest = os.path.join(vocoder_dir, vocoder_filename)
                         _job_output(job.id, f"📥 Downloading vocoder: {vocoder_filename}...")
                         try:
                             tmp_voc = vocoder_dest + f".{uuid.uuid4().hex}.part"
-                            urllib.request.urlretrieve(request.vocoder_url, tmp_voc)
+                            with open(tmp_voc, "xb") as output:
+                                model_transfer(request.vocoder_url, output)
                             voc_sha = _sha256_file(tmp_voc)
                             shutil.move(tmp_voc, vocoder_dest)
                             _write_sha256_sidecar(vocoder_dest, voc_sha)
@@ -1546,7 +1566,7 @@ async def download_single_model(request: SingleModelDownload):
                 elif request.model_path:
                     final_path = _safe_join_under_dir(target_dir, request.model_path)
                 else:
-                    final_path = os.path.join(target_dir, os.path.basename(request.download_url))
+                    final_path = os.path.join(target_dir, _safe_filename(os.path.basename(download_path), default="model"))
                 
                 os.makedirs(os.path.dirname(final_path), exist_ok=True)
                 shutil.move(temp_file, final_path)
@@ -1576,7 +1596,8 @@ async def download_single_model(request: SingleModelDownload):
                     _job_output(job.id, f"📥 Downloading config file...")
                     try:
                         tmp_cfg = config_dest + f".{uuid.uuid4().hex}.part"
-                        urllib.request.urlretrieve(request.config_url, tmp_cfg)
+                        with open(tmp_cfg, "xb") as output:
+                            model_transfer(request.config_url, output)
                         cfg_sha = _sha256_file(tmp_cfg)
                         shutil.move(tmp_cfg, config_dest)
                         _write_sha256_sidecar(config_dest, cfg_sha)
@@ -1595,7 +1616,8 @@ async def download_single_model(request: SingleModelDownload):
                             safe_voice = _safe_filename(voice_name, default="voice")
                             voice_dest = os.path.join(voices_dir, f"{safe_voice}.pt")
                             tmp_voice = voice_dest + f".{uuid.uuid4().hex}.part"
-                            urllib.request.urlretrieve(voice_url, tmp_voice)
+                            with open(tmp_voice, "xb") as output:
+                                model_transfer(voice_url, output)
                             v_sha = _sha256_file(tmp_voice)
                             shutil.move(tmp_voice, voice_dest)
                             _write_sha256_sidecar(voice_dest, v_sha)
@@ -1775,7 +1797,7 @@ async def download_selected_models(selection: ModelSelection):
 
     required_bytes = 0
     for u, is_archive in urls:
-        cl = _url_content_length(u) or 0
+        cl = await asyncio.to_thread(_url_content_length, u) or 0
         required_bytes += cl * (3 if is_archive else 2)
 
     ok, warn_or_err = _disk_preflight(models_dir, required_bytes=required_bytes)
@@ -1826,7 +1848,8 @@ async def download_selected_models(selection: ModelSelection):
                         mb_total = total_size / (1024 * 1024)
                         _job_output(job.id, f"   {label}: {mb_done:.1f}/{mb_total:.1f} MB ({percent}%)")
 
-            urllib.request.urlretrieve(url, tmp_path, report_progress)
+            with open(tmp_path, "xb") as output:
+                model_transfer(url, output, report_progress)
             _job_output(job.id, "🔐 Verifying checksum...")
             sha = _sha256_file(tmp_path)
             if expected_sha256 and sha.lower() != expected_sha256.lower():
@@ -1870,7 +1893,7 @@ async def download_selected_models(selection: ModelSelection):
                                 os.path.join(stt_dir, root, ".download.json"),
                                 json.dumps(
                                     {
-                                        "source_url": stt_model["download_url"],
+                                        "source_url": stt_model["download_url"].split("?", 1)[0],
                                         "archive_sha256": sha,
                                         "downloaded_at": int(time.time()),
                                     },
@@ -1903,7 +1926,7 @@ async def download_selected_models(selection: ModelSelection):
                                 os.path.join(stt_dir, root, ".download.json"),
                                 json.dumps(
                                     {
-                                        "source_url": stt_model["download_url"],
+                                        "source_url": stt_model["download_url"].split("?", 1)[0],
                                         "archive_sha256": sha,
                                         "downloaded_at": int(time.time()),
                                     },
@@ -2797,6 +2820,11 @@ async def _validate_api_key(validation: ApiKeyValidation, api_key: str):
                 # For ElevenLabs Conversational AI, validate using agent endpoint
                 # Agent-scoped API keys don't have user_read permission
                 agent_id = validation.agent_id
+                if agent_id:
+                    try:
+                        agent_id = service_id(agent_id)
+                    except ValueError:
+                        return {"valid": False, "error": "Invalid ElevenLabs agent ID"}
                 
                 if agent_id:
                     # Validate by fetching agent details (works with agent-scoped keys)
@@ -2874,30 +2902,25 @@ async def validate_asterisk_connection(conn: AsteriskConnection):
     try:
         import httpx
         
-        # Try to connect to ARI interface
-        base_url = f"{conn.scheme}://{conn.host}:{conn.port}/ari"
-        
-        # Configure SSL verification (disable for self-signed certs)
-        verify = conn.ssl_verify if conn.scheme == "https" else True
-        
-        async with httpx.AsyncClient(verify=verify) as client:
-            response = await client.get(
-                f"{base_url}/asterisk/info",
-                auth=(conn.username, password),
-                timeout=5.0
-            )
-            
-            if response.status_code == 200:
-                data = response.json()
-                return {
-                    "valid": True,
-                    "message": f"Connected to Asterisk {data.get('system', {}).get('version', 'Unknown')}"
-                }
-            elif response.status_code == 401:
-                return {"valid": False, "error": "Invalid username or password"}
-            else:
-                return {"valid": False, "error": f"Connection failed: HTTP {response.status_code}"}
-                
+        from services.admin_destinations import ari_base, service_get, ProviderValidationError
+
+        response = await service_get(
+            ari_base(conn.host, conn.port, conn.scheme), "/ari/asterisk/info",
+            auth=(conn.username, password), timeout=5.0,
+            verify=conn.ssl_verify if conn.scheme == "https" else True,
+        )
+        if response.status_code == 200:
+            data = response.json()
+            return {
+                "valid": True,
+                "message": f"Connected to Asterisk {data.get('system', {}).get('version', 'Unknown')}"
+            }
+        elif response.status_code == 401:
+            return {"valid": False, "error": "Invalid username or password"}
+        else:
+            return {"valid": False, "error": f"Connection failed: HTTP {response.status_code}"}
+    except ProviderValidationError:
+        return {"valid": False, "error": "Check the service hostname, port and scheme. Public endpoints require verified HTTPS."}
     except httpx.ConnectError as e:
         logger.debug("ARI validation connect error", exc_info=True)
         error_str = str(e).lower()

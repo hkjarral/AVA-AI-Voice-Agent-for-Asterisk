@@ -123,6 +123,7 @@ def test_saved_ari_password_is_bound_to_saved_destination(env_api, monkeypatch, 
     stub.__aenter__.return_value = stub
     stub.get.return_value = httpx.Response(200, json={})
     monkeypatch.setattr(httpx, "AsyncClient", lambda **_: stub)
+    monkeypatch.setattr("services.admin_destinations.socket.getaddrinfo", lambda *a, **kw: [(0, 0, 0, "", ("127.0.0.1", 8088))])
     request = {"username": "operator", "host": "pbx.invalid"}
     result = client.post(route, json=request)
     assert result.status_code == 200 and value not in result.text

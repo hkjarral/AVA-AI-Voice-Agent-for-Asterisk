@@ -213,6 +213,9 @@ class OpenAISTTAdapter(STTComponent):
         # The base validator expects URLs/credentials in the options dict. For OpenAI modular providers
         # those values typically live in provider defaults, so we validate using composed options.
         merged = self._compose_options(options or {})
+        binding_error = self._probe_key_binding_error(options, merged)
+        if binding_error:
+            return binding_error
         return await super().validate_connectivity(merged)
 
     async def transcribe(
@@ -547,9 +550,10 @@ class OpenAILLMAdapter(LLMComponent):
 
     async def validate_connectivity(self, options: Dict[str, Any]) -> Dict[str, Any]:
         """Override to merge provider defaults with options for validation."""
+        defaults = self._compose_options({})
         merged = {
-            "chat_base_url": self._provider_defaults.chat_base_url,
-            "api_key": self._provider_defaults.api_key,
+            "chat_base_url": defaults["chat_base_url"],
+            "api_key": defaults["api_key"],
         }
         merged.update(options)
         # Backward compatible: allow legacy `base_url` to behave as `chat_base_url` for OpenAI-compatible endpoints.
@@ -565,6 +569,9 @@ class OpenAILLMAdapter(LLMComponent):
         if "model" in options and "chat_model" not in options:
             if not str(options.get("model") or "").startswith(("gpt-", "o", "chatgpt")):
                 merged.pop("model", None)
+        binding_error = self._probe_key_binding_error(options, merged)
+        if binding_error:
+            return binding_error
         return await super().validate_connectivity(merged)
 
     async def generate(
@@ -1233,9 +1240,15 @@ class OpenAITTSAdapter(TTSComponent):
         merged = self._compose_options(options or {})
         model = str(merged["tts_model"])
         if resolve_openai_tts_transport(merged["tts_model"], merged["tts_transport"]) != "realtime":
+            binding_error = self._probe_key_binding_error(options, merged)
+            if binding_error:
+                return binding_error
             return await super().validate_connectivity(merged)
         if not merged["api_key"]:
             return {"healthy": False, "error": "No OpenAI Realtime TTS credential configured"}
+        binding_error = self._probe_key_binding_error(options, merged, url_key="tts_realtime_base_url")
+        if binding_error:
+            return binding_error
         options = {**merged, "timeout_sec": min(merged["tts_realtime_timeout_sec"], 15.0)}
         try:
             await self._realtime_tts.validate_session(options)

@@ -1,6 +1,7 @@
 from fastapi import APIRouter, HTTPException
 import os
 import httpx
+from services.admin_destinations import service_id
 
 router = APIRouter(prefix="/api/mcp", tags=["mcp"])
 
@@ -61,10 +62,14 @@ async def get_mcp_status():
 async def test_mcp_server(server_id: str):
     """Proxy a safe MCP server test to ai-engine container context."""
     try:
+        server_id = service_id(server_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid MCP server ID") from None
+    try:
         for base in _ai_engine_base_urls():
             url = f"{base}/mcp/test/{server_id}"
             try:
-                async with httpx.AsyncClient(timeout=15.0) as client:
+                async with httpx.AsyncClient(timeout=15.0, follow_redirects=False, trust_env=False) as client:
                     resp = await client.post(url)
                 if resp.status_code not in (200, 500):
                     raise HTTPException(status_code=resp.status_code, detail=resp.text)
