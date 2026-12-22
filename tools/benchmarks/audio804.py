@@ -1,6 +1,6 @@
 """Offline byte/state regression and paired benchmark; run from repo root.
 
-PYTHONPATH=. .venv/bin/python tools/benchmarks/audio804.py
+PYTHONPATH=. .venv/bin/python tools/benchmarks/audio804.py --baseline /tmp/baseline-resampler.py
 No services, network, or audio devices are accessed.
 """
 import pathlib
@@ -10,7 +10,7 @@ import statistics
 import numpy as np
 from src.audio.resampler import resample_audio
 
-# Freeze the pre-optimization reference from the parent commit.
+# Supply a trusted copy from the release being compared.
 parser = argparse.ArgumentParser()
 parser.add_argument('--baseline', required=True, help='Unmodified resampler.py from the compared revision')
 args = parser.parse_args()
