@@ -427,3 +427,11 @@ it('deducts stream delay from usage evidence without comparing browser and serve
     expect(streamDeliveryAge(http, frame, 3500)).toBe(500);
     expect(streamDeliveryAge(http, {...frame, generated_at: ''}, 3500)).toBe(Infinity);
 });
+
+
+it('ages delayed frames by server monotonic time across wall clock adjustments', () => {
+  const reference = {clock_id: 'same', generated_monotonic_ms: 1000, generated_at: '2026-12-01T00:00:00Z'} as LiveStatusSnapshot;
+  const frame = {...reference, generated_monotonic_ms: 4000, generated_at: '2026-12-01T03:00:00Z'};
+  expect(streamDeliveryAge(reference, frame, 5000)).toBe(2000);
+  expect(streamDeliveryAge(reference, {...frame, clock_id: 'restart'}, 5000)).toBe(Infinity);
+});

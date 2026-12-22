@@ -20,6 +20,8 @@ export interface LiveStatusSnapshot {
     event_id: number;
     observation_cadence_seconds?: number;
     generated_at: string;
+    clock_id?: string;
+    generated_monotonic_ms?: number;
     observed_at_monotonic_ms?: number;
     summary: {
         state: 'ready' | 'degraded' | 'error' | 'unknown' | string;
@@ -53,7 +55,12 @@ function staleAfterMs(snapshot: LiveStatusSnapshot): number {
 /** The HTTP request began before its snapshot was generated. Compare elapsed
  * durations on each side of the stream, never browser and server wall clocks. */
 export function streamDeliveryAge(reference: LiveStatusSnapshot, frame: LiveStatusSnapshot, elapsedMs: number): number {
-    const serverElapsed = Date.parse(frame.generated_at) - Date.parse(reference.generated_at);
+    if (reference.clock_id && frame.clock_id && reference.clock_id !== frame.clock_id) return Infinity;
+    const monotonic = reference.clock_id && reference.clock_id === frame.clock_id &&
+        Number.isFinite(reference.generated_monotonic_ms) && Number.isFinite(frame.generated_monotonic_ms);
+    const serverElapsed = monotonic
+        ? frame.generated_monotonic_ms! - reference.generated_monotonic_ms!
+        : Date.parse(frame.generated_at) - Date.parse(reference.generated_at);
     if (!Number.isFinite(serverElapsed) || serverElapsed < 0) return Infinity;
     return Math.max(0, elapsedMs - serverElapsed);
 }
