@@ -223,8 +223,7 @@ class MCPTool(Tool):
                             blocks = None
                             break
             # Several JSON blocks are several items: speaking one would hide the rest from the LLM and the caller.
-            blocks = [block for block in blocks or [] if isinstance(block, (dict, list))]
-            if len(blocks) == 1:
+            if blocks and len(blocks) == 1:
                 sources.extend(blocks)
         for source in sources:
             picked = _pick_field(source, self._behavior.speak_field) if isinstance(source, dict) else None

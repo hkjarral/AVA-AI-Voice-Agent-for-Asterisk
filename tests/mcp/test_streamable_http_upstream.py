@@ -791,6 +791,8 @@ async def test_json_fragments_that_do_not_join_into_a_document_are_not_spoken():
         (["Done.", '{"speech":"Friday"}'], "Friday"),
         (['{"speech":"Monday 3pm"}', '{"speech":"Tuesday 4pm"}'], ""),  # two items: the LLM tells the caller both
         (['{"speech":"Monday 3pm"}', '{"id": 2}'], ""),
+        (['{"speech":"Friday"}', "42"], ""),  # a bare value is an item too, also when it looks like plain text
+        (["2024", '{"speech":"Friday"}'], ""),
     ],
 )
 async def test_a_block_with_an_unparsed_json_opener_blocks_direct_speech(blocks, said):
