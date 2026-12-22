@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep modular calls open when the model requests hangup during a direct question under automatic normal policy. Preserve explicit closing requests and operator overrides.
+
 ## [8.0.3] - 2026-12-21
 
 ### Security

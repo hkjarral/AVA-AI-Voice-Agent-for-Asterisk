@@ -83,7 +83,7 @@ class _TextTTS(_ByteTTS):
 async def _run(
     monkeypatch, llm, tools, *, streaming=True, context_tools=ALLOWED, settle=0.3, verified=True,
     tts=None, tts_options=None, tools_cfg=None, transcript="My PIN is ready", play_result=None,
-    real_stream=False, drain_hook=None, filler=False, watchdog=None, legacy_transcript=False,
+    real_stream=False, drain_hook=None, filler=False, watchdog=None, legacy_transcript=False, guardrail=None,
 ):
     engine = Engine(
         AppConfig(
@@ -108,6 +108,8 @@ async def _run(
     resolution.tts_options = dict(tts_options or {})
     # Pipeline defaults that differ from the Agent: a continuation must never fall back to these.
     resolution.llm_options = {"system_prompt": "PIPELINE PROMPT", "tools": ["unlisted_tool"]}
+    if guardrail is not None:
+        resolution.llm_options["hangup_call_guardrail"] = guardrail
     monkeypatch.setattr(engine.pipeline_orchestrator, "get_pipeline", lambda *a, **k: resolution)
     monkeypatch.setattr(
         engine.transport_orchestrator,
@@ -1716,4 +1718,13 @@ async def test_question_guard_preserves_closing_request_and_relaxed_policy(monke
     llm = _ScriptedLLM(LLMResponse(text="", tool_calls=[_call("hangup_call", "allowed")]))
     await _run(monkeypatch, llm, [hangup], context_tools=["hangup_call"],
                transcript=transcript, tools_cfg={"hangup_call": {"policy": {"mode": mode}}})
+    assert len(hangup.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_question_guard_respects_explicit_operator_opt_out(monkeypatch):
+    hangup = _Tool("hangup_call", {"status": "success"})
+    llm = _ScriptedLLM(LLMResponse(text="", tool_calls=[_call("hangup_call", "allowed")]))
+    await _run(monkeypatch, llm, [hangup], context_tools=["hangup_call"],
+               transcript="Can you help me?", guardrail=False)
     assert len(hangup.calls) == 1

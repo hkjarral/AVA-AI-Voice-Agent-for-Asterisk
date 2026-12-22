@@ -22123,7 +22123,10 @@ class Engine:
 
                     # A direct question expects a response even when normal policy
                     # otherwise trusts this adapter's terminal tool decisions.
-                    question_guard = effective_mode != "relaxed" and text_is_explicit_question(transcript_text)
+                    question_guard = (
+                        effective_mode == "normal" and guardrail_cfg is None
+                        and text_is_explicit_question(transcript_text)
+                    )
                     if (hangup_guardrail_enabled or question_guard) and tool_calls and any(tc.get("name") == "hangup_call" for tc in tool_calls):
                         has_end_intent, normalized_user_text, end_markers_source = caller_end_intent()
                         before_count = len(tool_calls)
