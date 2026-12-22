@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Validate Admin destinations for Asterisk, Ollama, MCP, ElevenLabs and model downloads. Bind connectivity probes to the intended service and prevent credential forwarding through redirects.
+- Keep outbound media reads inside the shared Asterisk directory and restrict directory access to the owner and shared group. Verify the configured group before updating.
+- Require a separate review of existing high and critical CodeQL findings before tagging a release.
+
 ### Changed
 
 - Update the Admin API dependency group, align engine aiohttp, Prometheus client and PyYAML pins, and raise the Admin google-auth floor to 2.63.7 (Dependabot #1058, compatible subset of #1062, and #1035). Retain strict cross-stack dependency checks and align the agent-evaluation PyYAML pin.

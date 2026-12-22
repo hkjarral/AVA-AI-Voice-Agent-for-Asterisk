@@ -97,8 +97,8 @@ def test_private_json_is_created_private_even_with_permissive_umask(
             created.append(stat.S_IMODE(os.fstat(stream.fileno()).st_mode))
         return stream
 
-    def observed_os_open(name, flags, mode=0o777, *args, **kwargs):
-        fd = original_os_open(name, flags, mode, *args, **kwargs)
+    def observed_os_open(name, flags, *args, **kwargs):
+        fd = original_os_open(name, flags, *args, **kwargs)
         if Path(name) == path and flags & os.O_CREAT:
             created.append(stat.S_IMODE(os.fstat(fd).st_mode))
         return fd

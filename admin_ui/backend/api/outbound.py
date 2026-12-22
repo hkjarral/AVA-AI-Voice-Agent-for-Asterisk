@@ -19,6 +19,7 @@ import logging
 import os
 import re
 import sys
+import stat
 import uuid
 import wave
 import zipfile
@@ -225,38 +226,45 @@ class RecordingRow(BaseModel):
     size_bytes: int = 0
 
 
+def _media_entry(directory: int, base: str) -> Optional[str]:
+    """Use a directory entry as the leaf, never a path from a request."""
+    candidate = None
+    for entry in os.listdir(directory):
+        stem, suffix = os.path.splitext(entry)
+        if stem != base or suffix.lower() != ".ulaw":
+            continue
+        try:
+            if not stat.S_ISREG(os.stat(entry, dir_fd=directory, follow_symlinks=False).st_mode):
+                continue
+        except FileNotFoundError:
+            continue
+        if suffix == ".ulaw":
+            return entry
+        if candidate is None:
+            candidate = entry
+    return candidate
+
+
 def _find_media_ulaw_path(base: str) -> Optional[str]:
-    """Resolve a media basename while preserving basename case."""
+    """Compatibility lookup for existence checks. Readers open relative to the directory."""
     media_dir = _media_dir()
     try:
-        entries = os.listdir(media_dir)
-        exact_name = f"{base}.ulaw"
-        exact_path = os.path.join(media_dir, exact_name)
-        if exact_name in entries and os.path.isfile(exact_path):
-            return exact_path
-
-        for entry in entries:
-            stem, suffix = os.path.splitext(entry)
-            if stem != base or suffix.lower() != ".ulaw":
-                continue
-            full_path = os.path.join(media_dir, entry)
-            if os.path.isfile(full_path):
-                return full_path
-    except FileNotFoundError:
+        directory = os.open(media_dir, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            entry = _media_entry(directory, base)
+            return os.path.join(media_dir, entry) if entry else None
+        finally:
+            os.close(directory)
+    except (FileNotFoundError, NotADirectoryError):
         return None
-    return None
 
 
 def _media_uri_exists(media_uri: str) -> bool:
-    uri = (media_uri or "").strip()
-    if not uri.startswith("sound:ai-generated/"):
+    try:
+        return _find_media_ulaw_path(_safe_ai_generated_basename(media_uri)) is not None
+    except HTTPException:
         return False
-    base = os.path.basename(uri.split("sound:ai-generated/", 1)[1].strip())
-    if not base:
-        return False
-    if (not _SAFE_NAME_RE.match(base)) or (".." in base):
-        return False
-    return _find_media_ulaw_path(base) is not None
+
 
 def _safe_ai_generated_basename(media_uri: str) -> str:
     uri = (media_uri or "").strip()
@@ -286,11 +294,24 @@ def _ulaw_to_wav_bytes(ulaw_data: bytes) -> bytes:
 
 def _read_media_ulaw(media_uri: str) -> bytes:
     base = _safe_ai_generated_basename(media_uri)
-    ulaw_path = _find_media_ulaw_path(base)
-    if ulaw_path:
-        with open(ulaw_path, "rb") as f:
-            return f.read()
+    try:
+        directory = os.open(_media_dir(), os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            entry = _media_entry(directory, base)
+            if entry:
+                fd = os.open(entry, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                try:
+                    if stat.S_ISREG(os.fstat(fd).st_mode):
+                        with os.fdopen(fd, "rb", closefd=False) as stream:
+                            return stream.read()
+                finally:
+                    os.close(fd)
+        finally:
+            os.close(directory)
+    except OSError:
+        pass
     raise HTTPException(status_code=404, detail="Media file not found on server")
+
 
 def _convert_upload_to_ulaw(data: bytes, ext: str) -> bytes:
     if not data:
