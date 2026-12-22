@@ -8,6 +8,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - "local_ai_server/Dockerfile.gpu"
+      - "local_ai_server/prepare_melotts.py"
       - "local_ai_server/requirements*.txt"
       - ".github/workflows/local-ai-gpu-build.yml"
 

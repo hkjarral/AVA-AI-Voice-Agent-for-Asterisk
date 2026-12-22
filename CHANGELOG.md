@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Update Local AI Transformers to 5.27.1 and Hugging Face Hub to 2.8.0 together (Dependabot #1032). Preserve Faster Whisper cache recovery, T-one downloads and MeloTTS inference. Rebuild Local AI with the same backend flags to receive the update.
 - Keep the ElevenLabs validation origin fixed when checking agent-scoped keys in the setup wizard.
 - Validate Admin destinations for Asterisk, Ollama, MCP, ElevenLabs and model downloads. Bind connectivity probes to the intended service and prevent credential forwarding through redirects.
 - Keep outbound media reads inside the shared Asterisk directory and restrict directory access to the owner and shared group. Verify the configured group before updating.
