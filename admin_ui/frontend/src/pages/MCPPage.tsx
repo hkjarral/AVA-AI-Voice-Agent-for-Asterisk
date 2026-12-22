@@ -231,12 +231,14 @@ const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
         const kept = serverForm.originalId === id ? { ...(servers[id] || {}) } : {};
         const cwd = (serverForm.cwd || '').trim() || undefined;
         // A new command, working directory or environment (e.g. PATH) can run a different program: it must be trusted
-        // with call data again. Compare the stored values exactly as the runtime launches them, untrimmed.
+        // again with call data and with speaking to callers word for word. Compare the stored values exactly as the
+        // runtime launches them, untrimmed.
         const keptEnv: Record<string, unknown> = kept.env || {};
         const sameEnv = Object.keys(keptEnv).length === Object.keys(envObj).length
             && Object.entries(envObj).every(([k, v]) => keptEnv[k] === v);
         if (JSON.stringify(kept.command) !== JSON.stringify(cmd) || (kept.cwd ?? undefined) !== cwd || !sameEnv) {
             delete kept.send_call_context;
+            delete kept.speak_field;
         }
         const nextServers = { ...servers };
         nextServers[id] = {

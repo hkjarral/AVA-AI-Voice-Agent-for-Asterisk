@@ -39,22 +39,24 @@ describe('MCP server form', () => {
         expect(crm).toMatchObject({ command: ['old-crm'], send_call_context: true, speak_field: 'say' });
     });
 
-    it('clears send_call_context when the command changes', async () => {
+    it('clears send_call_context and speak_field when the command changes', async () => {
         render(<MCPPage />);
         fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
         fireEvent.change(screen.getByLabelText('Command Executable'), { target: { value: 'new-crm' } });
         const crm = await saveAndReadServer();
-        expect(crm).toMatchObject({ command: ['new-crm'], speak_field: 'say' });
+        expect(crm).toMatchObject({ command: ['new-crm'] });
         expect(crm).not.toHaveProperty('send_call_context');
+        expect(crm).not.toHaveProperty('speak_field');
     });
 
-    it('clears send_call_context when only the working directory changes', async () => {
+    it('clears send_call_context and speak_field when only the working directory changes', async () => {
         render(<MCPPage />);
         fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
         fireEvent.change(screen.getByLabelText('Working Directory (optional)'), { target: { value: '/srv/other' } });
         const crm = await saveAndReadServer();
-        expect(crm).toMatchObject({ command: ['old-crm'], cwd: '/srv/other', speak_field: 'say' });
+        expect(crm).toMatchObject({ command: ['old-crm'], cwd: '/srv/other' });
         expect(crm).not.toHaveProperty('send_call_context');
+        expect(crm).not.toHaveProperty('speak_field');
     });
 
     function useStoredServer(extra: Record<string, unknown>) {
@@ -64,17 +66,18 @@ describe('MCP server form', () => {
         });
     }
 
-    it('clears send_call_context when the launch environment changes', async () => {
+    it('clears send_call_context and speak_field when the launch environment changes', async () => {
         useStoredServer({ env: { PATH: '${OLD_PATH}' } });
         render(<MCPPage />);
         fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
         fireEvent.change(screen.getByLabelText('Environment variable value 1'), { target: { value: '${NEW_PATH}' } });
         const crm = await saveAndReadServer();
-        expect(crm).toMatchObject({ command: ['old-crm'], env: { PATH: '${NEW_PATH}' }, speak_field: 'say' });
+        expect(crm).toMatchObject({ command: ['old-crm'], env: { PATH: '${NEW_PATH}' } });
         expect(crm).not.toHaveProperty('send_call_context');
+        expect(crm).not.toHaveProperty('speak_field');
     });
 
-    it('clears send_call_context when an environment variable is added', async () => {
+    it('clears send_call_context and speak_field when an environment variable is added', async () => {
         render(<MCPPage />);
         fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
         fireEvent.click(screen.getByRole('button', { name: /Add Env Var/ }));
@@ -83,15 +86,17 @@ describe('MCP server form', () => {
         const crm = await saveAndReadServer();
         expect(crm).toMatchObject({ env: { PATH: '${NEW_PATH}' } });
         expect(crm).not.toHaveProperty('send_call_context');
+        expect(crm).not.toHaveProperty('speak_field');
     });
 
-    it('clears send_call_context when the stored working directory differs only by spaces', async () => {
+    it('clears send_call_context and speak_field when the stored working directory differs only by spaces', async () => {
         useStoredServer({ cwd: '/srv/crm ' });
         render(<MCPPage />);
         fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
         const crm = await saveAndReadServer();
         expect(crm).toMatchObject({ command: ['old-crm'], cwd: '/srv/crm' });
         expect(crm).not.toHaveProperty('send_call_context');
+        expect(crm).not.toHaveProperty('speak_field');
     });
 
     it('keeps send_call_context when command, working directory and environment are unchanged', async () => {

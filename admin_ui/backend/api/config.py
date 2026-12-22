@@ -1841,15 +1841,18 @@ def _drop_stale_call_context(submitted, current):
         return (server.get("transport") or "stdio", server.get("command") or [], server.get("cwd"),
                 server.get("env") or {}, server.get("url"))
 
-    def granted(server):  # the engine also accepts a quoted boolean
-        return str(server.get("send_call_context")).strip().lower() in {"true", "1", "yes", "on", "t", "y"}
+    def value(server):  # the engine also accepts a quoted boolean
+        text = str(server.get("send_call_context")).strip()
+        return "true" if text.lower() in {"true", "1", "yes", "on", "t", "y"} else text
 
     saved = servers(current)
     for name, server in servers(submitted).items():
-        if not isinstance(server, dict) or not granted(server):
+        # Anything that isn't plainly off may grant once the engine expands it, such as ${VAR:-true}.
+        if (not isinstance(server, dict) or "send_call_context" not in server
+                or value(server).lower() in {"none", "", "false", "0", "no", "off", "f", "n"}):
             continue
         original = saved.get(name)
-        if (not isinstance(original, dict) or not granted(original)
+        if (not isinstance(original, dict) or value(original) != value(server)
                 or launch(original) != launch(server)):
             del server["send_call_context"]
 

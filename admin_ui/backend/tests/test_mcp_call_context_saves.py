@@ -35,6 +35,23 @@ def test_a_form_keeps_a_current_grant(monkeypatch):
         **granted, "enabled": False}
 
 
+TEMPLATE = "${CRM_CONTEXT:-true}"
+
+
+@pytest.mark.parametrize("saved", [{}, {"send_call_context": False}, {"send_call_context": "${CRM_CONTEXT:-false}"}])
+def test_a_stale_form_cannot_restore_a_templated_grant(monkeypatch, saved):
+    stale = {**SERVER, "enabled": False, "send_call_context": TEMPLATE}
+    assert _save(monkeypatch, {"crm": {**SERVER, **saved}}, {"crm": stale}, form_save=True) == {
+        **SERVER, "enabled": False}
+
+
+@pytest.mark.parametrize("value", [TEMPLATE, False, "off"])
+def test_a_form_keeps_an_unchanged_templated_or_off_value(monkeypatch, value):
+    server = {**SERVER, "send_call_context": value}
+    assert _save(monkeypatch, {"crm": server}, {"crm": {**server, "enabled": False}}, form_save=True) == {
+        **server, "enabled": False}
+
+
 def test_the_raw_editor_can_still_grant(monkeypatch):
     granted = {**SERVER, "send_call_context": True}
     assert _save(monkeypatch, {"crm": SERVER}, {"crm": granted}) == granted
