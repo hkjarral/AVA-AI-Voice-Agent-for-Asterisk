@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Keep MCP server settings the Admin form does not show (`speak_field`, `share_error_text`, `send_call_context`) when saving a command-based server. Changing its command, working directory or environment clears `send_call_context`, so a new program gets caller data only after it is turned on again.
+- Read an MCP `speak_field` from a single JSON text block beside plain-text blocks, and keep a successful tool call from raising on a deeply nested block.
+- Count each accepted `tools.keypad_input` key as caller activity for the no-input watchdog.
+- Apply the `tools.message_recovery` `max_tokens` cap when the pipeline sets `max_completion_tokens`.
 - Show disabled MCP servers accurately and keep both active and pending Faster Whisper models visible in the Admin menu across status updates. Thanks to @olliemaller for the report, fixes and tests (#1070).
 - Keep modular calls open when the model requests hangup during a direct question under automatic normal policy. Preserve explicit closing requests and operator overrides.
 - Re-arm the pipeline usage display deadline when the browser timer wakes early (#995).

@@ -11312,9 +11312,11 @@ class Engine:
             timeout_sec = 8.0
         options = dict(llm_options or {})
         try:  # a tool-only answer is short; a small cap keeps a confused model from rambling
-            options["max_tokens"] = int(cfg.get("max_tokens", 160))
+            cap = int(cfg.get("max_tokens", 160))
         except (TypeError, ValueError):
-            options["max_tokens"] = 160
+            cap = 160
+        # Both keys: the adapter prefers max_completion_tokens when the pipeline sets it.
+        options["max_tokens"] = options["max_completion_tokens"] = cap
         logger.warning("Reply claimed a saved message without a tool call; requesting it", call_id=call_id, tool=tool_name)
         # Not cancelled with the call: a caller who hangs up right after "it's saved" still gets the message saved.
         return self._fire_and_forget(
@@ -13123,6 +13125,8 @@ class Engine:
                 if isinstance(keypad, dict) and keypad.get("enabled"):
                     pause_sec = self._keypad_pause_sec(keypad.get("pause_sec"), warn=channel_id not in self._keypad_timers)
                     self._note_caller_keypad(session, str(digit), pause_sec)
+                    # Out-of-band DTMF makes no sound, so each key is caller activity for the no-input watchdog.
+                    await self._no_input_note_activity(session.call_id, "pipeline:keypad")
 
             call_id = self._attended_transfer_agent_channel_to_call_id.get(channel_id)
             if not call_id:
