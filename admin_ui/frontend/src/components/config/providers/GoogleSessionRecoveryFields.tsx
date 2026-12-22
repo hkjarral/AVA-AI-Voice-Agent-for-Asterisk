@@ -35,6 +35,7 @@ export default function GoogleSessionRecoveryFields({ config, onChange }: Props)
                 <div className="grid gap-3 sm:grid-cols-3">
                     <div>
                         <label htmlFor="session_recovery_timeout_sec" className="text-xs">Recovery time limit (seconds)</label>
+                        <HelpTooltip content="Allow more time for slow connections or lower this limit to end a failed recovery sooner. All attempts share this budget of up to 30 seconds. Clearing the field restores 10 seconds." />
                         <input id="session_recovery_timeout_sec" type="number" min={0.1} max={30} step={0.1}
                             className="mt-1 w-full rounded-md border border-input bg-background p-2"
                             value={config.session_recovery_timeout_sec ?? 10}
@@ -42,6 +43,7 @@ export default function GoogleSessionRecoveryFields({ config, onChange }: Props)
                     </div>
                     <div>
                         <label htmlFor="session_recovery_max_attempts" className="text-xs">Maximum attempts</label>
+                        <HelpTooltip content="Try to reconnect 1 to 3 times within the total time limit. Clearing the field restores 2 attempts." />
                         <input id="session_recovery_max_attempts" type="number" min={1} max={3}
                             className="mt-1 w-full rounded-md border border-input bg-background p-2"
                             value={config.session_recovery_max_attempts ?? 2}
@@ -49,6 +51,7 @@ export default function GoogleSessionRecoveryFields({ config, onChange }: Props)
                     </div>
                     <div>
                         <label htmlFor="session_recovery_audio_buffer_ms" className="text-xs">Caller audio buffer (milliseconds)</label>
+                        <HelpTooltip content="Keep the latest caller audio during a reconnect, up to 2000 ms. Older speech is discarded. Set 0 to disable buffering or clear to restore 1000 ms." />
                         <input id="session_recovery_audio_buffer_ms" type="number" min={0} max={2000} step={20}
                             className="mt-1 w-full rounded-md border border-input bg-background p-2"
                             value={config.session_recovery_audio_buffer_ms ?? 1000}
