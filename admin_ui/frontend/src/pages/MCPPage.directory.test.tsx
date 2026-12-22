@@ -17,3 +17,18 @@ it('shows returned failure evidence and does not invent an engine attempt timest
 it('shows a disabled server as disabled, not as not responding',async()=>{f.config.mcp.servers.weather.enabled=false;open();expect(await screen.findByText('Disabled')).toBeVisible();expect(await screen.findByText(/0 connected · 0 not responding · status checked/)).toBeVisible();expect(screen.queryByText('Not responding')).toBeNull();});
 it('uses the required delete confirmation and stages deletion until saved',async()=>{open();fireEvent.click(await screen.findByLabelText('More actions for weather'));fireEvent.click(screen.getByRole('button',{name:'Delete server weather from config'}));await waitFor(()=>expect(f.confirm).toHaveBeenCalledWith(expect.objectContaining({title:'Delete this MCP server?',description:'Its tools are removed from every agent. Saving reloads the AI Engine.'})));await waitFor(()=>expect(screen.queryByRole('heading',{name:'weather'})).toBeNull());expect(axios.post).not.toHaveBeenCalled();});
 it('shows a configured HTTP URL without revealing URL credentials or adding a transport editor',async()=>{f.config.mcp.servers={remote:{enabled:true,transport:'streamable_http',url:'https://private:secret@example.invalid/mcp?api_key=hidden',command:[]}};open();expect(await screen.findByRole('heading',{name:'remote'})).toBeVisible();expect(screen.getByText('https://example.invalid/mcp')).toBeVisible();expect(screen.queryByText(/private:secret|api_key=hidden/)).toBeNull();fireEvent.click(screen.getByRole('button',{name:'Edit'}));expect(screen.getByRole('dialog',{name:'Edit MCP Server: remote'})).toBeVisible();expect(screen.queryByRole('combobox',{name:/Transport/})).toBeNull();});
+
+it('keeps a live connection visible when the server is disabled in configuration', async () => {
+    f.config.mcp.servers.weather.enabled = false;
+    vi.mocked(axios.get).mockImplementation(async url => ({
+        data: url === '/api/agents' ? [] : {
+            enabled: true,
+            servers: { weather: { up: true, registered_tools: [], discovered_tools: [] } },
+        },
+    }));
+    open();
+    expect(await screen.findByText('Connected')).toBeVisible();
+    expect(screen.getByText('Disabled')).toBeVisible();
+    expect(screen.getByText(/1 connected · 0 not responding · status checked/)).toBeVisible();
+    expect(screen.queryByText('Not responding')).toBeNull();
+});
