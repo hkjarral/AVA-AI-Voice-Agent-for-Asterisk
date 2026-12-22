@@ -307,6 +307,17 @@ describe('ModelsPage Local AI status', () => {
         }
     });
 
+    it.each(['small.en', 'small'])('shows the running Faster Whisper model %s in the STT menu', async path => {
+        const component = { ...localAIComponent, details: { ...localAIComponent.details,
+            models: { ...localAIComponent.details.models, stt: { backend: 'faster_whisper', loaded: true, path } } } };
+        liveStatusState.current.snapshot = { ...liveStatusSnapshot(), components: { local_ai_server: component } };
+        mockModelsPageApis('connected');
+        render(<MemoryRouter><ModelsPage /></MemoryRouter>);
+        const menu = (await screen.findByRole('option', { name: 'Whisper Medium' })).closest('select')!;
+        expect(menu).toHaveValue(`faster_whisper:${path}`);
+        expect(menu.querySelectorAll(`option[value="faster_whisper:${path}"]`)).toHaveLength(1);
+    });
+
     it.each([false, true])('updates only a noncredential chat format on model switch (protected=%s)', async protectedFormat => {
         const component = { ...localAIComponent, state: 'ready', details: {
             ...localAIComponent.details, config: { runtime_mode: 'full' },

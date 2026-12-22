@@ -299,7 +299,7 @@ const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
     }
 
     const connectedCount = serverEntries.filter(([id]) => status?.servers?.[id]?.up === true).length;
-    const notRespondingCount = serverEntries.filter(([id]) => status?.servers?.[id]?.up === false).length;
+    const notRespondingCount = serverEntries.filter(([id, s]) => s.enabled !== false && status?.servers?.[id]?.up === false).length;
     return (
         <div className="space-y-6">
             <div><PageHeader title={embedded?'Tools':'MCP Servers'} description={embedded?undefined:"Configure tools that connect through Model Context Protocol. Saving reloads AI Engine."} actions={
@@ -352,7 +352,7 @@ const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
                                     <div className="min-w-0">
                                         <div className="flex flex-wrap items-center gap-2">
                                             <h3 className="text-sm font-semibold">{id}</h3>
-                                            <StatusBadge tone={typeof up!=='boolean'?'neutral':up?'completed':'failed'}>{typeof up!=='boolean'?'Status unavailable':up?'Connected':'Not responding'}</StatusBadge>
+                                            {(s.enabled !== false || up) && <StatusBadge tone={typeof up!=='boolean'?'neutral':up?'completed':'failed'}>{typeof up!=='boolean'?'Status unavailable':up?'Connected':'Not responding'}</StatusBadge>}
                                             {s.enabled === false && <StatusBadge>Disabled</StatusBadge>}
                                         </div>
                                         <div className="mt-1 text-xs text-muted-foreground">{s.transport==='streamable_http'?'Streamable HTTP':'stdio'}</div>

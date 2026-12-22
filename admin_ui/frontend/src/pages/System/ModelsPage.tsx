@@ -1151,6 +1151,10 @@ const ModelsPage = () => {
                                             </optgroup>
                                         )}
                                         <optgroup label="Faster Whisper">
+                                            {/* An unlisted value makes the browser show the first option instead. */}
+                                            {activeModels.stt.backend === 'faster_whisper' && activeModels.stt.path && !['tiny.en', 'tiny', 'base', 'small', 'medium'].includes(activeModels.stt.path) && (
+                                                <option value={`faster_whisper:${activeModels.stt.path}`}>Whisper {activeModels.stt.path}</option>
+                                            )}
                                             <option value="faster_whisper:tiny.en">
                                                 Whisper Tiny English (CPU demo) {!capabilities?.stt?.faster_whisper?.available ? '(requires rebuild)' : ''}
                                             </option>
