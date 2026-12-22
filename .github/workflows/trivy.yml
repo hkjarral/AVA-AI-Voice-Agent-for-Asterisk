@@ -23,6 +23,7 @@ on:
       - 'admin_ui/frontend/package*.json'
       - 'local_ai_server/Dockerfile'
       - 'local_ai_server/Dockerfile.gpu'
+      - 'local_ai_server/prepare_melotts.py'
       - 'local_ai_server/requirements*.txt'
       - '.github/workflows/trivy.yml'
   pull_request:
@@ -44,6 +45,7 @@ on:
       - 'admin_ui/frontend/package*.json'
       - 'local_ai_server/Dockerfile'
       - 'local_ai_server/Dockerfile.gpu'
+      - 'local_ai_server/prepare_melotts.py'
       - 'local_ai_server/requirements*.txt'
       - '.github/workflows/trivy.yml'
   schedule:

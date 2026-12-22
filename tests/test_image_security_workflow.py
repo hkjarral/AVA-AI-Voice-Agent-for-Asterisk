@@ -121,3 +121,10 @@ def test_bot_upgrades_vulnerable_runtime_libraries_and_removes_unused_vendored_b
     assert 'dpkg --compare-versions' in dockerfile
     assert dockerfile.index('pip install --no-cache-dir -r requirements.txt') < dockerfile.index('pip uninstall --yes setuptools')
     assert dockerfile.index('pip uninstall --yes setuptools') < dockerfile.index('pip check')
+
+
+def test_melotts_preparation_triggers_both_image_workflows():
+    helper = 'local_ai_server/prepare_melotts.py'
+    for event in ('push', 'pull_request'):
+        assert helper in workflow('trivy.yml')['on'][event]['paths']
+    assert helper in workflow('local-ai-gpu-build.yml')['on']['pull_request']['paths']
