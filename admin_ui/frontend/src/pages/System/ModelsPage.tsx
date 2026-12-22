@@ -144,6 +144,24 @@ const MODEL_TABS = [
 
 const headerButton = 'inline-flex items-center rounded-lg border border-border bg-surface-1 px-2 py-1 text-xs font-medium hover:bg-surface-2 disabled:opacity-50';
 
+function whisperOptions(active: ActiveModels['stt'] | undefined, pending?: string) {
+    const options = new Map([
+        ['tiny.en', 'Whisper Tiny English (CPU demo)'],
+        ['tiny', 'Whisper Tiny'],
+        ['base', 'Whisper Base'],
+        ['small', 'Whisper Small'],
+        ['medium', 'Whisper Medium'],
+    ]);
+    // A refresh can change the running model while the operator is still editing.
+    const prefix = 'faster_whisper:';
+    const running = active?.backend === 'faster_whisper' ? active.path : undefined;
+    const selected = pending?.startsWith(prefix) ? pending.slice(prefix.length) : undefined;
+    for (const path of [running, selected]) {
+        if (path && !options.has(path)) options.set(path, `Whisper ${path}`);
+    }
+    return Array.from(options);
+}
+
 const ModelsPage = () => {
     const { confirm } = useConfirmDialog();
     const liveStatus = useLiveStatus();
@@ -1151,15 +1169,11 @@ const ModelsPage = () => {
                                             </optgroup>
                                         )}
                                         <optgroup label="Faster Whisper">
-                                            <option value="faster_whisper:tiny.en">
-                                                Whisper Tiny English (CPU demo) {!capabilities?.stt?.faster_whisper?.available ? '(requires rebuild)' : ''}
-                                            </option>
-                                            <option value="faster_whisper:tiny">Whisper Tiny</option>
-                                            <option value="faster_whisper:base">
-                                                Whisper Base
-                                            </option>
-                                            <option value="faster_whisper:small">Whisper Small</option>
-                                            <option value="faster_whisper:medium">Whisper Medium</option>
+                                            {whisperOptions(activeModels.stt, pendingChanges.stt).map(([path, label]) => (
+                                                <option key={path} value={`faster_whisper:${path}`}>
+                                                    {label}{path === 'tiny.en' && !capabilities?.stt?.faster_whisper?.available ? ' (requires rebuild)' : ''}
+                                                </option>
+                                            ))}
                                         </optgroup>
                                     </Select>
                                     </Field>
