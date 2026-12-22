@@ -179,6 +179,10 @@ def public_snapshot(snapshot, principal, *, names=None):
         result['observation_cadence_seconds']=cadence
     if (stamp:=_stamp(snapshot.get('generated_at'))) is not None: result['generated_at']=stamp
     if principal.is_admin:
+        clock_id = snapshot.get('clock_id')
+        mono = snapshot.get('generated_monotonic_ms')
+        if isinstance(clock_id, str) and len(clock_id) == 32 and all(c in '0123456789abcdef' for c in clock_id) and type(mono) in (int, float) and math.isfinite(mono):
+            result.update(clock_id=clock_id, generated_monotonic_ms=mono)
         for key in ('version','event_id'):
             if type(snapshot.get(key)) is int: result[key]=snapshot[key]
     return result

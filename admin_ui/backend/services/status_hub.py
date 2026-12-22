@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import math
+import uuid
 from weakref import WeakSet
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Optional
@@ -119,6 +120,7 @@ class StatusHub:
         self.stale_after_seconds = stale_after_seconds
         self.unreachable_after_seconds = unreachable_after_seconds
         self.queue_size = queue_size
+        self._clock_id = uuid.uuid4().hex
         self._monotonic_clock = monotonic_clock
         self._wall_clock = wall_clock
         self._components: Dict[str, Component] = {}
@@ -244,6 +246,8 @@ class StatusHub:
             "version": 1,
             "event_id": self._event_id,
             "generated_at": now_wall,
+            "clock_id": self._clock_id,
+            "generated_monotonic_ms": now_mono * 1000,
             "summary": {
                 "state": _overall_state(components),
                 "component_count": len(components),
