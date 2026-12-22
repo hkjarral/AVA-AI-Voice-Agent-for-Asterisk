@@ -1,6 +1,7 @@
 {
   "endpoint": "/api/config/yaml",
   "body": {
-    "content": "mcp:\n  enabled: true\n"
+    "content": "mcp:\n  enabled: true\n",
+    "form_save": true
   }
 }

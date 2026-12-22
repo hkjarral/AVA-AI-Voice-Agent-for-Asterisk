@@ -11315,6 +11315,8 @@ class Engine:
             cap = int(cfg.get("max_tokens", 160))
         except (TypeError, ValueError):
             cap = 160
+        if cap <= 0:
+            cap = 160
         # Both keys: the adapter prefers max_completion_tokens when the pipeline sets it.
         options["max_tokens"] = options["max_completion_tokens"] = cap
         logger.warning("Reply claimed a saved message without a tool call; requesting it", call_id=call_id, tool=tool_name)
@@ -20390,6 +20392,9 @@ class Engine:
             return
         if session.no_input_state.get("terminal_action_started"):
             return
+        watchdog = getattr(self, "no_input_watchdog", None)
+        if watchdog and not watchdog.commit_timeout(call_id):
+            return  # the caller did something during the lookups above
         session.no_input_state["terminal_action_started"] = True
         session.call_outcome = "no_input_timeout"
         session.no_input_state.update(

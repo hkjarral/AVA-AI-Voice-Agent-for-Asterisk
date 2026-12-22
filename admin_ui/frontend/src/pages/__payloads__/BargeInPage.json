@@ -1,6 +1,7 @@
 {
   "endpoint": "/api/config/yaml",
   "body": {
-    "content": "barge_in:\n  energy_threshold: 1900\n"
+    "content": "barge_in:\n  energy_threshold: 1900\n",
+    "form_save": true
   }
 }

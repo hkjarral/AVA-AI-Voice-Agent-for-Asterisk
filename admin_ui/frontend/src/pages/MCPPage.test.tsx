@@ -27,6 +27,7 @@ async function saveAndReadServer() {
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/config/yaml', expect.anything()));
     const call = vi.mocked(axios.post).mock.calls.find(([url]) => url === '/api/config/yaml');
+    expect(call?.[1]).toMatchObject({ form_save: true });  // lets the server drop a stale send_call_context
     return (yaml.load((call?.[1] as { content: string }).content) as any).mcp.servers.crm;
 }
 

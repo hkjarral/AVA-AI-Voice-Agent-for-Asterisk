@@ -133,7 +133,8 @@ async def test_recovery_does_not_block_the_turn_and_caps_tokens():
 
 
 @pytest.mark.asyncio
-async def test_the_cap_also_overrides_a_pipeline_max_completion_tokens():
+@pytest.mark.parametrize("configured", [None, 0, -1])
+async def test_the_cap_also_overrides_a_pipeline_max_completion_tokens(configured):
     session = _session()
     seen = {}
 
@@ -142,7 +143,8 @@ async def test_the_cap_also_overrides_a_pipeline_max_completion_tokens():
             seen.update(options)
             return await super().recover_tool_call(call_id, transcript, context, options, tool_name)
 
-    engine = _engine(session)
+    recovery = {"enabled": True, "tool": TOOL, **({} if configured is None else {"max_tokens": configured})}
+    engine = _engine(session, {"message_recovery": recovery})
     await engine._pipeline_message_recovery(
         call_id="c1", session=session, pipeline=SimpleNamespace(llm_adapter=_Seeing([_call()])),
         transcript_text=ASK, context_for_llm={}, llm_options={"tools": [TOOL], "max_completion_tokens": 4096},

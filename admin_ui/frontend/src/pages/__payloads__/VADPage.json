@@ -1,6 +1,7 @@
 {
   "endpoint": "/api/config/yaml",
   "body": {
-    "content": "vad:\n  enhanced_enabled: true\n  energy_threshold: 1900\n"
+    "content": "vad:\n  enhanced_enabled: true\n  energy_threshold: 1900\n",
+    "form_save": true
   }
 }

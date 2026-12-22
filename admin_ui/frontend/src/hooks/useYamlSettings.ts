@@ -14,6 +14,7 @@ export function useYamlSettings(onSaved: (data: SettingsResponse) => void | Prom
         save: async value => {
             const response = await axios.post<SettingsResponse>('/api/config/yaml', {
                 content: yaml.dump(sanitizeConfigForSave(value.config)),
+                form_save: true,
             });
             await onSaved(response.data);
             return settingsSaveResult(response.data);

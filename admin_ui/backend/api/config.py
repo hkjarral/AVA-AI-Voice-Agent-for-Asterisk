@@ -821,6 +821,7 @@ def _rotate_backups(base_path: str) -> None:
 class ConfigUpdate(BaseModel):
     content: str
     preserve_agent_text: bool = False
+    form_save: bool = False
     repair_revision: Optional[str] = None
 
 @contextmanager
@@ -1829,7 +1830,31 @@ def _preserve_form_persona(submitted, current):
                     preserve(new_options.setdefault("llm", {}), llm, ("system_prompt",))
 
 
-def _save_editor_config(content, *, preserve_agent_text=False):
+def _drop_stale_call_context(submitted, current):
+    """A form carries ``send_call_context`` along but never grants it: keep it only where the saved server has it now."""
+    def servers(document):
+        mcp = document.get("mcp")
+        found = mcp.get("servers") if isinstance(mcp, dict) else None
+        return found if isinstance(found, dict) else {}
+
+    def launch(server):
+        return (server.get("transport") or "stdio", server.get("command") or [], server.get("cwd"),
+                server.get("env") or {}, server.get("url"))
+
+    def granted(server):  # the engine also accepts a quoted boolean
+        return str(server.get("send_call_context")).strip().lower() in {"true", "1", "yes", "on", "t", "y"}
+
+    saved = servers(current)
+    for name, server in servers(submitted).items():
+        if not isinstance(server, dict) or not granted(server):
+            continue
+        original = saved.get(name)
+        if (not isinstance(original, dict) or not granted(original)
+                or launch(original) != launch(server)):
+            del server["send_call_context"]
+
+
+def _save_editor_config(content, *, preserve_agent_text=False, form_save=False):
     # Resolve references under the writer lock so a concurrent password rotation
     # cannot be reverted by an older form's unchanged marker.
     with _CONFIG_UPDATE_LOCK:
@@ -1846,6 +1871,9 @@ def _save_editor_config(content, *, preserve_agent_text=False):
             restored = restore_config(incoming, current)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
+        if form_save:
+            restored = deepcopy(restored)
+            _drop_stale_call_context(restored, current)
         if not _same(restored, incoming):
             if _same(restored, current):
                 return {
@@ -1896,7 +1924,7 @@ async def update_yaml_config(update: ConfigUpdate):
     try:
         with collect_receipt() as receipt:
             if update.repair_revision is None:
-                options = {"preserve_agent_text": True} if update.preserve_agent_text else {}
+                options = {name: True for name in ("preserve_agent_text", "form_save") if getattr(update, name)}
                 result = await asyncio.to_thread(_save_editor_config, update.content, **options)
             else:
                 result = await asyncio.to_thread(_repair_editor_override, update.content, update.repair_revision)
