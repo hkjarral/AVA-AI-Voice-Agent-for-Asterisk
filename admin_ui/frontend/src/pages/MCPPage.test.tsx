@@ -284,6 +284,39 @@ describe('MCP server form', () => {
         expect(screen.getByRole('checkbox', { name: 'Enable server' })).not.toBeChecked();
     });
 
+    it.each(['delete', 'environment'])('keeps a server off when a save finishes behind the %s question', async question => {
+        const two = (enabled: boolean) => ({ config: { mcp: { enabled: true, servers: {
+            crm: { enabled, command: ['old-crm'] }, tmp: { enabled: true, command: ['tmp'] },
+        } } }, yamlError: null });
+        mocks.load.mockResolvedValueOnce(two(true)).mockResolvedValue(two(false));
+        let finish = (_: unknown) => {}, answer = (_: boolean) => {};
+        vi.mocked(axios.post).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+        mocks.confirm.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+        render(<MCPPage />);
+        fireEvent.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+        fireEvent.change(screen.getByLabelText('Timeout (ms)'), { target: { value: '5000' } });
+        await saveAndReadServer();
+        if (question === 'delete') {
+            fireEvent.click(screen.getAllByRole('button', { name: /Delete/ })[1]);
+        } else {
+            fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[1]);
+            fireEvent.click(screen.getByRole('button', { name: /Add (env|variable)/i }));
+            fireEvent.change(screen.getByLabelText('Environment variable name 1'), { target: { value: 'MODE' } });
+            fireEvent.change(screen.getByLabelText('Environment variable value 1'), { target: { value: 'plain' } });
+            fireEvent.click(screen.getByRole('button', { name: 'Save Server' }));
+        }
+        await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+        finish({ data: {} });
+        await screen.findByText('Disabled');
+        answer(true);
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled());
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+        const body = await postCount(2);
+        expect(body.mcp.servers.crm.enabled).toBe(false);
+        expect(body.mcp.servers.tmp?.env).toEqual(question === 'delete' ? undefined : { MODE: 'plain' });
+        expect(body).not.toHaveProperty('mcp_servers_switched_on');
+    });
+
     it('shows a server kept off when something else was edited during the save, and can switch it on again', async () => {
         mocks.load.mockResolvedValueOnce(stored(true)).mockResolvedValue(stored(false));
         let finish = (_: unknown) => {};

@@ -6,7 +6,7 @@ import {formatAgo} from '../utils/formatDate';
 import HelpTooltip from '../components/ui/HelpTooltip';
 import { ExternalToolSetupGuide } from '../components/config/ExternalToolSetupGuide';
 import { Button, StatusBadge, TextInput, Toggle } from '@/components/ui';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -114,12 +114,15 @@ const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
     });
     const mcpConfig = config.mcp || {};
     const servers: Record<string, any> = mcpConfig.servers || {};
+    // A save can finish while a question is open: what follows the answer builds on the settings as they are then.
+    const latest = useRef(config);
+    latest.current = config;
 
     // A server deleted while its form was open counts as off.
-    const savedEnabled = (id = '') => Object.prototype.hasOwnProperty.call(servers, id) ? servers[id]?.enabled ?? true : false;
+    const savedEnabled = (id = '', from = servers) => Object.prototype.hasOwnProperty.call(from, id) ? from[id]?.enabled ?? true : false;
 
     const updateMcp = (patch: any) => {
-        setConfig({ ...config, mcp: { ...(config.mcp || {}), ...patch } });
+        setConfig({ ...latest.current, mcp: { ...(latest.current.mcp || {}), ...patch } });
     };
 
     const openAddServer = () => {
@@ -231,7 +234,8 @@ const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
 
         // Keep fields this form doesn't edit (such as speak_field, share_error_text, send_call_context),
         // but only for the server being edited: a new entry that reuses an ID starts clean.
-        const kept = serverForm.originalId === id ? { ...(servers[id] || {}) } : {};
+        const current: Record<string, any> = latest.current.mcp?.servers || {};
+        const kept = serverForm.originalId === id ? { ...(current[id] || {}) } : {};
         const cwd = (serverForm.cwd || '').trim() || undefined;
         // A new command, working directory or environment (e.g. PATH) can run a different program: it must be trusted
         // again with call data, speaking to callers word for word and sharing its error text. Compare the stored values exactly as the
@@ -244,10 +248,10 @@ const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
             delete kept.speak_field;
             delete kept.share_error_text;
         }
-        const nextServers = { ...servers };
+        const nextServers = { ...current };
         nextServers[id] = {
             ...kept,
-            enabled: serverForm.enabled ?? savedEnabled(serverForm.originalId),
+            enabled: serverForm.enabled ?? savedEnabled(serverForm.originalId, current),
             transport: serverForm.transport || 'stdio',
             command: cmd,
             cwd,
@@ -257,7 +261,7 @@ const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
             tools: toolList,
         };
 
-        updateMcp({ enabled: mcpConfig.enabled ?? false, servers: nextServers });
+        updateMcp({ enabled: latest.current.mcp?.enabled ?? false, servers: nextServers });
         setEditing(false);
         setServerForm(null);
     };
@@ -270,9 +274,9 @@ const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
             variant: 'destructive'
         });
         if (!confirmed) return;
-        const nextServers = { ...servers };
+        const nextServers = { ...latest.current.mcp?.servers };
         delete nextServers[id];
-        updateMcp({ enabled: mcpConfig.enabled ?? false, servers: nextServers });
+        updateMcp({ enabled: latest.current.mcp?.enabled ?? false, servers: nextServers });
     };
 
     const testServer = async (id: string) => {
