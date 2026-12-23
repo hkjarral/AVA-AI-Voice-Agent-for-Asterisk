@@ -71,6 +71,21 @@ async def test_pause_after_last_digit_ends_entry(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_each_key_is_caller_activity_for_the_no_input_watchdog(monkeypatch):
+    engine, queue = await _engine(monkeypatch, {"enabled": True, "pause_sec": 5})
+    seen = []
+
+    async def note_activity(call_id, source):
+        seen.append((call_id, source))
+
+    monkeypatch.setattr(engine, "_no_input_note_activity", note_activity)
+    await _press(engine, "48")
+    assert seen == [(CALL_ID, "pipeline:keypad")] * 2
+    await _press(engine, "1", channel_id="other-channel")  # not a pipeline call: no activity
+    assert len(seen) == 2
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("keypad", [None, {"enabled": False}])
 async def test_off_by_default(monkeypatch, keypad):
     engine, queue = await _engine(monkeypatch, keypad)

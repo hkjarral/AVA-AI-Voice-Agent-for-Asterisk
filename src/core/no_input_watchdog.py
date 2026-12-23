@@ -156,6 +156,8 @@ class _CallState:
     input_source: str = ""
     input_sequence: int = 0
     final_announced: bool = False
+    # (last_activity_at, input_sequence) when the final timeout step began.
+    finish_baseline: tuple = (0.0, 0)
     last_activity_at: float = field(default_factory=time.monotonic)
     last_activity_source: str = "call_start"
 
@@ -521,12 +523,10 @@ class NoInputWatchdog:
                 # Transfer/MOH state can be changed by a tool through SessionStore
                 # without emitting a watchdog event. Re-check engine eligibility at
                 # the deadline so a caller on hold never hears an inactivity prompt.
-                if self._should_pause and await self._should_pause(state.call_id):
-                    state.check_ins = 0
-                    state.phase = "waiting"
-                    self._reset_initial_deadline(state)
-                    _NO_INPUT_EVENTS.labels("policy_paused").inc()
+                if await self._paused_by_policy(state):
                     continue
+                if state.event.is_set():
+                    continue  # the caller, the agent or a tool did something during that lookup
 
                 if state.phase == "grace" and state.check_ins >= state.policy.max_check_ins:
                     await self._finish_for_no_input(state)
@@ -593,8 +593,7 @@ class NoInputWatchdog:
 
     async def _finish_for_no_input(self, state: _CallState) -> None:
         """Speak the terminal warning and attempt the engine-owned hangup."""
-        activity_before = state.last_activity_at
-        input_before = state.input_sequence
+        state.finish_baseline = (state.last_activity_at, state.input_sequence)
         if state.policy.final_message and not state.final_announced:
             state.final_announced = True
             state.phase = "final_announcement"
@@ -619,15 +618,76 @@ class NoInputWatchdog:
                 state.self_announcement = False
 
         # A caller who speaks during the final warning keeps the call alive.
-        if state.last_activity_at > activity_before:
+        if self._resume_after_late_activity(state):
+            return
+
+        try:
+            # The engine calls commit_timeout() once its own lookups allow the action.
+            await self._hangup(state.call_id)
+        except Exception:
+            logger.error(
+                "Caller inactivity hangup callback failed",
+                call_id=state.call_id,
+                exc_info=True,
+            )
+            _NO_INPUT_EVENTS.labels("watchdog_error").inc()
+        if state.terminal:
+            return
+        if await self._paused_by_policy(state):
+            # A transfer or hold that began during the last lookup keeps the timer for afterwards.
+            state.output_active = False
+            return
+        if not self._resume_after_late_activity(state):
+            self._commit(state)
+
+    async def _paused_by_policy(self, state: _CallState) -> bool:
+        """Restart the idle timer when a transfer, hold or similar state owns the call."""
+        if not self._should_pause or not await self._should_pause(state.call_id):
+            return False
+        state.check_ins = 0
+        state.phase = "waiting"
+        self._reset_initial_deadline(state)
+        _NO_INPUT_EVENTS.labels("policy_paused").inc()
+        return True
+
+    def commit_timeout(self, call_id: str) -> bool:
+        """Make the timeout final, unless the caller did something since the final step began."""
+        state = self._states.get(call_id)
+        if not state or state.terminal:
+            return True
+        if self._caller_acted(state):
+            return False
+        self._commit(state)
+        return True
+
+    @staticmethod
+    def _caller_acted(state: _CallState) -> bool:
+        """Return whether the caller did anything since the final timeout step began."""
+        activity_before, input_before = state.finish_baseline
+        return (
+            state.last_activity_at > activity_before
+            or state.input_active
+            or state.input_sequence != input_before
+        )
+
+    def _commit(self, state: _CallState) -> None:
+        """Stop observing the call: its timeout action is going ahead."""
+        state.terminal = True
+        state.phase = state.policy.timeout_action
+        _NO_INPUT_EVENTS.labels(state.policy.timeout_action).inc()
+        logger.info("Caller inactivity timeout reached", call_id=state.call_id, action=state.policy.timeout_action)
+
+    def _resume_after_late_activity(self, state: _CallState) -> bool:
+        """Keep the call open when the caller acted during the final timeout step."""
+        if state.last_activity_at > state.finish_baseline[0]:
             state.check_ins = 0
             state.phase = "waiting"
             state.output_active = False
             self._reset_initial_deadline(state)
             _NO_INPUT_EVENTS.labels("caller_resumed").inc()
-            return
+            return True
 
-        if state.input_active or state.input_sequence != input_before:
+        if self._caller_acted(state):
             # Give a brief caller response during the warning a full reply grace.
             # Do not repeat the warning/reset check-ins for unconfirmed bursts:
             # recurring fax tones must eventually exhaust this remaining budget.
@@ -637,18 +697,5 @@ class NoInputWatchdog:
             if state.input_active:
                 state.input_pause_remaining = state.policy.grace_timeout_sec
             self._log_transition(state, "final_input_grace")
-            return
-
-        state.terminal = True
-        state.phase = state.policy.timeout_action
-        _NO_INPUT_EVENTS.labels(state.policy.timeout_action).inc()
-        logger.info("Caller inactivity timeout reached", call_id=state.call_id, action=state.policy.timeout_action)
-        try:
-            await self._hangup(state.call_id)
-        except Exception:
-            logger.error(
-                "Caller inactivity hangup callback failed",
-                call_id=state.call_id,
-                exc_info=True,
-            )
-            _NO_INPUT_EVENTS.labels("watchdog_error").inc()
+            return True
+        return False

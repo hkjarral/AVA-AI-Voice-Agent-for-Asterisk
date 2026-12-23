@@ -146,7 +146,7 @@ const ProfilesPage = () => {
     const saveConfig = async (newConfig: any, report = true) => {
         try {
             const sanitized = sanitizeConfigForSave(newConfig);
-            const response = await axios.post('/api/config/yaml', { content: yaml.dump(sanitized) });
+            const response = await axios.post('/api/config/yaml', { content: yaml.dump(sanitized), form_save: true });
             const method = (response.data?.recommended_apply_method || 'restart') as 'hot_reload' | 'restart';
             setApplyState((current) => mergeApplyRecommendation(current, method));
             setConfig(sanitized);

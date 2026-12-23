@@ -1779,7 +1779,7 @@ tools:
     enabled: true            # default false
     tool: take_message       # required: the Agent's message tool (built-in, HTTP or MCP)
     timeout_sec: 8           # bound on the one recovery request
-    max_tokens: 160          # cap for the recovery answer (a tool call is short)
+    max_tokens: 160          # cap for the recovery answer (a tool call is short); replaces the pipeline's max_tokens; a lower max_completion_tokens still applies
 ```
 
 A turn qualifies when the reply completed normally (`finish_reason: stop`) with

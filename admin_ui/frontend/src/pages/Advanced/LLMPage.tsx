@@ -133,12 +133,12 @@ const LLMPage = ({scope = 'all', agentCount}: {scope?: 'all' | 'defaults' | 'loc
         const sanitized = sanitizeConfigForSave(draft.config);
         const payload = scope === 'defaults' ? sanitized : omitUnusedText(sanitized,report);
         if (scope === 'defaults') {
-            const result = await writePart('yaml', {content:yaml.dump(payload), ...(payload !== sanitized && {preserve_agent_text:true})});
+            const result = await writePart('yaml', {content:yaml.dump(payload), form_save:true, ...(payload !== sanitized && {preserve_agent_text:true})});
             written.current = {};
             return result;
         }
         const [yamlSave, envSave] = await Promise.allSettled([
-            writePart('yaml', {content:yaml.dump(payload), ...(payload !== sanitized && {preserve_agent_text:true})}),
+            writePart('yaml', {content:yaml.dump(payload), form_save:true, ...(payload !== sanitized && {preserve_agent_text:true})}),
             writePart('env', {...envStrings(draft.env),...draft.replacements}),
         ]);
         if (yamlSave.status==='fulfilled' || envSave.status==='fulfilled') await refetch();

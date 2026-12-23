@@ -133,6 +133,45 @@ async def test_recovery_does_not_block_the_turn_and_caps_tokens():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("configured", [None, 0, -1])
+async def test_the_cap_also_overrides_a_pipeline_max_completion_tokens(configured):
+    session = _session()
+    seen = {}
+
+    class _Seeing(_Recovering):
+        async def recover_tool_call(self, call_id, transcript, context, options, tool_name):
+            seen.update(options)
+            return await super().recover_tool_call(call_id, transcript, context, options, tool_name)
+
+    recovery = {"enabled": True, "tool": TOOL, **({} if configured is None else {"max_tokens": configured})}
+    engine = _engine(session, {"message_recovery": recovery})
+    await engine._pipeline_message_recovery(
+        call_id="c1", session=session, pipeline=SimpleNamespace(llm_adapter=_Seeing([_call()])),
+        transcript_text=ASK, context_for_llm={}, llm_options={"tools": [TOOL], "max_completion_tokens": 4096},
+        response_text=REPLY, finish_reason="stop",
+    )
+    assert seen["max_tokens"] == seen["max_completion_tokens"] == 160
+
+
+@pytest.mark.asyncio
+async def test_the_cap_does_not_raise_a_tighter_pipeline_max_completion_tokens():
+    session = _session()
+    seen = {}
+
+    class _Seeing(_Recovering):
+        async def recover_tool_call(self, call_id, transcript, context, options, tool_name):
+            seen.update(options)
+            return await super().recover_tool_call(call_id, transcript, context, options, tool_name)
+
+    await _engine(session)._pipeline_message_recovery(
+        call_id="c1", session=session, pipeline=SimpleNamespace(llm_adapter=_Seeing([_call()])),
+        transcript_text=ASK, context_for_llm={}, llm_options={"tools": [TOOL], "max_completion_tokens": 64},
+        response_text=REPLY, finish_reason="stop",
+    )
+    assert seen["max_tokens"] == seen["max_completion_tokens"] == 64
+
+
+@pytest.mark.asyncio
 async def test_a_message_saved_while_recovery_ran_is_not_saved_twice():
     session = _session()
     llm = _Recovering([_call()], delay=0.1)
