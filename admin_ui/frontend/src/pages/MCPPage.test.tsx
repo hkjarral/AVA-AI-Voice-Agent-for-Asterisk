@@ -117,4 +117,25 @@ describe('MCP server form', () => {
         expect(crm).not.toHaveProperty('send_call_context');
         expect(crm).not.toHaveProperty('speak_field');
     });
+
+    function savedBody() {
+        return vi.mocked(axios.post).mock.calls.find(([url]) => url === '/api/config/yaml')?.[1];
+    }
+
+    it('names a server the operator switches on', async () => {
+        useStoredServer({ enabled: false });
+        render(<MCPPage />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Enable server' }));
+        expect((await saveAndReadServer()).enabled).toBe(true);
+        expect(savedBody()).toMatchObject({ mcp_servers_switched_on: ['crm'] });
+    });
+
+    it('does not name a server that was already on when the form loaded', async () => {
+        render(<MCPPage />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+        fireEvent.change(screen.getByLabelText('Timeout (ms)'), { target: { value: '5000' } });
+        await saveAndReadServer();
+        expect(savedBody()).not.toHaveProperty('mcp_servers_switched_on');
+    });
 });
