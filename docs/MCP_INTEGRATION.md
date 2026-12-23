@@ -154,7 +154,8 @@ When a tool result has `isError: true`, its `message` defaults to "The tool repo
 A server whose error text is written for the conversation (for example "Not saved: ask the caller for their
 name first.") can set `share_error_text: true` to append that text to `message`. The appended text has
 whitespace collapsed and is trimmed to 300 characters. Python SDK servers can return deliberate error text
-with `raise ToolError("...")`.
+with `raise ToolError("...")`. Changing the server's command, working directory or environment in the Admin UI
+clears this setting, together with `speak_field` and `send_call_context`, so set it again for the new program.
 
 This setting controls only `message`; it is not an error-redaction or privacy boundary. The raw MCP response
 remains in the nested `result`, which provider adapters can send to the model even when `share_error_text`

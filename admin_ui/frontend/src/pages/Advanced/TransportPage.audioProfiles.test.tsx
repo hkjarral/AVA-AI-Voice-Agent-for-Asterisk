@@ -242,13 +242,13 @@ describe('TransportPage audio profile guidance', () => {
         expect(status).toHaveTextContent(
             'Editor output pacing: Asterisk pacing; save before applying'
         );
+        Object.assign(mocks.config.websocket_media, { output_pacing: 'asterisk' });  // what the form reads back after saving
         fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(1));
         const saved = yaml.load(mocks.post.mock.calls[0][1].content) as typeof mocks.config;
         expect(saved.websocket_media).toMatchObject({ output_pacing: 'asterisk' });
         await waitFor(() => expect(status).toHaveTextContent('Saved pacing is not active'));
         // A visit after saving uses the saved YAML; health still reports legacy.
-        Object.assign(mocks.config.websocket_media, { output_pacing: 'asterisk' });
         view.unmount();
         render(<TransportPage />);
         expect(await screen.findByLabelText('Output pacing')).toHaveValue('asterisk');

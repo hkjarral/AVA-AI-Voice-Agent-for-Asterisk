@@ -1833,9 +1833,9 @@ def _preserve_form_persona(submitted, current):
 
 
 def _drop_stale_mcp_settings(submitted, current, switched_on=(), mcp_switched_on=False):
-    """A form carries ``send_call_context`` and ``speak_field`` along but never sets them: keep each only where the
-    saved server has it now. It turns on MCP (``mcp_switched_on``) or a server (``switched_on``) only if the operator
-    switched it on there."""
+    """A form carries ``send_call_context``, ``share_error_text`` and ``speak_field`` along but never sets them: keep
+    each only where the saved server has it now. It turns on MCP (``mcp_switched_on``) or a server (``switched_on``)
+    only if the operator switched it on there."""
     def servers(document):
         mcp = document.get("mcp")
         found = mcp.get("servers") if isinstance(mcp, dict) else None
@@ -1845,7 +1845,7 @@ def _drop_stale_mcp_settings(submitted, current, switched_on=(), mcp_switched_on
         return (server.get("transport") or "stdio", server.get("command") or [], server.get("cwd"),
                 server.get("env") or {}, server.get("url"))
 
-    def value(server, key="send_call_context", default=None):  # the engine also accepts a quoted boolean
+    def value(server, key, default=None):  # the engine also accepts a quoted boolean
         text = str(server.get(key, default)).strip()
         return "true" if text.lower() in {"true", "1", "yes", "on", "t", "y"} else text
 
@@ -1868,9 +1868,8 @@ def _drop_stale_mcp_settings(submitted, current, switched_on=(), mcp_switched_on
             continue
         original = saved.get(name)
         same_launch = isinstance(original, dict) and launch(original) == launch(server)
-        stale = set()
-        if may_be_on(value(server)) and not (same_launch and value(original) == value(server)):
-            stale.add("send_call_context")
+        stale = {key for key in ("send_call_context", "share_error_text") if may_be_on(value(server, key))
+                 and not (same_launch and value(original, key) == value(server, key))}
         if server.get("speak_field") and not (same_launch and original.get("speak_field") == server["speak_field"]):
             stale.add("speak_field")
         if stale:  # a new mapping: servers sharing a YAML anchor are the same object

@@ -41,6 +41,19 @@ def test_a_stale_form_cannot_restore_speak_field(monkeypatch, now):
     assert "speak_field" not in crm
 
 
+@pytest.mark.parametrize("saved, kept", [
+    ({"share_error_text": True}, True),
+    ({}, False),  # removed since the form loaded
+    ({"share_error_text": True, "command": ["other"]}, False),
+    ({"share_error_text": True, "cwd": "/srv/other"}, False),
+    ({"share_error_text": True, "env": {"PATH": "/srv/other"}}, False),
+])
+def test_a_form_keeps_share_error_text_only_for_the_same_program(monkeypatch, saved, kept):
+    crm = _save(monkeypatch, {"crm": {**SERVER, **saved}},
+                {"crm": {**SERVER, "enabled": False, "share_error_text": True}}, form_save=True)
+    assert ("share_error_text" in crm) is kept
+
+
 def test_dropping_one_grant_leaves_a_server_sharing_its_anchor(monkeypatch):
     persisted = []
     granted = {**SERVER, "send_call_context": True}

@@ -139,4 +139,133 @@ describe('MCP server form', () => {
         expect(savedBody()).not.toHaveProperty('mcp_servers_switched_on');
         expect(savedBody()).not.toHaveProperty('mcp_switched_on');
     });
+
+    async function postCount(count: number) {
+        await waitFor(() => expect(vi.mocked(axios.post).mock.calls.filter(([url]) => url === '/api/config/yaml')).toHaveLength(count));
+        const [, body] = vi.mocked(axios.post).mock.calls.filter(([url]) => url === '/api/config/yaml')[count - 1];
+        return { ...(body as any), mcp: (yaml.load((body as any).content) as any).mcp };
+    }
+    const stored = (enabled: unknown) => ({
+        config: { mcp: { enabled: true, servers: { crm: { enabled, command: ['old-crm'] } } } }, yamlError: null,
+    });
+
+    it('shows what the backend kept after a stale save, so switching the server on works', async () => {
+        mocks.load.mockResolvedValueOnce(stored(true)).mockResolvedValue(stored(false));
+        render(<MCPPage />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+        fireEvent.change(screen.getByLabelText('Timeout (ms)'), { target: { value: '5000' } });
+        expect((await saveAndReadServer()).enabled).toBe(true);
+        expect(await screen.findByText('Disabled')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Enable server' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save Server' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+        expect(await postCount(2)).toMatchObject({ mcp_servers_switched_on: ['crm'], mcp: { servers: { crm: { enabled: true } } } });
+    });
+
+    it('keeps an edit made during a stale save without switching the server on', async () => {
+        mocks.load.mockResolvedValueOnce(stored(true)).mockResolvedValue(stored(false));
+        let finish = (_: unknown) => {};
+        vi.mocked(axios.post).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+        render(<MCPPage />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+        fireEvent.change(screen.getByLabelText('Timeout (ms)'), { target: { value: '5000' } });
+        await saveAndReadServer();
+        const master = screen.getByRole('switch', { name: 'Enable MCP' });
+        fireEvent.click(master);
+        finish({ data: {} });
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled());
+        expect(master).not.toBeChecked();
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+        const body = await postCount(2);
+        expect(body.mcp.enabled).toBe(false);
+        expect(body).not.toHaveProperty('mcp_servers_switched_on');
+    });
+
+    it.each(['false', '${CRM_ENABLED:-false}'])('names a server saved as %s that is switched off and on', async enabled => {
+        useStoredServer({ enabled });
+        render(<MCPPage />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Enable server' }));
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Enable server' }));
+        expect((await saveAndReadServer()).enabled).toBe(true);
+        expect(savedBody()).toMatchObject({ mcp_servers_switched_on: ['crm'] });
+    });
+
+    it.each(['true', 'false', '${CRM_ENABLED:-false}'])('leaves an untouched switch saved as %s alone', async enabled => {
+        mocks.load.mockResolvedValue({ config: { mcp: { enabled, servers: { crm: { enabled, command: ['old-crm'] } } } }, yamlError: null });
+        render(<MCPPage />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+        fireEvent.change(screen.getByLabelText('Timeout (ms)'), { target: { value: '5000' } });
+        expect((await saveAndReadServer()).enabled).toBe(enabled);
+        expect(savedBody()).not.toHaveProperty('mcp_servers_switched_on');
+        expect(savedBody()).not.toHaveProperty('mcp_switched_on');
+    });
+
+    it('says MCP was switched on when it was saved as the text false', async () => {
+        mocks.load.mockResolvedValue({ config: { mcp: { enabled: 'false' } }, yamlError: null });
+        render(<MCPPage />);
+        const master = await screen.findByRole('switch', { name: 'Enable MCP' });
+        fireEvent.click(master);
+        fireEvent.click(master);
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+        expect(await postCount(1)).toMatchObject({ mcp_switched_on: true, mcp: { enabled: true } });
+    });
+
+    it('names a new server called constructor', async () => {
+        render(<MCPPage />);
+        fireEvent.click(await screen.findByRole('button', { name: /Add server/ }));
+        fireEvent.change(screen.getByLabelText('Server ID'), { target: { value: 'constructor' } });
+        fireEvent.change(screen.getByLabelText('Command Executable'), { target: { value: 'new-crm' } });
+        await saveAndReadServer();
+        expect(savedBody()).toMatchObject({ mcp_servers_switched_on: ['constructor'] });
+    });
+
+    it.each(['Command Executable', 'Working Directory (optional)', 'Environment variable value 1'])(
+        'clears share_error_text when %s changes', async label => {
+            useStoredServer({ env: { PATH: '${OLD_PATH}' }, share_error_text: true });
+            render(<MCPPage />);
+            fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+            fireEvent.change(screen.getByLabelText(label), { target: { value: '${NEW}' } });
+            expect(await saveAndReadServer()).not.toHaveProperty('share_error_text');
+        });
+
+    it('keeps share_error_text when the program is unchanged', async () => {
+        useStoredServer({ share_error_text: true });
+        render(<MCPPage />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+        expect((await saveAndReadServer()).share_error_text).toBe(true);
+    });
+
+    it('keeps a disabled server off when its ID changes', async () => {
+        useStoredServer({ enabled: false });
+        render(<MCPPage />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+        fireEvent.change(screen.getByLabelText('Server ID'), { target: { value: 'crm2' } });
+        await saveAndReadServer();
+        expect((await postCount(1)).mcp.servers.crm2.enabled).toBe(false);
+    });
+
+    it.each([
+        ['disabled', stored(false), 'Disabled'],
+        ['deleted', { config: { mcp: { enabled: true, servers: {} } }, yamlError: null }, /No MCP servers configured/],
+    ])('does not switch on a server found %s while its form is open', async (_, after, notice) => {
+        mocks.load.mockResolvedValueOnce(stored(true)).mockResolvedValue(after);
+        let finish = (_: unknown) => {};
+        vi.mocked(axios.post).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+        render(<MCPPage />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+        fireEvent.change(screen.getByLabelText('Timeout (ms)'), { target: { value: '5000' } });
+        await saveAndReadServer();
+        fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+        finish({ data: {} });
+        await screen.findByText(notice);
+        expect(screen.getByRole('checkbox', { name: 'Enable server' })).not.toBeChecked();
+        fireEvent.change(screen.getByLabelText('Timeout (ms)'), { target: { value: '6000' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Save Server' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+        const body = await postCount(2);
+        expect(body.mcp.servers.crm.enabled).toBe(false);
+        expect(body).not.toHaveProperty('mcp_servers_switched_on');
+    });
 });

@@ -29,7 +29,8 @@ type ServerForm = {
     id: string;
     // ID of the server being edited; unset for a new entry.
     originalId?: string;
-    enabled: boolean;
+    // Unset until the switch is used: the saved value, which may be text such as ${VAR}, is then kept.
+    enabled?: boolean;
     transport: string;
     commandExec: string;
     commandArgs: string;
@@ -114,6 +115,9 @@ const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
     const mcpConfig = config.mcp || {};
     const servers: Record<string, any> = mcpConfig.servers || {};
 
+    // A server deleted while its form was open counts as off.
+    const savedEnabled = (id = '') => servers[id] ? servers[id].enabled ?? true : false;
+
     const updateMcp = (patch: any) => {
         setConfig({ ...config, mcp: { ...(config.mcp || {}), ...patch } });
     };
@@ -144,7 +148,6 @@ const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
         setServerForm({
             id,
             originalId: id,
-            enabled: s.enabled !== false,
             transport: s.transport || 'stdio',
             commandExec: cmd[0] || '',
             commandArgs: (cmd.slice(1) || []).join(' '),
@@ -231,7 +234,7 @@ const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
         const kept = serverForm.originalId === id ? { ...(servers[id] || {}) } : {};
         const cwd = (serverForm.cwd || '').trim() || undefined;
         // A new command, working directory or environment (e.g. PATH) can run a different program: it must be trusted
-        // again with call data and with speaking to callers word for word. Compare the stored values exactly as the
+        // again with call data, speaking to callers word for word and sharing its error text. Compare the stored values exactly as the
         // runtime launches them, untrimmed.
         const keptEnv: Record<string, unknown> = kept.env || {};
         const sameEnv = Object.keys(keptEnv).length === Object.keys(envObj).length
@@ -239,11 +242,12 @@ const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
         if (JSON.stringify(kept.command) !== JSON.stringify(cmd) || (kept.cwd ?? undefined) !== cwd || !sameEnv) {
             delete kept.send_call_context;
             delete kept.speak_field;
+            delete kept.share_error_text;
         }
         const nextServers = { ...servers };
         nextServers[id] = {
             ...kept,
-            enabled: !!serverForm.enabled,
+            enabled: serverForm.enabled ?? savedEnabled(serverForm.originalId),
             transport: serverForm.transport || 'stdio',
             command: cmd,
             cwd,
@@ -451,7 +455,7 @@ const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
                                 <p className="text-sm text-muted-foreground">Disabled servers are ignored by the AI Engine.</p>
                             </div>
                             <Toggle role="checkbox" aria-label="Enable server"
-                                checked={!!serverForm.enabled}
+                                checked={serverForm.enabled ?? savedEnabled(serverForm.originalId) !== false}
                                 onChange={(e) => setServerForm({ ...serverForm, enabled: e.target.checked })}
                             />
                         </div>
