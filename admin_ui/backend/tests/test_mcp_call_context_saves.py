@@ -123,6 +123,37 @@ def test_a_form_can_add_an_enabled_server(monkeypatch):
     assert _save(monkeypatch, {}, {"crm": new}, form_save=True, mcp_servers_switched_on=["crm"]) == new
 
 
+def test_a_stale_form_cannot_bring_a_deleted_server_back_on(monkeypatch):
+    assert _save(monkeypatch, {}, {"crm": EDITED}, form_save=True)["enabled"] is False
+
+
+def _save_master(monkeypatch, saved, submitted, **options):
+    persisted = []
+    monkeypatch.setattr(config, "_read_merged_config_dict", lambda: saved)
+    monkeypatch.setattr(config, "persist_config_content", lambda text: persisted.append(yaml.safe_load(text)))
+    config._save_editor_config(yaml.safe_dump({"mcp": submitted, "llm": {"model": "new"}}), **options)
+    assert persisted[0]["llm"] == {"model": "new"}  # other edits are saved
+    return persisted[0]["mcp"]["enabled"]
+
+
+@pytest.mark.parametrize("saved, kept", [
+    ({"mcp": {"enabled": False}}, False),
+    ({"mcp": {"enabled": "${MCP_ENABLED:-false}"}}, "${MCP_ENABLED:-false}"),
+    ({"mcp": {}}, False),  # the engine leaves MCP off when the key is missing
+    ({}, False),
+])
+def test_a_stale_form_cannot_turn_mcp_back_on(monkeypatch, saved, kept):
+    assert _save_master(monkeypatch, saved, {"enabled": True}, form_save=True) == kept
+
+
+def test_mcp_can_be_switched_on_or_off_or_left_on(monkeypatch):
+    off, on = {"mcp": {"enabled": False}}, {"mcp": {"enabled": True}}
+    assert _save_master(monkeypatch, off, {"enabled": True}, form_save=True, mcp_switched_on=True) is True
+    assert _save_master(monkeypatch, off, {"enabled": True}) is True  # the raw editor
+    assert _save_master(monkeypatch, on, {"enabled": True}, form_save=True) is True
+    assert _save_master(monkeypatch, on, {"enabled": False}, form_save=True) is False
+
+
 def test_the_raw_editor_can_still_enable(monkeypatch):
     assert _save(monkeypatch, {"crm": {**SERVER, "enabled": False}}, {"crm": SERVER}) == SERVER
 
@@ -137,19 +168,20 @@ def test_keeping_one_server_disabled_leaves_a_server_sharing_its_anchor(monkeypa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("switched_on", [[], ["crm"]])
-async def test_the_yaml_endpoint_passes_switched_on_servers_on(monkeypatch, switched_on):
+@pytest.mark.parametrize("switched_on, master", [([], True), (["crm"], False)])
+async def test_the_yaml_endpoint_passes_what_was_switched_on(monkeypatch, switched_on, master):
     persisted = []
 
     async def reconcile(result):
         return result
 
     monkeypatch.setattr(config, "_read_merged_config_dict",
-                        lambda: {"mcp": {"servers": {"crm": {**SERVER, "enabled": False}}}})
+                        lambda: {"mcp": {"enabled": False, "servers": {"crm": {**SERVER, "enabled": False}}}})
     monkeypatch.setattr(config, "persist_config_content",
                         lambda text: persisted.append(yaml.safe_load(text)) or {"status": "success"})
     monkeypatch.setattr(config, "reconcile_apply_result_with_engine_state", reconcile)
-    content = yaml.safe_dump({"mcp": {"servers": {"crm": EDITED}}})
+    content = yaml.safe_dump({"mcp": {"enabled": True, "servers": {"crm": EDITED}}})
     await config.update_yaml_config(config.ConfigUpdate(
-        content=content, form_save=True, mcp_servers_switched_on=switched_on))
+        content=content, form_save=True, mcp_servers_switched_on=switched_on, mcp_switched_on=master))
+    assert persisted[0]["mcp"]["enabled"] is master
     assert persisted[0]["mcp"]["servers"]["crm"]["enabled"] is bool(switched_on)

@@ -137,5 +137,6 @@ describe('MCP server form', () => {
         fireEvent.change(screen.getByLabelText('Timeout (ms)'), { target: { value: '5000' } });
         await saveAndReadServer();
         expect(savedBody()).not.toHaveProperty('mcp_servers_switched_on');
+        expect(savedBody()).not.toHaveProperty('mcp_switched_on');
     });
 });

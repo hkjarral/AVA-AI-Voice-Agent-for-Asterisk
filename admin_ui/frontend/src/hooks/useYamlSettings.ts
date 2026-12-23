@@ -5,11 +5,15 @@ import {sanitizeConfigForSave} from '../utils/configSanitizers';
 import {settingsSaveResult, type SettingsResponse} from './settingsSaveResult';
 import {useSettingsForm} from './useSettingsForm';
 
-/** MCP servers switched on, or added switched on, since the form loaded: the server keeps any other disabled one off. */
-function mcpServersSwitchedOn(saved: ConfigYaml['config'] | undefined, next: ConfigYaml['config']): string[] {
+/** What was switched on in MCP since the form loaded: the backend keeps anything else that is off, off. */
+function mcpSwitchedOn(saved: ConfigYaml['config'] | undefined, next: ConfigYaml['config']) {
     const servers = next.mcp?.servers ?? {}, before = saved?.mcp?.servers ?? {};
     const on = (server: any) => !!server && server.enabled !== false;
-    return Object.keys(servers).filter(id => on(servers[id]) && !on(before[id]));
+    const ids = Object.keys(servers).filter(id => on(servers[id]) && !on(before[id]));
+    return {
+        ...(ids.length > 0 && {mcp_servers_switched_on: ids}),
+        ...(next.mcp?.enabled && !saved?.mcp?.enabled && {mcp_switched_on: true}),
+    };
 }
 
 export function useYamlSettings(onSaved: (data: SettingsResponse) => void | Promise<void>, validate?: (value: ConfigYaml['config']) => boolean) {
@@ -19,11 +23,11 @@ export function useYamlSettings(onSaved: (data: SettingsResponse) => void | Prom
         invalidate: ['providers', 'pipelines', 'tools', 'agents', 'changes', 'home'],
         canSave: value => !value.yamlError && (validate?.(value.config) ?? true),
         save: async value => {
-            const switchedOn = mcpServersSwitchedOn(form.savedValue?.config, value.config);
+            const switchedOn = mcpSwitchedOn(form.savedValue?.config, value.config);
             const response = await axios.post<SettingsResponse>('/api/config/yaml', {
                 content: yaml.dump(sanitizeConfigForSave(value.config)),
                 form_save: true,
-                ...(switchedOn.length > 0 && {mcp_servers_switched_on: switchedOn}),
+                ...switchedOn,
             });
             await onSaved(response.data);
             return settingsSaveResult(response.data);

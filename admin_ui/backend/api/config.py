@@ -823,6 +823,7 @@ class ConfigUpdate(BaseModel):
     preserve_agent_text: bool = False
     form_save: bool = False
     mcp_servers_switched_on: list[str] = []
+    mcp_switched_on: bool = False
     repair_revision: Optional[str] = None
 
 @contextmanager
@@ -1831,9 +1832,10 @@ def _preserve_form_persona(submitted, current):
                     preserve(new_options.setdefault("llm", {}), llm, ("system_prompt",))
 
 
-def _drop_stale_mcp_settings(submitted, current, switched_on=()):
+def _drop_stale_mcp_settings(submitted, current, switched_on=(), mcp_switched_on=False):
     """A form carries ``send_call_context`` and ``speak_field`` along but never sets them: keep each only where the
-    saved server has it now. It enables a saved server only if the operator switched it on there (``switched_on``)."""
+    saved server has it now. It turns on MCP (``mcp_switched_on``) or a server (``switched_on``) only if the operator
+    switched it on there."""
     def servers(document):
         mcp = document.get("mcp")
         found = mcp.get("servers") if isinstance(mcp, dict) else None
@@ -1850,6 +1852,15 @@ def _drop_stale_mcp_settings(submitted, current, switched_on=()):
     def may_be_on(text):  # anything not plainly off may be on once the engine expands it, such as ${VAR:-true}
         return text.lower() not in {"none", "", "false", "0", "no", "off", "f", "n"}
 
+    def keep_off(new, old, default):  # a new mapping with the saved value, if the form would turn it on
+        enabled = value(new, "enabled", default)
+        if may_be_on(enabled) and enabled != value(old, "enabled", default):
+            return {**new, "enabled": old.get("enabled", default)}
+        return new
+
+    if isinstance(submitted.get("mcp"), dict) and not mcp_switched_on:
+        saved_mcp = current.get("mcp")
+        submitted["mcp"] = keep_off(submitted["mcp"], saved_mcp if isinstance(saved_mcp, dict) else {}, False)
     saved = servers(current)
     found = servers(submitted)
     for name, server in found.items():
@@ -1864,14 +1875,12 @@ def _drop_stale_mcp_settings(submitted, current, switched_on=()):
             stale.add("speak_field")
         if stale:  # a new mapping: servers sharing a YAML anchor are the same object
             found[name] = {key: item for key, item in server.items() if key not in stale}
-        enabled = value(server, "enabled", True)
-        if (isinstance(original, dict) and name not in switched_on and may_be_on(enabled)
-                and enabled != value(original, "enabled", True)):
-            found[name] = {**found[name], "enabled": original.get("enabled", True)}
+        if name not in switched_on:  # a server deleted since the form loaded comes back switched off
+            found[name] = keep_off(found[name], original if isinstance(original, dict) else {"enabled": False}, True)
 
 
 def _save_editor_config(content, *, preserve_agent_text=False, form_save=False,
-                        mcp_servers_switched_on=()):
+                        mcp_servers_switched_on=(), mcp_switched_on=False):
     # Resolve references under the writer lock so a concurrent password rotation
     # cannot be reverted by an older form's unchanged marker.
     with _CONFIG_UPDATE_LOCK:
@@ -1890,7 +1899,7 @@ def _save_editor_config(content, *, preserve_agent_text=False, form_save=False,
             raise HTTPException(400, str(exc)) from None
         if form_save:
             restored = deepcopy(restored)
-            _drop_stale_mcp_settings(restored, current, mcp_servers_switched_on)
+            _drop_stale_mcp_settings(restored, current, mcp_servers_switched_on, mcp_switched_on)
         if not _same(restored, incoming):
             if _same(restored, current):
                 return {
@@ -1942,7 +1951,8 @@ async def update_yaml_config(update: ConfigUpdate):
         with collect_receipt() as receipt:
             if update.repair_revision is None:
                 options = {name: getattr(update, name) for name in
-                           ("preserve_agent_text", "form_save", "mcp_servers_switched_on") if getattr(update, name)}
+                           ("preserve_agent_text", "form_save", "mcp_servers_switched_on", "mcp_switched_on")
+                           if getattr(update, name)}
                 result = await asyncio.to_thread(_save_editor_config, update.content, **options)
             else:
                 result = await asyncio.to_thread(_repair_editor_override, update.content, update.repair_revision)
