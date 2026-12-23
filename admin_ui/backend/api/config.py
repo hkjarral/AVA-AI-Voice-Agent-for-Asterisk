@@ -1831,7 +1831,8 @@ def _preserve_form_persona(submitted, current):
 
 
 def _drop_stale_call_context(submitted, current):
-    """A form carries ``send_call_context`` along but never grants it: keep it only where the saved server has it now."""
+    """A form carries ``send_call_context`` and ``speak_field`` along but never sets them: keep each only where the
+    saved server has it now."""
     def servers(document):
         mcp = document.get("mcp")
         found = mcp.get("servers") if isinstance(mcp, dict) else None
@@ -1846,15 +1847,21 @@ def _drop_stale_call_context(submitted, current):
         return "true" if text.lower() in {"true", "1", "yes", "on", "t", "y"} else text
 
     saved = servers(current)
-    for name, server in servers(submitted).items():
-        # Anything that isn't plainly off may grant once the engine expands it, such as ${VAR:-true}.
-        if (not isinstance(server, dict) or "send_call_context" not in server
-                or value(server).lower() in {"none", "", "false", "0", "no", "off", "f", "n"}):
+    found = servers(submitted)
+    for name, server in found.items():
+        if not isinstance(server, dict):
             continue
         original = saved.get(name)
-        if (not isinstance(original, dict) or value(original) != value(server)
-                or launch(original) != launch(server)):
-            del server["send_call_context"]
+        same_launch = isinstance(original, dict) and launch(original) == launch(server)
+        # Anything that isn't plainly off may grant once the engine expands it, such as ${VAR:-true}.
+        grants = value(server).lower() not in {"none", "", "false", "0", "no", "off", "f", "n"}
+        stale = set()
+        if grants and not (same_launch and value(original) == value(server)):
+            stale.add("send_call_context")
+        if server.get("speak_field") and not (same_launch and original.get("speak_field") == server["speak_field"]):
+            stale.add("speak_field")
+        if stale:  # a new mapping: servers sharing a YAML anchor are the same object
+            found[name] = {key: item for key, item in server.items() if key not in stale}
 
 
 def _save_editor_config(content, *, preserve_agent_text=False, form_save=False):

@@ -26,7 +26,29 @@ def _save(monkeypatch, saved, submitted, **options):
 ])
 def test_a_stale_form_cannot_restore_send_call_context(monkeypatch, saved):
     crm = _save(monkeypatch, saved, {"crm": {**SERVER, "enabled": False, "send_call_context": True}}, form_save=True)
-    assert crm == {**SERVER, "enabled": False}
+    kept = {**SERVER, "enabled": False}
+    if saved.get("crm", {}).get("command") != SERVER["command"]:
+        del kept["speak_field"]  # not this program's either
+    assert crm == kept
+
+
+@pytest.mark.parametrize("now", [None, "reply"])
+def test_a_stale_form_cannot_restore_speak_field(monkeypatch, now):
+    saved = {key: value for key, value in SERVER.items() if key != "speak_field"}
+    if now:
+        saved["speak_field"] = now
+    crm = _save(monkeypatch, {"crm": saved}, {"crm": {**SERVER, "enabled": False}}, form_save=True)
+    assert "speak_field" not in crm
+
+
+def test_dropping_one_grant_leaves_a_server_sharing_its_anchor(monkeypatch):
+    persisted = []
+    granted = {**SERVER, "send_call_context": True}
+    monkeypatch.setattr(config, "_read_merged_config_dict",
+                        lambda: {"mcp": {"servers": {"a": dict(SERVER), "b": dict(granted)}}})
+    monkeypatch.setattr(config, "persist_config_content", lambda text: persisted.append(yaml.safe_load(text)))
+    config._save_editor_config(yaml.safe_dump({"mcp": {"servers": {"a": granted, "b": granted}}}), form_save=True)
+    assert not persisted or persisted[0]["mcp"]["servers"] == {"a": SERVER, "b": granted}
 
 
 def test_a_form_keeps_a_current_grant(monkeypatch):
