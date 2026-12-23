@@ -11317,6 +11317,9 @@ class Engine:
             cap = 160
         if cap <= 0:
             cap = 160
+        limit = options.get("max_completion_tokens")
+        if isinstance(limit, int) and limit > 0:  # the pipeline's own limit, when tighter
+            cap = min(cap, limit)
         # Both keys: the adapter prefers max_completion_tokens when the pipeline sets it.
         options["max_tokens"] = options["max_completion_tokens"] = cap
         logger.warning("Reply claimed a saved message without a tool call; requesting it", call_id=call_id, tool=tool_name)

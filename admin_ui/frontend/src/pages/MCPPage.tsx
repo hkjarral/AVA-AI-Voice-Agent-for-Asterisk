@@ -116,7 +116,7 @@ const MCPPage = ({embedded=false}:{embedded?:boolean}) => {
     const servers: Record<string, any> = mcpConfig.servers || {};
 
     // A server deleted while its form was open counts as off.
-    const savedEnabled = (id = '') => servers[id] ? servers[id].enabled ?? true : false;
+    const savedEnabled = (id = '') => Object.prototype.hasOwnProperty.call(servers, id) ? servers[id]?.enabled ?? true : false;
 
     const updateMcp = (patch: any) => {
         setConfig({ ...config, mcp: { ...(config.mcp || {}), ...patch } });

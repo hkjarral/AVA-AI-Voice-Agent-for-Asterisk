@@ -19,6 +19,17 @@ function mcpSwitchedOn(saved: ConfigYaml['config'] | undefined, next: ConfigYaml
     };
 }
 
+/** config with the MCP on/off states the backend kept, except those changed since it was submitted. */
+function withKeptSwitches(config: ConfigYaml['config'], submitted: ConfigYaml['config'], kept: ConfigYaml['config']) {
+    if (!config.mcp) return config;
+    const own = (servers: any, id: string) => Object.prototype.hasOwnProperty.call(servers ?? {}, id) ? servers[id] : undefined;
+    const keep = (now: any, sent: any, got: any, unset: boolean) =>
+        now && sent && got && now.enabled === sent.enabled && now.enabled !== got.enabled ? {...now, enabled: got.enabled ?? unset} : now;
+    const mcp = keep(config.mcp, submitted.mcp, kept.mcp, false);
+    return {...config, mcp: {...mcp, ...(mcp.servers && {servers: Object.fromEntries(Object.entries(mcp.servers).map(([id, server]) =>
+        [id, keep(server, own(submitted.mcp?.servers, id), own(kept.mcp?.servers, id), true)]))})}};
+}
+
 export function useYamlSettings(onSaved: (data: SettingsResponse) => void | Promise<void>, validate?: (value: ConfigYaml['config']) => boolean) {
     const shown = useRef<ConfigYaml | undefined>(undefined);
     const accepted = useRef<ConfigYaml | undefined>(undefined);
@@ -39,8 +50,16 @@ export function useYamlSettings(onSaved: (data: SettingsResponse) => void | Prom
             await onSaved(response.data);
             return settingsSaveResult(response.data);
         },
-        // An edit made during the save builds on the submitted document, so keep comparing with that one.
-        acceptedValue: submitted => (shown.current === submitted && accepted.current) || submitted,
+        // An edit made during the save builds on the submitted document, so keep comparing with that one,
+        // but with the MCP switches the backend kept: the next save must see them as they are.
+        acceptedValue: submitted => {
+            const kept = accepted.current;
+            if (!kept) return submitted;
+            if (shown.current === submitted) return kept;
+            if (kept.yamlError) return submitted;
+            form.setValue(now => ({...now, config: withKeptSwitches(now.config, submitted.config, kept.config)}));
+            return {...submitted, config: withKeptSwitches(submitted.config, submitted.config, kept.config)};
+        },
     });
     shown.current = form.value;
     const setConfig = (config: ConfigYaml['config']) => form.setValue(previous => ({...previous, config}));
