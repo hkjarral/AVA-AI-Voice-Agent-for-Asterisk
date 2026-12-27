@@ -182,7 +182,7 @@ The core services are `ai_engine` and `admin_ui`; `local_ai_server` and
 
 ### v8.0.4 highlights
 
-- Accepted keypad digits count as caller activity. The inactivity timer rechecks for speech or keys before a timeout action.
+- On modular calls with `tools.keypad_input.enabled: true`, each accepted key resets the inactivity timer. Keypad input is off by default.
 - Admin preserves hidden MCP settings for an unchanged command and keeps revoked permissions off. Reload old Admin tabs before editing.
 - Local AI uses a matched Transformers and Hugging Face Hub pair. Rebuild with your original backend options.
 - See the [release notes](docs/releases/v8.0.4.md) for security changes and test coverage.
