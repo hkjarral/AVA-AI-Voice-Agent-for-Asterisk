@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Align the engine and Admin test client on MCP 2.4.0. Refresh the A2A client, settings and serialization dependencies, Admin multipart parser, and AVA Bot Slack and Socket.IO clients. Thanks to Dependabot for #1071 and #1072.
+
 - Update the Admin API dependency group, align engine aiohttp, Prometheus client and PyYAML pins, and raise the Admin google-auth floor to 2.63.7 (Dependabot #1058, compatible subset of #1062, and #1035). Retain strict cross-stack dependency checks and align the agent-evaluation PyYAML pin.
 - Specialize stateful linear PCM16 8 to 16 kHz interpolation while preserving first-frame and other conversion paths.
 - Avoid preparing provider per-frame DEBUG events when the effective logger level disables them; runtime logging changes remain effective.
