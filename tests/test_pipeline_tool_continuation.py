@@ -1859,3 +1859,46 @@ def test_farewell_match_respects_operator_markers_and_complete_words():
     assert not is_spoken_farewell("Byelaws apply.", "Adiós.", policy)
     assert not is_spoken_farewell("I heard you say bye.", "Adiós.", policy)
     assert not is_spoken_farewell("Bye for now?", "Adiós.", policy)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overlap", [True, False])
+@pytest.mark.parametrize("admitted", [True, False])
+async def test_hangup_tool_uses_its_own_farewell_when_stream_admitted_no_audio(monkeypatch, overlap, admitted):
+    from src.tools.telephony.hangup import HangupCallTool
+
+    class TTS(_TextTTS):
+        downstream_mode_override = "stream"
+
+        async def synthesize(self, call_id, text, options):
+            self.texts.append(text)
+            if admitted:
+                yield b"\x7f" * 160
+
+    class Overlap(_ScriptedLLM):
+        supports_streaming = True
+
+        async def generate_stream(self, call_id, transcript, context, options):
+            self._pending_tool_calls_by_call = {call_id: [_call("hangup_call", "end")]}
+            yield "Bye."
+
+    tts = TTS()
+    farewell = AsyncMock(return_value=True)
+    terminate = AsyncMock(return_value=True)
+    monkeypatch.setattr(Engine, "_play_pipeline_completion_farewell", farewell)
+    monkeypatch.setattr(Engine, "_terminate_call_after_audio", terminate)
+    llm = Overlap() if overlap else _ScriptedLLM(
+        LLMResponse(text="Bye.", tool_calls=[_call("hangup_call", "end")])
+    )
+    engine, session = await _run(
+        monkeypatch, llm, [HangupCallTool()], transcript="Thank you for your help. Goodbye.",
+        context_tools=["hangup_call"], tts=tts, tts_options={"streaming_overlap": overlap},
+        real_stream=True, settle=0.8,
+    )
+    try:
+        assert session.completion_action["next_step"] == "hangup"
+        assert len(_records(session, "hangup_call")) == 1
+        assert farewell.await_count == int(not admitted)
+        terminate.assert_awaited_once()
+    finally:
+        await engine._cleanup_call(CALL)
