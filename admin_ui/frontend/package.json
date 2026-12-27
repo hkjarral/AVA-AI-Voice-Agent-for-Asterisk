@@ -67,7 +67,7 @@
     },
     "overrides": {
         "dompurify": "$dompurify",
-        "postcss-selector-parser": "7.1.6",
+        "postcss-selector-parser": "7.1.8",
         "brace-expansion@^1.0.0": "1.1.21",
         "brace-expansion@^2.0.0": "2.1.7"
     }
