@@ -912,8 +912,13 @@ async def test_malformed_health_observation_publishes_error_without_losing_other
     for name in ("get_directory_health", "get_platform", "asterisk_status", "get_system_metrics"):
         monkeypatch.setattr(live_status.system_api, name, quick)
     try:
-        # Malformed data is an observation failure, not an unhandled producer exception.
+        # A refresh may return a partial snapshot while the health probe reads
+        # configuration in a worker thread. Test the published observation,
+        # independent of whether it finished inside the first refresh budget.
         await live_status.refresh_live_status()
+        pending = tuple(live_status._task_state().components.values())
+        if pending:
+            await asyncio.wait_for(asyncio.gather(*pending), timeout=5)
         snapshot = await hub.snapshot()
         assert snapshot["components"]["ai_engine"]["state"] == "error"
         assert snapshot["components"]["local_ai_server"]["state"] == "error"
