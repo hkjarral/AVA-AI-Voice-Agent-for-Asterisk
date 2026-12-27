@@ -7,8 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [8.0.4] - 2026-12-27
+
 ### Security
 
+- Update the Admin build’s PostCSS selector parser to 7.1.8 (#1077).
 - Update Local AI Transformers to 5.27.1 and Hugging Face Hub to 2.8.0 together (Dependabot #1032). Preserve Faster Whisper cache recovery, T-one downloads and MeloTTS inference. Rebuild Local AI with the same backend flags to receive the update.
 - Keep the ElevenLabs validation origin fixed when checking agent-scoped keys in the setup wizard.
 - Validate Admin destinations for Asterisk, Ollama, MCP, ElevenLabs and model downloads. Bind connectivity probes to the intended service and prevent credential forwarding through redirects.
@@ -18,22 +21,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Align the engine and Admin test client on MCP 2.4.0. Refresh the A2A client, settings and serialization dependencies, Admin multipart parser, and AVA Bot Slack and Socket.IO clients. Thanks to Dependabot for #1071 and #1072.
-
 - Update the Admin API dependency group, align engine aiohttp, Prometheus client and PyYAML pins, and raise the Admin google-auth floor to 2.63.7 (Dependabot #1058, compatible subset of #1062, and #1035). Retain strict cross-stack dependency checks and align the agent-evaluation PyYAML pin.
 - Specialize stateful linear PCM16 8 to 16 kHz interpolation while preserving first-frame and other conversion paths.
 - Avoid preparing provider per-frame DEBUG events when the effective logger level disables them; runtime logging changes remain effective.
 
 ### Fixed
 
-- Avoid a second farewell on modular calls when the same reply already started a closing and the hangup tool selected an ordinary disconnect. Keep routed handoff instructions and audio confirmation intact.
-- Keep MCP server settings the Admin form does not show (`speak_field`, `share_error_text`, `send_call_context`) when saving a command-based server. Changing its command, working directory or environment clears all three, so a new program gets caller data, speaks to callers word for word, or has its error text shared only after they are set again. An Admin form holding older settings cannot bring back one of them that was removed or changed since, or turn MCP or a server back on after it was turned off; a server deleted since comes back disabled. The raw YAML editor can still do all of these. After a save the form shows the settings that were kept. Reload Admin tabs opened before the upgrade before saving in them: they run the old form code and skip this check.
+- Avoid a second farewell on modular calls when the same reply already delivered a closing and the hangup tool selected an ordinary disconnect. Keep routed handoff instructions and audio confirmation intact (#1079).
+- Keep MCP server settings the Admin form does not show (`speak_field`, `share_error_text`, `send_call_context`) when saving a command-based server. Changing its command, working directory or environment clears all three, so a new program gets caller data, speaks to callers word for word, or has its error text shared only after they are set again. An Admin form holding older settings cannot bring back one of them that was removed or changed since, or turn MCP or a server back on after it was turned off; a server deleted since comes back disabled. The raw YAML editor can still do all of these. After a save the form shows the settings that were kept. Reload Admin tabs opened before the upgrade before saving in them: they run the old form code and skip this check. Thanks to @olliemaller for this fix and the four call fixes below (#976, #1075).
 - Re-check for caller activity after the no-input timer's transfer/hold lookups, including the last one before the timeout action, so a key press or speech during a lookup stops the pending check-in, transfer or hangup. A transfer or hold that starts during the last lookup no longer ends the timer for the rest of the call.
 - Read an MCP `speak_field` from a single JSON text block beside plain-text blocks, and keep a successful tool call from raising on a deeply nested block.
 - Count each accepted `tools.keypad_input` key as caller activity for the no-input watchdog.
 - Apply the `tools.message_recovery` `max_tokens` cap when the pipeline sets a higher `max_completion_tokens`, and use the default cap for zero or negative values.
 - Show disabled MCP servers accurately and keep both active and pending Faster Whisper models visible in the Admin menu across status updates. Thanks to @olliemaller for the report, fixes and tests (#1070).
 - Keep modular calls open when the model requests hangup during a direct question under automatic normal policy. Preserve explicit closing requests and operator overrides.
-- Re-arm the pipeline usage display deadline when the browser timer wakes early (#995).
+- Re-arm the pipeline usage display deadline when the browser timer wakes early (#995). Thanks to @olliemaller and @nemesistms for the readiness work behind the follow-up (#1067).
 - Age delayed pipeline status frames using a server monotonic interval; expire the browser proof across hub restarts and preserve compatibility with older servers (#995). Refresh the HTTP timing reference after a hub change with bounded retries so replacement-hub usage labels recover.
 
 ## [8.0.3] - 2026-12-21
@@ -4589,7 +4591,11 @@ Version 4.1 introduces **unified tool calling architecture** enabling AI agents 
 - **v4.0.0** (2025-10-29) - Modular pipeline architecture, production monitoring, golden baselines
 - **v3.0.0** (2025-09-16) - Modular pipeline architecture, file based playback
 
-[Unreleased]: https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/compare/v8.0.0...HEAD
+[Unreleased]: https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/compare/v8.0.4...HEAD
+[8.0.4]: https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/compare/v8.0.3...v8.0.4
+[8.0.3]: https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/compare/v8.0.2...v8.0.3
+[8.0.2]: https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/compare/v8.0.1...v8.0.2
+[8.0.1]: https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/compare/v8.0.0...v8.0.1
 [8.0.0]: https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/compare/v7.7.7...v8.0.0
 [7.6.1]: https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/compare/v7.6.0...v7.6.1
 [7.6.0]: https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/compare/v7.5.6...v7.6.0

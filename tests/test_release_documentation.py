@@ -45,9 +45,9 @@ def test_new_contributors_have_matching_profile_badges_and_credit():
         "Anandb71": ("pull/1005", "pull/1040"),
         "phloya": ("issues/979",),
         "olliemaller": ("pull/1029", "pull/1038", "pull/1047", "pull/1048", "pull/1051",
-                        "pull/1054", "pull/1055", "pull/1056"),
+                        "pull/1054", "pull/1055", "pull/1056", "pull/1070", "pull/976", "pull/1075"),
         "pcbeingused33": ("pull/1039", "pull/1060", "pull/1061", "pull/1064"),
-        "nemesistms": ("pull/1049", "pull/1055"),
+        "nemesistms": ("pull/1049", "pull/1055", "issues/995", "pull/1067"),
         "mohamed-younis-eg": ("issues/1052", "pull/1053"),
     }.items():
         entries = [line for line in credits.splitlines() if f'alt="{login}"' in line]
