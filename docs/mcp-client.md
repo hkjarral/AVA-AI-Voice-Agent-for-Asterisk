@@ -15,6 +15,6 @@ Checked on November 24, 2026 against AVA's protocol, the official MCP Python cli
 
 - **404 or 405.** Copy the full URL again, confirm the switch is enabled, and use the desktop client's MCP HTTP transport. Opening the URL in a browser address bar sends a GET request.
 - **401, 403 or missing tool.** Check the token row for expiry, suspension and revocation. Verify the token belongs to this installation and has both selected scopes. Use a desktop transport; AVA refuses requests with a browser Origin header. For a lost or incorrectly scoped token, revoke it and issue a replacement.
-- **Unsupported protocol version.** Check the client's protocol settings for `2025-11-25`. Use a compatible client if your version cannot select or negotiate it. AVA's interoperability test uses the official Python MCP SDK 2.3.0.
+- **Unsupported protocol version.** Check the client's protocol settings for `2025-11-25`. Use a compatible client if your version cannot select or negotiate it. AVA's interoperability test uses the official Python MCP SDK 2.4.0.
 
 [Create a Postman MCP request](https://learning.postman.com/docs/use/send-requests/protocols/mcp-requests/create) · [Run an MCP tool in Postman](https://learning.postman.com/docs/use/send-requests/protocols/mcp-requests/interact) · [Postman Local Vault](https://learning.postman.com/latest-v-12/docs/use/postman-vault/manage-vault-secrets)
