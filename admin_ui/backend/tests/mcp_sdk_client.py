@@ -11,7 +11,7 @@ from mcp.shared.exceptions import MCPError
 
 
 async def check():
-    assert version("mcp") == "2.3.0"
+    assert version("mcp") == "2.4.0"
     endpoint, token = json.load(sys.stdin)
     async with httpx.AsyncClient(headers={"Authorization":"Bearer "+token},trust_env=False) as http:
         async with streamable_http_client(endpoint,http_client=http) as (read,write):

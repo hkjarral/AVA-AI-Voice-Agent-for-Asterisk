@@ -487,7 +487,7 @@ async def test_pinned_sdk_socket_hello_ack_and_web_reply_over_isolated_loopback(
     from aiohttp.test_utils import TestServer
     from slack_sdk.web.async_client import AsyncWebClient
 
-    assert version("slack-sdk") == "3.46.0"
+    assert version("slack-sdk") == "3.53.0"
     for key in tuple(os.environ):
         if key.lower() in {"http_proxy", "https_proxy", "all_proxy"}:
             monkeypatch.delenv(key)
