@@ -1811,6 +1811,7 @@ async def test_one_spoken_closing_per_plain_hangup(monkeypatch, followup, stream
         terminate.assert_awaited_once()
         assert terminate.await_args.kwargs["expected_session"] is session
         assert not terminate.await_args.kwargs.get("audio_already_drained")
+        assert terminate.await_args.kwargs["audio_drain_confirmed"] is False
     finally:
         await engine._cleanup_call(CALL)
 
@@ -1900,5 +1901,35 @@ async def test_hangup_tool_uses_its_own_farewell_when_stream_admitted_no_audio(m
         assert len(_records(session, "hangup_call")) == 1
         assert farewell.await_count == int(not admitted)
         terminate.assert_awaited_once()
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+async def test_partial_file_synthesis_does_not_replace_the_tool_farewell(monkeypatch):
+    class BrokenTTS(_TextTTS):
+        downstream_mode_override = "file"
+
+        async def synthesize(self, call_id, text, options):
+            yield b"\x7f" * 160
+            raise RuntimeError("decoder stopped")
+
+    hangup = _Tool("hangup_call", {
+        "status": "success", "message": "Goodbye.", "will_hangup": True, "next_step": "hangup",
+    })
+    farewell = AsyncMock(return_value=True)
+    terminate = AsyncMock(return_value=True)
+    monkeypatch.setattr(Engine, "_play_pipeline_completion_farewell", farewell)
+    monkeypatch.setattr(Engine, "_terminate_call_after_audio", terminate)
+    engine, session = await _run(
+        monkeypatch, _ScriptedLLM(LLMResponse(text="Bye.", tool_calls=[_call("hangup_call", "end")])),
+        [hangup], transcript="Please end the call now.", context_tools=["hangup_call"],
+        tts=BrokenTTS(), settle=0.8,
+    )
+    try:
+        farewell.assert_awaited_once()
+        assert farewell.await_args.args[-1] == "Goodbye."
+        assert not engine.played
+        assert terminate.await_args.kwargs["audio_drain_confirmed"] is True
     finally:
         await engine._cleanup_call(CALL)

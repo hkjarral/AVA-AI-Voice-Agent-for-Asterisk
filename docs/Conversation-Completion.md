@@ -74,7 +74,10 @@ On modular pipelines, a single model reply can include both a spoken closing
 and a `hangup_call` request. For an ordinary disconnect, the engine drains the
 reply without repeating the tool farewell if audio started and the reply
 matches the farewell or begins with an Agent farewell marker. Questions and
-unrelated answers keep the tool farewell. A routed completion still plays the
+unrelated answers keep the tool farewell. If file synthesis fails partway
+through a closing, the engine discards the fragment and attempts the tool
+farewell. Reusing reply audio still waits for quiet, but Call History cannot
+confirm a dedicated farewell playback in that case. A routed completion plays the
 tool's instructions and checks for PBX playback completion before handoff.
 
 A bounded audio timeout can commit completion without confirmed audio drain. Call

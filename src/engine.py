@@ -22418,6 +22418,13 @@ class Engine:
                                 # If TTS fails but we have tools, continue to tools
                                 if not tool_calls:
                                     return
+                                # A failed synthesis may leave a fragment. Do not play it
+                                # ahead of the complete farewell or count it as a closing.
+                                if any(
+                                    tool_registry.canonicalize_tool_name(tc.get("name")) == "hangup_call"
+                                    for tc in tool_calls
+                                ):
+                                    tts_bytes.clear()
                             
                             if tts_bytes:
                                 try:
@@ -22536,8 +22543,11 @@ class Engine:
                             if (canonical == "hangup_call" and result.get("status") == "success"
                                     and result.get("next_step") == "hangup" and played_text
                                     and is_spoken_farewell(played_text, farewell, hangup_policy)):
+                                # Wait for quiet, but only a dedicated PlaybackFinished
+                                # event can attest to the entire farewell in Call History.
                                 await self._terminate_call_after_audio(
                                     call_id, reason=reason, call_outcome="agent_hangup", expected_session=session,
+                                    audio_drain_confirmed=False,
                                 )
                                 return
 
