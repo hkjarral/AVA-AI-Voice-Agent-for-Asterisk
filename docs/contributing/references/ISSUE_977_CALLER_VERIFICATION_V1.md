@@ -1,0 +1,85 @@
+# Core caller identity contract
+
+[Design and work sign-up on #977](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/977#issuecomment-8132194294) · [Core types](../../../src/core/caller_identity.py) · [Synthetic examples](../../../tests/test_caller_identity.py)
+
+**Contract only.** No live path imports this module. It adds no operator settings,
+PIN collection, profile storage, HTTP requests, consent or tool dispatch. Existing
+calls are unchanged. Do not configure a protected action on the assumption that
+this contract is already enforced.
+
+## Before dispatch
+
+Core must resolve the canonical tool, resource, arguments, tenant and Agent from
+trusted state. Check global disables, the Agent allowlist, resource permissions
+and any required consent independently. Model output, tool results, caller ID
+and MCP text cannot supply proof or set permissions. A number may locate a
+candidate. Missing or ambiguous profiles cannot unlock protected data.
+
+Create one fresh `CallScope` and `VerificationSession` per owning call and Agent.
+Keep them with the future `CallSession` owner under `SessionStore`. Serialize
+all operations on its event loop. Never copy, persist or restore them. Create a
+fresh immutable `AccessRequest` for each action. Keep its exact resolved
+arguments with the owner, outside the identity object. Even identical requests
+have distinct identities. Discard a superseded action and revoke its challenge
+before changing arguments, target or owner.
+
+| Inputs to `check` | Decision |
+| --- | --- |
+| Wrong owner, closed call, invalid policy or missing existing permission | DENY |
+| No verification rule at any level and ordinary permission granted | ALLOW |
+| Protected but disabled, no matching candidate, or conflicting requirements | DENY |
+| Permitted method and candidate without a matching live grant | VERIFY |
+| Permitted method and candidate with a matching live grant and fresh permission | ALLOW |
+
+Use the intersection of global, Agent and tool requirements. NONE adds no
+restriction. EITHER accepts PIN or EXTERNAL. PIN plus EXTERNAL denies both.
+For instance a PIN can identify a local preference profile. Reading a customer
+record can require EXTERNAL plus access to that specific record. Matching
+subject text across methods or tenants never links accounts. Invalid protected
+configuration must block the operation. Never replace a parsing error with the
+default public policy.
+
+## Challenge and lifetime
+
+1. Only VERIFY can start a challenge. `begin` replaces the previous grant or
+   challenge and returns an opaque, single-use ticket. Keep it inside Core.
+   The trusted verifier must independently check the proof and bind its result
+   to that attempt. Pass failure as `None`. Never pass the candidate as proof.
+2. `complete` requires the current ticket, original request, exact verified
+   tenant, opaque subject and method, unchanged policy and fresh permission.
+   A wrong result consumes the current attempt. A late reply for a different
+   ticket cannot disturb the new one. Success records identity only.
+3. Recompute permissions and call `check` after waits, immediately before
+   dispatch, before releasing private results and before writes. An ALLOW
+   result is a point-in-time decision. Action confirmation, consent, retry
+   safety and idempotency remain the operation owner's responsibility.
+4. Challenge timeout starts at issue. Grant lifetime starts at verification
+   and never slides. Both use monotonic seconds and expire on access at the
+   deadline. The future owner must also cancel timers, media and queued work
+   on timeout, and invoke `revoke()` on profile reset, cancellation or policy
+   changes. Call `close()` on transfer, handoff or termination. Start empty on
+   restart, even when identifiers repeat.
+5. Apply the same check to every execution route including retries, recovery,
+   native, HTTP, MCP and modular continuations. Deny unsupported protected
+   routes. Keep subject and action data out of logs and receipts. Suppressing
+   object representations does not make serialization safe.
+
+## Integration boundaries and credit
+
+Thanks to [Oliver Maller](https://github.com/olliemaller) for the shared
+verification proposal on [#977](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/977)
+and [Ishaan](https://github.com/ishaanxgupta) for the identity shape and PIN
+privacy discussion on [#1050](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/1050).
+Please claim one piece on #977 and confirm ownership before starting.
+
+- Maintainers coordinate the Core contract, future enforcement and external
+  verifier. Private keypad entry needs a separate media and recording review.
+- Keep #1050 independent. The later [memory adapter](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/997)
+  maps only a current verified identity using tenant, subject and the explicit
+  `pin` or `external` trust value. Never release waiting writes on a stale reply.
+  Propagate identity loss and preserve memory's separate consent and teardown rules.
+  No second verifier belongs in memory.
+
+Run `python -m pytest -q tests/test_caller_identity.py` for deterministic examples.
+Live verification, recording isolation and full dispatch enforcement still need
+separate implementation and qualification.
