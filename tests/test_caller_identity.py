@@ -117,11 +117,14 @@ def test_changed_action_even_same_fields_cannot_redeem_ticket(call, change):
     assert session.verified_identity is None
 
 
-@pytest.mark.parametrize("policy,permitted", [
-    (None, True), (VerificationPolicy(True, Requirement.PIN), True),
-    (PUBLIC, True), (PROTECTED, False),
+@pytest.mark.parametrize("policy,permitted,next_decision", [
+    (None, True, Decision.DENY),
+    (VerificationPolicy(True, Requirement.PIN), True, Decision.VERIFY),
+    (VerificationPolicy(True, Requirement.EXTERNAL), True, Decision.DENY),
+    (PUBLIC, True, Decision.ALLOW),
+    (PROTECTED, False, Decision.DENY),
 ])
-def test_permission_and_policy_changes_cancel_pending_action(call, policy, permitted):
+def test_permission_and_policy_changes_cancel_pending_action(call, policy, permitted, next_decision):
     session, request, _ = call
     ticket = session.begin(request, PROTECTED, permitted=True)
     assert not session.complete(ticket, request, PIN, policy, permitted=permitted)
@@ -129,6 +132,7 @@ def test_permission_and_policy_changes_cancel_pending_action(call, policy, permi
     assert session.check(request, policy, permitted=permitted) is Decision.DENY
     assert not session.complete(ticket, request, PIN, PROTECTED, permitted=True)
     assert session.verified_identity is None
+    assert session.check(replace(request), policy, permitted=permitted) is next_decision
 
 
 def test_stale_duplicate_and_revoked_results(call):

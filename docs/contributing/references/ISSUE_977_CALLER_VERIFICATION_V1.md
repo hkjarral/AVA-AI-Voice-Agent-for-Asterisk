@@ -26,10 +26,14 @@ before changing arguments, target or owner.
 | Inputs to `check` | Decision |
 | --- | --- |
 | Wrong owner, closed call, invalid policy or missing existing permission | DENY |
+| Same request with a pending challenge and a changed policy | DENY and revoke the challenge |
 | No verification rule at any level and ordinary permission granted | ALLOW |
 | Protected but disabled, no matching candidate, or conflicting requirements | DENY |
 | Permitted method and candidate without a matching live grant | VERIFY |
 | Permitted method and candidate with a matching live grant and fresh permission | ALLOW |
+
+After revocation, evaluate any new request from scratch under the current
+policy. A retry has no inherited permission or proof.
 
 Use the intersection of global, Agent and tool requirements. NONE adds no
 restriction. EITHER accepts PIN or EXTERNAL. PIN plus EXTERNAL denies both.
