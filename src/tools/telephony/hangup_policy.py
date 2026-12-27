@@ -314,6 +314,17 @@ def text_contains_marker(text: str, markers: Iterable[str]) -> bool:
     return False
 
 
+def is_spoken_farewell(reply: str, farewell: Any, policy: Dict[str, Any]) -> bool:
+    """Match the same utterance or an opening farewell, never a quoted marker mid-answer."""
+    text = _normalize_text(reply)
+    if not text or text_is_explicit_question(text):
+        return False
+    if isinstance(farewell, str) and text == _normalize_text(farewell):
+        return True
+    markers = policy["markers"]["assistant_farewell"]
+    return any(re.match(re.escape(_normalize_text(m)) + r"(?!\w)", text) for m in markers if m.strip())
+
+
 def text_contains_marker_word(text: str, markers: Iterable[str]) -> bool:
     t = _normalize_text(text)
     if not t:

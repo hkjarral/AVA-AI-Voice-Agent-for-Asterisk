@@ -70,6 +70,13 @@ wins over a configured default. An unknown, invalid or disallowed explicit choic
 falls back to hangup; it never substitutes another destination. The first accepted
 terminal request wins over duplicate or conflicting tool requests.
 
+On modular pipelines, a single model reply can include both a spoken closing
+and a `hangup_call` request. For an ordinary disconnect, the engine drains the
+reply without repeating the tool farewell if audio started and the reply
+matches the farewell or begins with an Agent farewell marker. Questions and
+unrelated answers keep the tool farewell. A routed completion still plays the
+tool's instructions and checks for PBX playback completion before handoff.
+
 A bounded audio timeout can commit completion without confirmed audio drain. Call
 History records that distinction. Caller hangup and existing transfers supersede
 completion. Silence timeouts and provider-start failure retain their independent
