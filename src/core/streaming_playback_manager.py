@@ -1374,6 +1374,7 @@ class StreamingPlaybackManager:
                 if self._should_stop_for_idle(call_id, stream_id, jitter_buffer):
                     break
                 if status == "finished":
+                    current["pacer_finished"] = True
                     break
                 info = self.active_streams.get(call_id) or {}
                 if remote_pacing and status == "sent":
@@ -4052,6 +4053,26 @@ class StreamingPlaybackManager:
                         error=str(e))
 
     
+    def stream_completion(self, call_id: str, stream_id: str) -> asyncio.Future:
+        """Observe one producer through cleanup. A successful abort is not a drain."""
+        done = asyncio.get_running_loop().create_future()
+        info = self.active_streams.get(call_id)
+        if not info or info.get("stream_id") != stream_id or not info.get("streaming_task"):
+            done.set_result(False)
+            return done
+
+        def finished(task):
+            if not done.done():
+                done.set_result(bool(
+                    not task.cancelled() and task.exception() is None
+                    and info.get("end_reason") == "end-of-stream"
+                    and info.get("pacer_finished") and info.get("output_finished")
+                    and not info.get("stop_requested") and not info.get("websocket_output_failed")
+                ))
+
+        info["streaming_task"].add_done_callback(finished)
+        return done
+
     async def stop_streaming_playback(self, call_id: str, *, drain: bool = False, drain_timeout: float = 120.0) -> bool:
         """Stop streaming playback for a call."""
         try:
@@ -4584,6 +4605,7 @@ class StreamingPlaybackManager:
 
             # Flush any remainder bytes as a final frame
             try:
+                tail_sent = True
                 rem = self.frame_remainders.get(call_id, b"") or b""
                 # Skip remainder flush when stream was interrupted (barge-in) — the
                 # caller spoke over the agent so sending leftover audio is wrong and
@@ -4619,7 +4641,7 @@ class StreamingPlaybackManager:
                         # the final frame boundary.
                         if len(rem) < frame_size:
                             rem = rem + (filler_byte * (frame_size - len(rem)))
-                        await self._send_audio_chunk(call_id, stream_id, rem[:frame_size], target_fmt=fmt, target_rate=sr)
+                        tail_sent = await self._send_audio_chunk(call_id, stream_id, rem[:frame_size], target_fmt=fmt, target_rate=sr)
                         # small pacing to let Asterisk play the last frame
                         cleanup_chunk_ms = int(
                             info.get("chunk_size_ms", self.chunk_size_ms)
@@ -4636,7 +4658,7 @@ class StreamingPlaybackManager:
                         ) else b"\x00"
                         if len(rem) < frame_size:
                             rem = rem + (filler_byte * (frame_size - len(rem)))
-                        await self._send_audio_chunk(call_id, stream_id, rem[:frame_size])
+                        tail_sent = await self._send_audio_chunk(call_id, stream_id, rem[:frame_size])
                 elif rem and barge_in_end:
                     self._decrement_buffered_bytes(call_id, len(rem))
                     logger.debug(
@@ -4646,6 +4668,7 @@ class StreamingPlaybackManager:
                         end_reason=end_reason,
                     )
             except Exception:
+                tail_sent = False
                 logger.debug("Remainder flush failed", call_id=call_id, stream_id=stream_id)
 
             if self.audio_transport == "websocket" and not current.get("stop_requested"):
@@ -4747,6 +4770,7 @@ class StreamingPlaybackManager:
             
             
             
+            current["output_finished"] = bool(tail_sent)
             logger.debug("Streaming cleanup completed",
                         call_id=call_id,
                         stream_id=stream_id)

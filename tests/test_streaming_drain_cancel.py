@@ -49,3 +49,20 @@ async def test_teardown_cancelling_waiter_and_stream_together_still_propagates()
     except asyncio.CancelledError:
         pass
     assert waiter.cancelled()
+
+
+async def test_stream_failure_cannot_be_mistaken_for_a_successful_drain():
+    manager, task = _manager_with_stream()
+    cancelled = manager.stream_completion("call", "stream")
+    task.cancel()
+    assert await asyncio.wait_for(cancelled, 1) is False
+
+    async def failed():
+        raise RuntimeError("transport failed")
+
+    manager.active_streams["call"] = {
+        "stream_id": "next", "streaming_task": asyncio.create_task(failed()),
+        "pacer_finished": True, "output_finished": True, "end_reason": "end-of-stream",
+    }
+    assert not await manager.stream_completion("call", "stream")
+    assert not await asyncio.wait_for(manager.stream_completion("call", "next"), 1)

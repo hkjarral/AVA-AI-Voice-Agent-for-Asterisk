@@ -10765,6 +10765,7 @@ class Engine:
         playback_type: str = "pipeline-tts",
         owner_check: Optional[Callable[[], bool]] = None,
         on_first_chunk: Optional[Callable[[], Awaitable[None]]] = None,
+        require_complete: bool = False,
     ) -> Optional[str]:
         """Synthesize one pipeline response onto the call-owned media stream.
 
@@ -10789,6 +10790,10 @@ class Engine:
                 raise _PipelinePlaybackInterrupted("The caller turn changed during stream startup")
             raise RuntimeError("start_streaming_playback returned no stream_id")
 
+        completion = (
+            self.streaming_playback_manager.stream_completion(call_id, stream_id)
+            if require_complete else None
+        )
         logger.info(
             "Pipeline tool continuation streaming started",
             call_id=call_id,
@@ -10817,6 +10822,8 @@ class Engine:
             )
             if not drained and owner_check is not None and not owner_check():
                 raise _PipelinePlaybackInterrupted("The caller turn changed during playback")
+            if completion is not None and (not drained or not completion.done() or not completion.result()):
+                return None
             logger.info(
                 "Pipeline tool continuation streaming completed",
                 call_id=call_id,
@@ -21464,6 +21471,7 @@ class Engine:
                     response_text = ""
                     tool_calls = []
                     reply_audio_started = False
+                    reply_stream_completion = None
                     _streaming_handled = False  # Set True when streaming overlap played audio + recorded history
                     _stream_retry = False
                     attempted_tool_call = False
@@ -21473,6 +21481,9 @@ class Engine:
                     from src.tools.registry import ToolRegistry
                     _spoken_tool_names = {str(n) for n in ((llm_options or {}).get("tools") or [])}
                     _spoken_tool_names |= {a for a, c in ToolRegistry.TOOL_ALIASES.items() if c in _spoken_tool_names}
+                    may_hangup = any(
+                        ToolRegistry.TOOL_ALIASES.get(n, n) == "hangup_call" for n in _spoken_tool_names
+                    )
 
                     def clean_stream_reply(text: str) -> str:
                         # Apply the same policy to whole replies generated after an overlap turn.
@@ -21754,6 +21765,9 @@ class Engine:
                                 await tts_stream_task
                                 tts_stream_task = None
 
+                            # Observe this stream before its sentinel can trigger cleanup.
+                            if first_tts_ts is not None and may_hangup:
+                                reply_stream_completion = self.streaming_playback_manager.stream_completion(call_id, stream_id)
                             # End-of-segment sentinel
                             await self._put_pipeline_stream_chunk(
                                 call_id, stream_id, stream_q, None
@@ -22242,9 +22256,10 @@ class Engine:
                             await self.session_store.upsert_call(session)
 
                         try:
-                            await self._stream_pipeline_tts_text(
+                            retry_stream = await self._stream_pipeline_tts_text(
                                 call_id, session, pipeline, response_text,
                                 owner_check=retry_current, on_first_chunk=record_retry_start,
+                                require_complete=may_hangup and bool(tool_calls),
                             )
                         except _PipelinePlaybackInterrupted:
                             return
@@ -22254,7 +22269,7 @@ class Engine:
                             return
                         if not retry_started or not retry_current():
                             return
-                        reply_audio_started = True
+                        reply_audio_started = bool(retry_stream)
                         _streaming_handled = True
                         recovery_stream_drained = True
 
@@ -22332,6 +22347,9 @@ class Engine:
                                         call_id, stream_id, stream_q, tts_chunk
                                     )
 
+                                # Observe this stream before its sentinel can trigger cleanup.
+                                if first_tts_ts is not None and may_hangup:
+                                    reply_stream_completion = self.streaming_playback_manager.stream_completion(call_id, stream_id)
                                 # End-of-segment sentinel
                                 await self._put_pipeline_stream_chunk(
                                     call_id, stream_id, stream_q, None
@@ -22378,6 +22396,7 @@ class Engine:
                                     if tts_bytes:
                                         tts_bytes = self._pipeline_audio_for_file_playback(pipeline.tts_options, bytes(tts_bytes))
                                         playback_id = await self.playback_manager.play_audio(call_id, tts_bytes, "pipeline-tts")
+                                        reply_stream_completion = None
                                         reply_audio_started = bool(playback_id)
                                 except Exception:
                                     logger.debug("Pipeline file-playback fallback failed", call_id=call_id, exc_info=True)
@@ -22535,14 +22554,19 @@ class Engine:
                                 return spoken.strip()
                             return ""
 
-                        async def finish_pipeline_hangup(result, canonical, reason, played_text, default=None):
+                        async def finish_pipeline_hangup(result, canonical, reason, played_text, default=None, completion=None):
                             # A model may return both a spoken closing and a different tool farewell.
                             # Only reuse this response for a confirmed ordinary disconnect. A routed
                             # completion still needs its instructions and PBX PlaybackFinished proof.
                             farewell = result.get("message", default)
-                            if (canonical == "hangup_call" and result.get("status") == "success"
-                                    and result.get("next_step") == "hangup" and played_text
-                                    and is_spoken_farewell(played_text, farewell, hangup_policy)):
+                            reuse = (canonical == "hangup_call" and result.get("status") == "success"
+                                     and result.get("next_step") == "hangup" and played_text
+                                     and is_spoken_farewell(played_text, farewell, hangup_policy))
+                            if reuse and completion is not None:
+                                # The duration estimate is not evidence of successful output.
+                                done, _ = await asyncio.wait([completion], timeout=3.0)
+                                reuse = bool(done and not completion.cancelled() and completion.result())
+                            if reuse:
                                 # Wait for quiet, but only a dedicated PlaybackFinished
                                 # event can attest to the entire farewell in Call History.
                                 await self._terminate_call_after_audio(
@@ -22658,6 +22682,7 @@ class Engine:
                             continuation_audio_started = False
 
                             async def play_reply(response_text: str) -> bool:
+                                nonlocal continuation_audio_started
                                 if not continuation_current("tool-continuation-tts"):
                                     return True
 
@@ -22690,14 +22715,16 @@ class Engine:
 
                                 if streaming:
                                     try:
-                                        await self._stream_pipeline_tts_text(
+                                        stream = await self._stream_pipeline_tts_text(
                                             call_id,
                                             session,
                                             pipeline,
                                             response_text,
                                             owner_check=lambda: continuation_current("tool-continuation-stream"),
                                             on_first_chunk=on_audio_start,
+                                            require_complete=any(n == "hangup_call" for _, n, _ in pending_calls),
                                         )
+                                        continuation_audio_started = continuation_audio_started and bool(stream)
                                     except _PipelinePlaybackInterrupted:
                                         logger.info(
                                             "Pipeline tool continuation interrupted",
@@ -22726,7 +22753,7 @@ class Engine:
                                         )
                                     if pid:
                                         await on_audio_start()
-                                        await self.playback_manager.wait_for_playback_end(
+                                        continuation_audio_started = await self.playback_manager.wait_for_playback_end(
                                             call_id,
                                             pid,
                                             timeout_sec=(len(audio) / 8000.0 + 3.0),
@@ -23161,7 +23188,7 @@ class Engine:
                                     if result.get("will_hangup"):
                                         await finish_pipeline_hangup(
                                             result, tool_registry.canonicalize_tool_name(name), "pipeline_hangup_call",
-                                            response_text if reply_audio_started else "",
+                                            response_text if reply_audio_started else "", completion=reply_stream_completion,
                                         )
                                         return
 
