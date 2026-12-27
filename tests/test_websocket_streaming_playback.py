@@ -234,13 +234,16 @@ async def test_complete_stream_waits_for_asterisk_boundary_before_cleanup(codec,
         target_encoding=codec, target_sample_rate=rate,
     )
     assert stream_id
+    completed = mgr.stream_completion("call", stream_id)
     task = mgr.active_streams["call"]["streaming_task"]
     try:
         await asyncio.wait_for(reached_finish.wait(), 3)
         assert "call" in mgr.active_streams
         assert not task.done()
+        assert not completed.done()
         release_finish.set()
         await asyncio.wait_for(task, 3)
+        assert await asyncio.wait_for(completed, 1) is True
         assert "call" not in mgr.active_streams
         assert server.send_audio.await_count >= 1
         server.finish_output.assert_awaited_once_with("call", 1)
@@ -314,9 +317,11 @@ async def test_stop_owns_single_flush_when_it_invalidates_a_blocked_writer(pacin
         "call", source, source_encoding="slin", source_sample_rate=8000,
     )
     info = mgr.active_streams["call"]
+    completed = mgr.stream_completion("call", info["stream_id"])
     try:
         await asyncio.wait_for(entered_send.wait(), 2)
         assert await asyncio.wait_for(mgr.stop_streaming_playback("call"), 2)
+        assert await asyncio.wait_for(completed, 1) is False
         server.abort_output.assert_awaited_once_with("call")
         server.finish_output.assert_not_awaited()
         assert "call" not in mgr.active_streams

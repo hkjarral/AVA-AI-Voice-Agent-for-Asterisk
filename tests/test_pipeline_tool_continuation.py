@@ -83,7 +83,7 @@ class _TextTTS(_ByteTTS):
 async def _run(
     monkeypatch, llm, tools, *, streaming=True, context_tools=ALLOWED, settle=0.3, verified=True,
     tts=None, tts_options=None, tools_cfg=None, transcript="My PIN is ready", play_result=None,
-    real_stream=False, drain_hook=None, filler=False, watchdog=None, legacy_transcript=False, guardrail=None,
+    real_stream=False, stream_completed=True, drain_hook=None, filler=False, watchdog=None, legacy_transcript=False, guardrail=None,
 ):
     engine = Engine(
         AppConfig(
@@ -122,7 +122,7 @@ async def _run(
     monkeypatch.setattr(engine, "_pipeline_tts_uses_streaming", lambda pipeline: streaming)
     spoken = []
 
-    async def stream_text(call_id, session, pipeline, text, *, owner_check=None, on_first_chunk=None):
+    async def stream_text(call_id, session, pipeline, text, *, owner_check=None, on_first_chunk=None, require_complete=False):
         if owner_check is not None:
             assert owner_check()
         spoken.append(text)
@@ -143,6 +143,12 @@ async def _run(
     if real_stream:
         manager = engine.streaming_playback_manager
 
+        def completion(call_id, stream_id):
+            status = asyncio.get_running_loop().create_future()
+            status.set_result(stream_completed)
+            return status
+
+        monkeypatch.setattr(manager, "stream_completion", completion)
         manager.test_reuse = []
         manager.test_queue = None
 
@@ -1778,4 +1784,188 @@ async def test_new_caller_input_retires_tools_disabled_hangup_retry(monkeypatch,
             assert "The current answer." in _assistant(session)
     finally:
         resume.set()
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("followup", [False, True])
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_one_spoken_closing_per_plain_hangup(monkeypatch, followup, streaming):
+    spoken = "Thanks for calling. Have a lovely evening!" if followup else "Bye."
+    second = "Thanks for calling. Goodbye!"
+    response = LLMResponse(text=spoken, tool_calls=[_call("hangup_call", "end")])
+    first = [LLMResponse(tool_calls=[_call("check_pin", "pin")])] if followup else []
+    hangup = _Tool("hangup_call", {
+        "status": "success", "message": second, "will_hangup": True, "next_step": "hangup",
+    })
+    farewell = AsyncMock(return_value=True)
+    terminate = AsyncMock(return_value=True)
+    monkeypatch.setattr(Engine, "_play_pipeline_completion_farewell", farewell)
+    monkeypatch.setattr(Engine, "_terminate_call_after_audio", terminate)
+    tts = _TextTTS()
+    tts.downstream_mode_override = "stream" if streaming else "file"
+    engine, session = await _run(
+        monkeypatch, _ScriptedLLM(*first, response), [_ok_pin(), hangup], streaming=streaming,
+        transcript="Thank you for your help. Goodbye.", context_tools=["check_pin", "hangup_call"], tts=tts,
+        real_stream=streaming, settle=0.8,
+    )
+    try:
+        assert hangup.calls == [{}]
+        assert tts.texts == [spoken]
+        assert _assistant(session) == [spoken]
+        farewell.assert_not_awaited()
+        terminate.assert_awaited_once()
+        assert terminate.await_args.kwargs["expected_session"] is session
+        assert not terminate.await_args.kwargs.get("audio_already_drained")
+        assert terminate.await_args.kwargs["audio_drain_confirmed"] is False
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply, destination, playback", [
+    ("Bye.", "survey", True),
+    ("Bye.", "hangup", False),
+    ("Done.", "hangup", True),
+    ("", "hangup", True),
+])
+async def test_tool_farewell_still_requires_confirmation(monkeypatch, reply, destination, playback):
+    # A failed file admission must not qualify merely because the text is in history.
+    hangup = _Tool("hangup_call", {
+        "status": "success", "message": "Stay on the line." if destination == "survey" else "Goodbye.",
+        "will_hangup": True, "next_step": destination,
+    })
+    farewell = AsyncMock(return_value=False)
+    terminate = AsyncMock(return_value=True)
+    monkeypatch.setattr(Engine, "_play_pipeline_completion_farewell", farewell)
+    monkeypatch.setattr(Engine, "_terminate_call_after_audio", terminate)
+    tts = _TextTTS()
+    tts.downstream_mode_override = "file"
+    engine, session = await _run(
+        monkeypatch, _ScriptedLLM(LLMResponse(text=reply, tool_calls=[_call("hangup_call", "end")])),
+        [hangup], transcript="Please end the call now.", context_tools=["hangup_call"], tts=tts,
+        play_result=None if playback else {"pipeline-tts": None}, settle=0.8,
+    )
+    try:
+        farewell.assert_awaited_once()
+        assert farewell.await_args.args[-1] == hangup.result["message"]
+        terminate.assert_awaited_once()
+        assert terminate.await_args.kwargs["audio_drain_confirmed"] is False
+        assert terminate.await_args.kwargs["audio_already_drained"] is True
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+def test_farewell_match_respects_operator_markers_and_complete_words():
+    from src.tools.telephony.hangup_policy import is_spoken_farewell, normalize_hangup_policy
+
+    policy = normalize_hangup_policy({"markers": {"assistant_farewell": ["Hasta luego", "Bye"]}})
+    assert is_spoken_farewell("Hasta luego, gracias.", "Adiós.", policy)
+    assert is_spoken_farewell("  ADIÓS. ", "Adiós.", policy)
+    assert not is_spoken_farewell("Thanks for calling.", "Adiós.", policy)
+    assert not is_spoken_farewell("Byelaws apply.", "Adiós.", policy)
+    assert not is_spoken_farewell("I heard you say bye.", "Adiós.", policy)
+    assert not is_spoken_farewell("Bye for now?", "Adiós.", policy)
+    default = normalize_hangup_policy({})
+    assert is_spoken_farewell("Take care.", "Bye.", default)
+    assert is_spoken_farewell("Thanks for calling our office.", "Bye.", default)
+    assert not is_spoken_farewell("Take care of the invoice.", "Bye.", default)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overlap", [True, False])
+@pytest.mark.parametrize("admitted", [True, False])
+async def test_hangup_tool_uses_its_own_farewell_when_stream_admitted_no_audio(monkeypatch, overlap, admitted):
+    from src.tools.telephony.hangup import HangupCallTool
+
+    class TTS(_TextTTS):
+        downstream_mode_override = "stream"
+
+        async def synthesize(self, call_id, text, options):
+            self.texts.append(text)
+            if admitted:
+                yield b"\x7f" * 160
+
+    class Overlap(_ScriptedLLM):
+        supports_streaming = True
+
+        async def generate_stream(self, call_id, transcript, context, options):
+            self._pending_tool_calls_by_call = {call_id: [_call("hangup_call", "end")]}
+            yield "Bye."
+
+    tts = TTS()
+    farewell = AsyncMock(return_value=True)
+    terminate = AsyncMock(return_value=True)
+    monkeypatch.setattr(Engine, "_play_pipeline_completion_farewell", farewell)
+    monkeypatch.setattr(Engine, "_terminate_call_after_audio", terminate)
+    llm = Overlap() if overlap else _ScriptedLLM(
+        LLMResponse(text="Bye.", tool_calls=[_call("hangup_call", "end")])
+    )
+    engine, session = await _run(
+        monkeypatch, llm, [HangupCallTool()], transcript="Thank you for your help. Goodbye.",
+        context_tools=["hangup_call"], tts=tts, tts_options={"streaming_overlap": overlap},
+        real_stream=True, settle=0.8,
+    )
+    try:
+        assert session.completion_action["next_step"] == "hangup"
+        assert len(_records(session, "hangup_call")) == 1
+        assert farewell.await_count == int(not admitted)
+        terminate.assert_awaited_once()
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+async def test_partial_file_synthesis_does_not_replace_the_tool_farewell(monkeypatch):
+    class BrokenTTS(_TextTTS):
+        downstream_mode_override = "file"
+
+        async def synthesize(self, call_id, text, options):
+            yield b"\x7f" * 160
+            raise RuntimeError("decoder stopped")
+
+    hangup = _Tool("hangup_call", {
+        "status": "success", "message": "Goodbye.", "will_hangup": True, "next_step": "hangup",
+    })
+    farewell = AsyncMock(return_value=True)
+    terminate = AsyncMock(return_value=True)
+    monkeypatch.setattr(Engine, "_play_pipeline_completion_farewell", farewell)
+    monkeypatch.setattr(Engine, "_terminate_call_after_audio", terminate)
+    engine, session = await _run(
+        monkeypatch, _ScriptedLLM(LLMResponse(text="Bye.", tool_calls=[_call("hangup_call", "end")])),
+        [hangup], transcript="Please end the call now.", context_tools=["hangup_call"],
+        tts=BrokenTTS(), settle=0.8,
+    )
+    try:
+        farewell.assert_awaited_once()
+        assert farewell.await_args.args[-1] == "Goodbye."
+        assert not engine.played
+        assert terminate.await_args.kwargs["audio_drain_confirmed"] is True
+    finally:
+        await engine._cleanup_call(CALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("followup", [False, True])
+async def test_incomplete_stream_cannot_replace_tool_farewell(monkeypatch, followup):
+    response = LLMResponse(text="Bye.", tool_calls=[_call("hangup_call", "end")])
+    first = [LLMResponse(tool_calls=[_call("check_pin", "pin")])] if followup else []
+    hangup = _Tool("hangup_call", {
+        "status": "success", "message": "Goodbye.", "will_hangup": True, "next_step": "hangup",
+    })
+    farewell = AsyncMock(return_value=True)
+    terminate = AsyncMock(return_value=True)
+    monkeypatch.setattr(Engine, "_play_pipeline_completion_farewell", farewell)
+    monkeypatch.setattr(Engine, "_terminate_call_after_audio", terminate)
+    engine, session = await _run(
+        monkeypatch, _ScriptedLLM(*first, response), [_ok_pin(), hangup], real_stream=True,
+        context_tools=["check_pin", "hangup_call"], transcript="Please end the call now.",
+        stream_completed=False, settle=0.8,
+    )
+    try:
+        farewell.assert_awaited_once()
+        assert farewell.await_args.args[-1] == "Goodbye."
+        terminate.assert_awaited_once()
+        assert terminate.await_args.kwargs["audio_drain_confirmed"] is True
+    finally:
         await engine._cleanup_call(CALL)
