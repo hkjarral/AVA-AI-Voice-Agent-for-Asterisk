@@ -398,6 +398,11 @@ class CallSession:
 
     caller_access: Optional["CallerAccess"] = field(default=None, init=False, repr=False, compare=False)
 
+    def revoke_caller_access(self) -> None:
+        """A reversible reservation invalidates proof but may return to this owner."""
+        if self.caller_access is not None:
+            self.caller_access.verification.revoke()
+
     def retire_caller_access(self) -> None:
         if self.caller_access is not None:
             self.caller_access.close()

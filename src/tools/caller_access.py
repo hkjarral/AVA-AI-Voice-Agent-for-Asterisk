@@ -77,16 +77,18 @@ class CallerAccess:
             raise AccessDenied
         return rule
 
-    def require_owner(self, owner):
+    def require_owner(self, owner, *, public_cancel=False):
         if owner is not self._owner() or owner.caller_access is not self:
             raise AccessDenied
         if (owner.tool_runtime_generation is not self._runtime
                 or owner.call_id != self.scope.call_id or self._agent != (owner.agent_slug, owner.context_name)
                 or owner.cleanup_in_progress or owner.cleanup_completed
-                or owner.handoff_action_id or getattr(owner, "transfer_active", False)
-                or owner.pending_deferred_transfer or owner.transfer_destination
                 or owner.resamplers is None):
             self.close()
+            raise AccessDenied
+        if (owner.handoff_action_id or getattr(owner, "transfer_active", False)
+                or owner.transfer_destination or (owner.pending_deferred_transfer and not public_cancel)):
+            self.verification.revoke()
             raise AccessDenied
 
     async def confirm(self, candidate):
@@ -176,7 +178,9 @@ class _Invocation:
 
     def check(self):
         try:
-            self.access.require_owner(self.owner)
+            self.access.require_owner(
+                self.owner, public_cancel=self.name == "cancel_transfer" and not self.protected,
+            )
             if (self.finished or self.owner.tool_runtime_registry is not self.registry
                     or self.name not in self.access.allowed_tools
                     or self.registry.get(self.name) is not self.tool
@@ -207,7 +211,10 @@ async def dispatch(tool, parameters, context, name):
     """Run the original path for unconfigured calls. Fail closed on invalid bindings."""
     owner = getattr(context, "expected_session", None)
     try:
-        if owner is None and getattr(context, "session_store", None) is not None:
+        # Standalone adapters may have no session lookup. A real store must
+        # resolve the owner and cannot lend its binding to an unpinned context.
+        store = getattr(context, "session_store", None)
+        if owner is None and callable(getattr(store, "get_by_call_id", None)):
             owner = await context.get_session()
         access = _binding(owner)
     except Exception:

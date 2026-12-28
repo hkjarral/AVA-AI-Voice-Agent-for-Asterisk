@@ -2,10 +2,11 @@
 
 [Design and work sign-up on #977](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/977#issuecomment-8132194294) · [Core types](../../../src/core/caller_identity.py) · [Synthetic examples](../../../tests/test_caller_identity.py)
 
-**Contract only.** No live path imports this module. It adds no operator settings,
-PIN collection, profile storage, HTTP requests, consent or tool dispatch. Existing
-calls are unchanged. Do not configure a protected action on the assumption that
-this contract is already enforced.
+**Disabled by default.** Core now uses this contract in the
+[tool dispatch guard](CALLER_ACCESS_DISPATCH.md). Tests supply a trusted
+policy factory. Existing installations have no operator settings, PIN
+collection, profile storage or live verifier here. Do not rely on this
+contract alone to protect a deployed action.
 
 ## Before dispatch
 
@@ -16,7 +17,7 @@ and MCP text cannot supply proof or set permissions. A number may locate a
 candidate. Missing or ambiguous profiles cannot unlock protected data.
 
 Create one fresh `CallScope` and `VerificationSession` per owning call and Agent.
-Keep them with the future `CallSession` owner under `SessionStore`. Serialize
+Keep them with the `CallSession` owner under `SessionStore`. Serialize
 all operations on its event loop. Never copy, persist or restore them. Create a
 fresh immutable `AccessRequest` for each action. Keep its exact resolved
 arguments with the owner, outside the identity object. Even identical requests
@@ -76,7 +77,7 @@ and [Ishaan](https://github.com/ishaanxgupta) for the identity shape and PIN
 privacy discussion on [#1050](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/1050).
 Please claim one piece on #977 and confirm ownership before starting.
 
-- Maintainers coordinate the Core contract, future enforcement and external
+- Maintainers coordinate the Core contract, dispatch enforcement and external
   verifier. Private keypad entry needs a separate media and recording review.
 - Keep #1050 independent. The later [memory adapter](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/997)
   maps only a current verified identity using tenant, subject and the explicit
@@ -85,5 +86,5 @@ Please claim one piece on #977 and confirm ownership before starting.
   No second verifier belongs in memory.
 
 Run `python -m pytest -q tests/test_caller_identity.py` for deterministic examples.
-Live verification, recording isolation and full dispatch enforcement still need
+Live verification, recording isolation and additional native effects still need
 separate implementation and qualification.

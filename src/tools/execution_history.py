@@ -565,7 +565,12 @@ async def record_in_call_tool_result(
         from src.tools.caller_access import CallerAccess
         access = getattr(expected_session, "caller_access", None)
         denied = isinstance(result, dict) and result.get("error_code") == "access_denied"
-        private = isinstance(access, CallerAccess) and access.protected_invocation(tool_call_id)
+        # Cancellation can precede the replay claim, even during session lookup.
+        # Treat failed attempts on a bound call as private without burning their IDs.
+        private = isinstance(access, CallerAccess) and (
+            access.protected_invocation(tool_call_id)
+            or normalize_tool_terminal_status(result, tool_name) == "failure"
+        )
         if private or denied:
             # Keep the terminal fact without storing arguments, targets or private responses.
             parameters = {}

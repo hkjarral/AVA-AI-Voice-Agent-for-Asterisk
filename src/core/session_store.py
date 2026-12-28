@@ -522,7 +522,7 @@ class SessionStore:
                     session.pending_deferred_transfer = {**pending, **action}
                     return "updated"
                 return "duplicate" if same else "conflict"
-            session.retire_caller_access()
+            session.revoke_caller_access()
             session.pending_deferred_transfer = dict(action)
             return "armed"
 
@@ -583,7 +583,7 @@ class SessionStore:
                 return False
             for name, value in changes.items():
                 setattr(session, name, value)
-            session.retire_caller_access()
+            session.revoke_caller_access()
             session.handoff_action_id = action_id
             return True
 

@@ -56,7 +56,7 @@ class Call:
         generation = ToolRuntimeGeneration(1, {}, self.registry, "test", "now", lambda owner: CallerAccess(
             owner, tenant="synthetic", resolve=self.resolve, is_current=self.fresh,
             ttl_seconds=30, challenge_seconds=5,
-            allowed_tools=frozenset({"lamp", "lookup", "update_call_metadata", "blind_transfer"}),
+            allowed_tools=frozenset({"lamp", "lookup", "update_call_metadata", "blind_transfer", "cancel_transfer"}),
         ))
         self.owner.tool_runtime_generation = generation
         bind_caller_access(self.owner, generation)
@@ -386,7 +386,12 @@ async def test_engine_only_binds_a_trusted_factory_per_call():
     )
     first = CallSession("one", "one", agent_slug="operator")
     second = CallSession("two", "two", agent_slug="operator")
+    first.agent_slug = None
+    engine._resolve_session_tool_runtime(first, final_agent=False)
+    assert first.caller_access is None
+    first.agent_slug = "operator"
     engine._resolve_session_tool_runtime(first)
+    assert first.caller_access.scope.agent == "operator"
     engine._resolve_session_tool_runtime(second)
     assert first.caller_access.scope.call_id == "one"
     assert second.caller_access.scope.call_id == "two"
@@ -411,3 +416,83 @@ async def test_private_or_denied_calls_do_not_persist_arguments_or_results(call,
     assert record["status"] == ("success" if verified else "failure")
     assert "private" not in repr(record)
     assert args["query"] == "private input"
+
+
+@pytest.mark.parametrize("handoff", [True, False])
+async def test_recovered_owner_requires_new_proof(call, handoff):
+    from src.tools.telephony.cancel_transfer import CancelTransferTool
+
+    cancel = CancelTransferTool()
+    call.registry.register_instance(cancel)
+    call.verify()
+    if handoff:
+        assert await call.store.claim_dialplan_handoff(call.owner, {}, "action")
+    else:
+        assert await call.store.store_deferred_transfer(call.owner, {"id": "action", "kind": "transfer"}) == "armed"
+    assert call.session.verified_identity is None
+    assert (await call.run())["status"] == "blocked"
+    assert (await execute_in_call_tool(cancel, {}, call.context, "cancel_transfer"))["status"] == "blocked"
+    call.rule = ToolAccess("phone", True, VerificationPolicy())
+    assert (await call.run())["status"] == "blocked"
+    result = await execute_in_call_tool(cancel, {}, call.context, "cancel_transfer")
+    if handoff:
+        assert result["status"] == "blocked"
+        assert await call.store.restore_dialplan_handoff(call.owner, {}, "action")
+    else:
+        assert result["status"] == "success"
+        assert call.owner.pending_deferred_transfer is None
+    call.rule = ToolAccess("lamp", True, PIN, PERSON)
+    assert (await call.run())["status"] == "blocked"
+    call.verify()
+    assert (await call.run())["status"] == "success"
+    call.manager.call_tool.assert_awaited_once()
+
+
+@pytest.mark.parametrize("wait_at", ["lock", "authority", "suppressed_cancel"])
+async def test_stdio_deadline_precedes_write(wait_at):
+    client = MCPStdioClient(server_id="local", command=[], env={}, cwd=None)
+    client._proc = SimpleNamespace(returncode=None, stdin=Mock(drain=AsyncMock()))
+
+    async def guard():
+        try:
+            await asyncio.sleep(0.1)
+        except asyncio.CancelledError:
+            if wait_at != "suppressed_cancel":
+                raise
+
+    if wait_at == "lock":
+        await client._write_lock.acquire()
+        asyncio.get_running_loop().call_later(0.1, client._write_lock.release)
+    with pytest.raises(TimeoutError):
+        await client.call_tool(name="lamp", arguments={}, timeout_ms=10, check_access=guard)
+    client._proc.stdin.write.assert_not_called()
+    assert not client._pending
+
+
+async def test_cancelled_before_claim_redacts_history_without_consuming_invocation(call):
+    from src.tools.execution_history import record_in_call_tool_result
+
+    entered = asyncio.Event()
+
+    async def wait_for_authority(_):
+        entered.set()
+        await asyncio.Future()
+
+    call.fresh.side_effect = wait_for_authority
+    call.verify()
+    args = {"query": "private input"}
+    pending = asyncio.create_task(call.run(args))
+    await asyncio.wait_for(entered.wait(), 1)
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    record = await record_in_call_tool_result(
+        session_store=call.store, call_id="sample", expected_session=call.owner,
+        tool_call_id="event-a", tool_name="lamp", parameters=args,
+        result={"status": "cancelled", "message": "private detail"},
+    )
+    assert record["status"] == "failure"
+    assert "private" not in repr(record)
+    call.manager.call_tool.assert_not_called()
+    call.fresh.side_effect = None
+    assert (await call.run(args))["status"] == "success"

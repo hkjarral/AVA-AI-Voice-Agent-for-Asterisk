@@ -48,9 +48,12 @@ new ID or replace a durable application-specific journal.
 | --- | --- |
 | Native metadata correction | Verify local permission and grant again inside the session-store lock before mutation. |
 | In-call HTTP | Recheck before summary generation and sending. Suppress protected payload traces and disable redirects. |
-| MCP | Recheck after context preparation. For stdio check under the write lock. For Streamable HTTP check after discovery and before the tool POST. Enforce device scope on the server too. |
+| MCP | Recheck after context preparation. For stdio the deadline includes the write lock and final check. For Streamable HTTP check after discovery and before the tool POST. Enforce device scope on the server too. |
 | Result | Revalidate before returning a protected response from dispatch. A stale result becomes a generic denial. |
 | Pre-call, automatic email and post-call jobs | Never borrow live proof. Protected jobs are refused. |
+
+On a bound call, history omits arguments, targets and messages for protected
+invocations and all failures, including cancellation before authorization.
 
 Other native tools remain available under their existing public permissions.
 A protected tool without an explicit effect check is refused. Before opting a
@@ -58,8 +61,10 @@ new tool in, add checks after preparation and at each commit point, cover
 cancellation and uncertain completion, and test that denial causes zero writes.
 Do not hold the shared session-store lock across network waits.
 
-Call replacement, handoff and cleanup retire proof. A transfer request revokes
-the current grant. A fresh call starts empty. Never restore proof from history,
+Call replacement, handoff and cleanup retire proof. Reservations revoke the
+current grant immediately. A public `cancel_transfer` can still cancel an
+uncommitted transfer. After cancellation or a confirmed handoff rejection
+the same owner can verify again. A fresh call starts empty. Never restore proof from history,
 backups or transcripts. Future live integration must also cancel private media
 and pending memory operations, handle late digits and prevent private data from
 reaching speech, recordings, history and diagnostics after access loss.

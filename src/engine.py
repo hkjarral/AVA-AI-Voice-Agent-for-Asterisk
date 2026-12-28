@@ -8692,7 +8692,7 @@ class Engine:
                     session.oneshot_tools = frozen_oneshot["agent_tools"]
                     session.oneshot_tool_configs = frozen_oneshot["agent_tool_configs"]
                     session.oneshot_hangup_policy = frozen_oneshot["agent_hangup_policy"]
-                self._resolve_session_tool_runtime(session)
+                self._resolve_session_tool_runtime(session, final_agent=False)
                 session.is_outbound = bool(is_outbound)
                 from .core.oneshot_admission import text_overrides as oneshot_text
                 if oneshot:
@@ -24621,9 +24621,9 @@ class Engine:
         self,
         session: CallSession,
         context_config: Optional[Any] = None,
-        *, knowledge_folders=(),
+        *, knowledge_folders=(), final_agent: bool = True,
     ) -> None:
-        """Bind one generation + one agent policy to a call exactly once."""
+        """Pin the runtime early, then bind caller access only after Agent selection."""
         if getattr(session, "routing_method", None) == "system_phone":
             return
         generation = getattr(session, "tool_runtime_generation", None)
@@ -24727,8 +24727,9 @@ class Engine:
         session.hangup_marker_policy = dict(session.tool_policy["hangup_markers"])
         self._overlay_vicidial_tool_runtime(session)
         # Trusted code only. Model input, metadata and raw config cannot supply a factory.
-        from src.tools.caller_access import bind_caller_access
-        bind_caller_access(session, generation)
+        if final_agent:
+            from src.tools.caller_access import bind_caller_access
+            bind_caller_access(session, generation)
         stale_resource_keys = {
             scope: list(keys)
             for scope, keys in effective.stale_resource_keys.items()
