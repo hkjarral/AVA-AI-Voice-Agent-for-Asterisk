@@ -542,6 +542,12 @@ async def test_journal_contract(journal):
     assert not await journal.begin(approved("foreign", "scope-b", replaces="old"))
     assert not await journal.withdraw("scope-b", "old") and not await journal.withdraw("scope-a", "unknown")
     assert not await journal.confirm_erased("old")
+    assert not await journal.abort_activation("scope-a", "old")
+    assert await journal.begin(approved("cancelled"))
+    assert not await journal.abort_activation("scope-b", "cancelled")
+    assert await journal.abort_activation("scope-a", "cancelled")
+    assert not await journal.activate("cancelled", still_approved)
+    assert await journal.confirm_erased("cancelled")
 
     assert await journal.begin(approved("blocked", replaces="old"))
     assert not await journal.activate("blocked", no_longer_approved) and await journal.active("scope-a") == {"old": "digest-old"}
@@ -565,6 +571,31 @@ async def test_journal_does_not_certify_erasure_while_a_save_is_unresolved(journ
     assert await journal.confirm_erased("lost")
 
 
+async def _confirm_delete(provider, scope, note_id):
+    async with asyncio.timeout(5):
+        while True:
+            confirmed = await provider.delete(scope, note_id)
+            if confirmed is True:
+                return
+            assert confirmed is False
+            await asyncio.sleep(0.02)
+
+
+async def test_delayed_deletion_confirmation(world, monkeypatch):
+    delete = world.provider.delete
+    attempts = 0
+
+    async def delayed(scope, note_id):
+        nonlocal attempts
+        attempts += 1
+        return attempts > 1 and await delete(scope, note_id)
+
+    monkeypatch.setattr(world.provider, "delete", delayed)
+    await world.provider.save("scope-a", Note("one", EMAIL))
+    await _confirm_delete(world.provider, "scope-a", "one")
+    assert attempts == 2 and not world.provider.texts()
+
+
 async def test_provider_contract(provider):
     assert isinstance(provider, MemoryProvider)
     await provider.save("scope-a", Note("one", EMAIL))
@@ -578,8 +609,10 @@ async def test_provider_contract(provider):
                 break
             await asyncio.sleep(0.02)
     assert await provider.search("scope-a", "reminders", 0) == []
-    assert await provider.delete("scope-b", "one") and await provider.search("scope-a", "reminders", 5) == [Note("one", EMAIL)]
-    assert await provider.delete("scope-a", "one") and await provider.search("scope-a", "reminders", 5) == []
+    await _confirm_delete(provider, "scope-b", "one")
+    assert await provider.search("scope-a", "reminders", 5) == [Note("one", EMAIL)]
+    await _confirm_delete(provider, "scope-a", "one")
+    assert await provider.search("scope-a", "reminders", 5) == []
 
 
 @pytest.mark.parametrize("seed", range(int(os.getenv("CALLER_MEMORY_SEEDS", "25"))))
@@ -597,8 +630,9 @@ async def test_random_schedules_never_leak_or_revive_a_note(world, seed):
             try:
                 heard = (await session.recall("notes", 50)).untrusted_notes
                 violations.extend(note for note in heard if not note.text.startswith(f"{person.tenant} {person.subject} ") or note.note_id in already_withdrawn)
-                action = rng.choice(("save", "save", "replace", "withdraw", "handoff", "cancel"))
-                if action == "withdraw" and heard:
+                choices = ("save", "save", "handoff", "cancel")
+                action = rng.choice(choices + ("replace", "withdraw") if heard else choices)
+                if action == "withdraw":
                     target = rng.choice(heard).note_id
                     await session.withdraw(target)
                     withdrawn.add(target)
@@ -610,6 +644,8 @@ async def test_random_schedules_never_leak_or_revive_a_note(world, seed):
                     if rng.random() < 0.3:
                         session.cancel()
                     await saving
+                elif action == "cancel":
+                    session.cancel()
                 elif action == "handoff":
                     session.handoff(rng.choice(("booking", "support")))
                     await session.verified(person)
@@ -723,3 +759,53 @@ async def test_provider_contract_allows_indexing_lag(world, monkeypatch):
 
     monkeypatch.setattr(world.provider, "search", delayed)
     await test_provider_contract(world.provider)
+
+
+@pytest.mark.parametrize("step", ["journal.begin", "provider.save", "journal.activate"])
+async def test_end_only_finishes_the_admitted_save_during_enrollment(world, step):
+    session = world.call()
+    assert await world.approve(session, EMAIL) is Outcome.VERIFY_FIRST
+    assert await world.approve(session, MORNING) is Outcome.VERIFY_FIRST
+    enrolling = await world.paused_at(step, session.verified(ANA))
+    session.end()
+    world.steps.release(step)
+    assert await enrolling == (Outcome.SAVED, Outcome.DROPPED)
+    assert world.provider.texts() == [EMAIL]
+    assert len(world.journal.notes) == 1
+
+
+@pytest.mark.parametrize("replacing", [True, False])
+async def test_task_cancel_during_activation_abandons_only_pending_save(world, replacing):
+    session = await world.verified()
+    old = await world.saved(session, EMAIL) if replacing else None
+    saving = await world.paused_at("journal.activate", world.approve(session, MORNING, replaces=old))
+    session.cancel()
+    saving.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await saving
+    assert world.provider.texts() == ([EMAIL] if replacing else [])
+    assert await texts(session) == ([EMAIL] if replacing else [])
+    assert not world.journal.unresolved
+
+
+async def test_cancel_after_activation_commit_keeps_active_replacement(world, monkeypatch):
+    session = await world.verified()
+    old = await world.saved(session, EMAIL)
+    activate = world.journal.activate
+
+    async def lost_reply(note_id, check):
+        assert await activate(note_id, check)
+        session.cancel()
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(world.journal, "activate", lost_reply)
+    with pytest.raises(asyncio.CancelledError):
+        await world.approve(session, MORNING, replaces=old)
+    assert await texts(session) == [MORNING]
+    assert world.journal.state[old] == "withdrawn"
+
+
+def test_questioning_consent_and_invalid_note_encoding():
+    for question in ("Yes？", "Yes؟", "Yes⁇", "Yes‽"):
+        assert english_answer(question) is Answer.UNCLEAR
+    assert clean_note("Invalid \ud800 note") is None

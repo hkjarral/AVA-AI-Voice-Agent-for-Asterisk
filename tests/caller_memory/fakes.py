@@ -102,6 +102,15 @@ class FakeJournal:
             self.state[note.replaces] = "withdrawn"
         return True
 
+    async def abort_activation(self, scope: str, note_id: str) -> bool:
+        await self.steps.reach("journal.abort_activation")
+        note = self.notes.get(note_id)
+        if not note or note.scope != scope or self.state[note_id] != "pending":
+            return False
+        self.state[note_id] = "withdrawn"
+        self.unresolved.discard(note_id)
+        return True
+
     async def reject(self, note_id: str) -> None:
         await self.steps.reach("journal.reject")
         self.unresolved.discard(note_id)

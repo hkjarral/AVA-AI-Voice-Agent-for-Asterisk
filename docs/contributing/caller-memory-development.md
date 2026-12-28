@@ -8,7 +8,7 @@ Caller memory lets a caller approve a short note on one call and have an authori
 | --- | --- |
 | Caller verification, tenant isolation, consent, Agent permissions and the note journal | Storing, searching and deleting notes under an opaque scope |
 
-A provider never receives a phone number, customer ID, tenant name or Agent name. The scope is a keyed hash of the tenant, the trust level and the verified subject. PIN and external identities for the same person therefore have separate scopes and are never merged.
+AVA omits phone numbers, customer IDs, tenant names and Agent names from provider identity metadata. Approved note text and search queries may still contain identifiers. Treat both as private. The note filter is not a general redactor. The scope is a keyed hash of the tenant, the trust level and the verified subject. PIN and external identities for the same person therefore have separate scopes and are never merged.
 
 ## One session per call
 
@@ -20,7 +20,7 @@ A provider never receives a phone number, customer ID, tenant name or Agent name
 | `drop_identity()` | Verification | Clears the identity and unsaved work. Use on identity loss or replacement. Preserve approved notes during initial enrollment. |
 | `handoff(agent)` | Engine | Clears the identity and unsaved work, even if the call returns to the same Agent. |
 | `cancel()` | Engine | Abandons unsaved work and keeps the identity. |
-| `end()` | Engine | Discard approvals waiting for identity. Saves already admitted with consent and identity may finish after normal hangup. |
+| `end()` | Engine | Discard queued approvals, including those awaiting their turn after verification. Only saves that already entered journal.begin with consent and identity may finish after normal hangup. |
 | `propose(text, replaces)` | Tool | Returns the exact text to read back. A replacement includes the old text and needs delete permission. |
 | `read_back_finished(reference, turn_index)` | Engine | Records that AVA finished speaking that exact note. |
 | `answer(turn)` | Engine | Handles the caller's next turn. |
@@ -48,6 +48,12 @@ of the same current identity. Never infer failed activation from a lost reply.
   `dropped` ends local access. Keep the write unresolved even if deletion succeeds.
   A durable journal must settle late writes and repeat deletion before confirming erasure.
 
+- Once a save returns `pending`, the journal owns reconciliation. Session
+  cancellation cannot retract that provider request. Keep it hidden and
+  reconcile against current authorization, consent and retirement before any
+  activation. If a replacement committed but its reply was lost, the journal
+  must finish erasing the withdrawn original.
+
 ## Implement a provider
 
 Satisfy `MemoryProvider` in `src/caller_memory/base.py`. Every method is async. The session limits how long each call may take.
@@ -68,6 +74,7 @@ Deleting a whole profile is an administrative action and is deliberately not par
 | --- | --- |
 | `begin(note)` | Record a pending note. Return `False` if the note it replaces is not active in the same scope. |
 | `activate(note_id, still_approved)` | In one transaction, call `still_approved()` immediately before the switch. If it returns `True` and neither note has changed, activate the pending note and withdraw the note it replaces. Otherwise withdraw the new note, keep the old one and return `False`. |
+| `abort_activation(scope, note_id)` | After provider acknowledgement, atomically withdraw only a pending note in the same scope. Return true only if this transition won. Never delete a committed replacement on a lost activation reply. |
 | `reject(note_id)` | Close a note that was definitely not stored. |
 | `withdraw(scope, note_id)` | Permanently hide a pending or active note. Return `False` for an unknown note or another scope. |
 | `active(scope)` | Return the digest of each active note by ID. |
@@ -75,7 +82,7 @@ Deleting a whole profile is an administrative action and is deliberately not par
 
 ## Run the contract
 
-The search fixture allows up to five seconds for test indexing. Use a synthetic indexing barrier in adapters that require longer. A result belonging to another subject must never appear, even during indexing.
+The provider fixture allows up to five seconds each for indexing and deletion confirmation. Use a synthetic indexing barrier in adapters that require longer. A result belonging to another subject must never appear, even during indexing.
 
 Add your implementation to the `provider` or `journal` fixture in `tests/caller_memory/test_caller_memory_contract.py`, keep the fakes, and run:
 

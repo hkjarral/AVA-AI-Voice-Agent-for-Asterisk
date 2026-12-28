@@ -191,7 +191,9 @@ class CallerMemorySession:
         return proposal.epoch == self._pending_epoch and self._allowed("write", *(["delete"] if proposal.replaces else []))
 
     async def _save(self, proposal: _Proposal, identity: CallerIdentity) -> Outcome:
-        if not self._may_finish(proposal):
+        # Admit each note separately. Normal hangup may let a journaled
+        # save finish, but must never start another from a detached queue.
+        if self._ended or not self._may_finish(proposal):
             return Outcome.DROPPED
         scope = memory_scope(self._scope_key, identity)
         note = Note("note_" + secrets.token_hex(16), proposal.text)
@@ -217,7 +219,19 @@ class CallerMemorySession:
                 return Outcome.PENDING
             await self._abandon_uncertain_save(scope, note.note_id)
             return Outcome.DROPPED
-        if not await self._journal.activate(note.note_id, lambda: self._may_finish(proposal)):
+        try:
+            activated = await self._journal.activate(note.note_id, lambda: self._may_finish(proposal))
+        except asyncio.CancelledError as cancelled:
+            # The provider acknowledged this save, but activation might have
+            # committed before cancellation. Atomically abort only a pending row.
+            try:
+                if await self._journal.abort_activation(scope, note.note_id):
+                    await self._erase(scope, note.note_id)
+            except Exception as error:
+                # Leave durable reconciliation to the journal. Preserve cancellation.
+                raise cancelled from error
+            raise
+        if not activated:
             await self._erase(scope, note.note_id)
             return Outcome.DROPPED
         if self._identity_epoch == identity_epoch:

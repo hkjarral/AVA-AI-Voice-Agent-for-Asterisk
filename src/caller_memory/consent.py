@@ -21,7 +21,8 @@ class Answer(str, Enum):
 
 
 def english_answer(text: str) -> Answer:
-    if len(text) > NOTE_LIMIT or "?" in text:
+    # Only ordinary English statement punctuation is safe to discard.
+    if len(text) > NOTE_LIMIT or re.search(r"[^a-zA-Z\s'’.,!]", text):
         return Answer.UNCLEAR
     words = " ".join(re.sub(r"[^\w' ]+", " ", text.lower().replace("\u2019", "'")).split())
     if re.fullmatch(_YES, words):
@@ -31,4 +32,10 @@ def english_answer(text: str) -> Answer:
 
 def clean_note(text: str) -> str | None:
     text = " ".join(text.split())
-    return text if text and len(text) <= NOTE_LIMIT and not _PROHIBITED.search(text) else None
+    if not text or len(text) > NOTE_LIMIT or _PROHIBITED.search(text):
+        return None
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return text
