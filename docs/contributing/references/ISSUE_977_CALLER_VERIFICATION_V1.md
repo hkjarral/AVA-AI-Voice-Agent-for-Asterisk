@@ -62,12 +62,38 @@ default public policy.
    and never slides. Both use monotonic seconds and expire on access at the
    deadline. The future owner must also cancel timers, media and queued work
    on timeout, and invoke `revoke()` on profile reset, cancellation or policy
-   changes. Call `close()` on transfer, handoff or termination. Start empty on
+   changes. Revoke on transfer reservation. Call `close()` on definitive ownership loss or termination. Start empty on
    restart, even when identifiers repeat.
 5. Apply the same check to every execution route including retries, recovery,
    native, HTTP, MCP and modular continuations. Deny unsupported protected
    routes. Keep subject and action data out of logs and receipts. Suppressing
    object representations does not make serialization safe.
+
+## Private keypad entry
+
+[`PrivateKeypadEntry`](../../../src/core/private_keypad.py) collects one six-digit PIN for one ticket. It is tested
+with [synthetic media and a synthetic verifier](../../../tests/test_private_keypad.py). **No live path uses it.**
+Without a PIN candidate it refuses before the challenge starts, also when the policy accepts EITHER.
+
+1. It requires isolation of recording, transcription and upstream audio through `KeypadMedia.isolate` before the first prompt. If
+   that is not confirmed, or stops being true later, it refuses and discards the input.
+2. While it is active, `digit` consumes every key, so none reaches ordinary keypad turns.
+3. An entry that is not exactly six digits is cleared and the whole PIN is asked for again, on the same ticket and
+   the original deadline. The number of prompts is bounded. A submitted wrong PIN consumes the ticket.
+4. `cancel` on transfer, handoff or hangup discards the input and grants nothing.
+5. Once isolation has started, restore is attempted once. Media with a new owner is left alone. A failed restore is
+   raised and grants nothing. Identity is recorded only after a successful restore.
+
+Live use still requires a `KeypadMedia` for each transport and provider, key routing,
+a protected verifier with profile limits and a trusted policy binding. Refuse entry
+if recording isolation is uncertain, including recordings started by the dialplan.
+Never stop or restart a recorder owned elsewhere. Call `cancel` if isolation ends
+before `restore` because privacy is sampled between steps and on key presses.
+
+Cancel entry even during restore. Revoke proof on a reversible transfer and close
+the verification session on definitive handoff or hangup. Discard buffered tones
+before resuming media and drop late digits from an unfinished PIN in the event
+router. After restore the keypad itself no longer consumes them.
 
 ## Integration boundaries and credit
 
@@ -85,6 +111,6 @@ Please claim one piece on #977 and confirm ownership before starting.
   Propagate identity loss and preserve memory's separate consent and teardown rules.
   No second verifier belongs in memory.
 
-Run `python -m pytest -q tests/test_caller_identity.py` for deterministic examples.
-Live verification, recording isolation and additional native effects still need
-separate implementation and qualification.
+Run `python -m pytest -q tests/test_caller_identity.py tests/test_private_keypad.py tests/test_caller_access.py`
+for deterministic examples. Live verification, recording isolation and additional
+native effects still need separate implementation and qualification.
