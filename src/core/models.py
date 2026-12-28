@@ -401,7 +401,7 @@ class CallSession:
     def revoke_caller_access(self) -> None:
         """A reversible reservation invalidates proof but may return to this owner."""
         if self.caller_access is not None:
-            self.caller_access.verification.revoke()
+            self.caller_access.revoke()
 
     def retire_caller_access(self) -> None:
         if self.caller_access is not None:

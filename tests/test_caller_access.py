@@ -640,3 +640,90 @@ async def test_public_pending_callback_keeps_safe_history_status(call):
     )
     assert record["status"] == "success" and record["result"] == "pending"
     assert "private" not in repr(record)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_operator_policy_without_live_verifier(call, enabled):
+    from src.core.caller_policy import CallerRules
+    rules = CallerRules.compile({"enabled": enabled, "tools": {"lamp": "either", "blind_transfer": "pin"}})
+    owner = call.owner
+    owner.caller_access = None
+    generation = replace(owner.tool_runtime_generation, caller_access_factory=None, caller_rules=rules)
+    owner.tool_runtime_generation = generation
+    assert (await call.run())["status"] == "blocked"
+    bind_caller_access(owner, generation, allowed_tools=frozenset({"lamp", "blind_transfer"}))
+    assert (await call.run())["status"] == "blocked"
+    call.manager.call_tool.assert_not_called()
+    with pytest.raises(AccessDenied):
+        require_public(owner, "transfer_call")
+    require_public(owner, "other")
+    owner.caller_access = None
+    generation = replace(generation, caller_rules=CallerRules.compile({"agents": {"other": "pin"}}))
+    owner.tool_runtime_generation = generation
+    bind_caller_access(owner, generation, allowed_tools=frozenset({"lamp", "blind_transfer"}))
+    assert (await call.run())["status"] == "success"
+    call.manager.call_tool.assert_awaited_once()
+
+
+async def test_minimum_survives_trusted_resolver_and_proof(call):
+    from src.core.caller_policy import CallerRules
+    rules = CallerRules.compile({"enabled": True, "agents": {"operator": "external"}})
+    owner = call.owner
+    owner.caller_access = None
+    owner.tool_runtime_generation = replace(owner.tool_runtime_generation, caller_rules=rules)
+    bind_caller_access(owner, owner.tool_runtime_generation)
+    call.access = owner.caller_access
+    call.session = call.access.verification
+    call.verify()
+    assert (await call.run())["status"] == "blocked"
+    call.rule = replace(call.rule, policy=VerificationPolicy())
+    assert (await call.run())["status"] == "blocked"
+    call.manager.call_tool.assert_not_called()
+
+
+@pytest.mark.parametrize("agent,provider,expected", [
+    ([], ["lamp"], 0), (["lamp"], [], 0), (["lamp"], ["lamp"], 1),
+])
+async def test_unconnected_guard_intersects_agent_and_provider_before_direct_dispatch(call, agent, provider, expected):
+    from src.core.caller_policy import CallerRules
+    from src.engine import Engine
+
+    owner = call.owner
+    owner.caller_access = None
+    owner.allowed_tools = provider
+    owner.tool_runtime_generation = replace(
+        owner.tool_runtime_generation, caller_access_factory=None,
+        caller_rules=CallerRules.compile({"tools": {"other": "pin"}}),
+    )
+    Engine.__new__(Engine)._resolve_session_tool_runtime(owner, SimpleNamespace(tools=agent), final_agent=True)
+    call.context.tool_registry = owner.tool_runtime_registry
+    result = await call.run()
+    assert result["status"] == ("success" if expected else "blocked")
+    assert call.manager.call_tool.await_count == expected
+
+
+@pytest.mark.parametrize("protected", [False, True])
+async def test_background_email_uses_cleanup_permission_and_policy_not_model_exposure(call, protected):
+    from src.core.caller_policy import CallerRules
+    from src.tools.business.email_summary import SendEmailSummaryTool
+
+    owner = call.owner
+    summary = SendEmailSummaryTool()
+    call.registry.register_instance(summary)
+    owner.caller_access = None
+    owner.allowed_tools = []
+    name = "send_email_summary"
+    owner.tool_runtime_generation = replace(
+        owner.tool_runtime_generation, caller_access_factory=None,
+        caller_rules=CallerRules.compile({"tools": {name if protected else "other": "pin"}}),
+    )
+    bind_caller_access(owner, owner.tool_runtime_generation)
+    summary.execute = AsyncMock()
+    assert (await execute_in_call_tool(summary, {}, call.context, name))["status"] == "blocked"
+    summary.execute.assert_not_called()
+    owner.retire_caller_access()
+    if protected:
+        with pytest.raises(AccessDenied):
+            require_public(owner, name)
+    else:
+        require_public(owner, name)

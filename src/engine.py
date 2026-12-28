@@ -24735,7 +24735,26 @@ class Engine:
         # Trusted code only. Model input, metadata and raw config cannot supply a factory.
         if final_agent:
             from src.tools.caller_access import bind_caller_access
-            bind_caller_access(session, generation)
+            rules = getattr(generation, "caller_rules", None)
+            permitted = frozenset()
+            if rules is not None and rules.has_requirements and generation.caller_access_factory is None:
+                from src.tools.base import ToolPhase
+
+                # Pin the Agent surface independently of model/provider input.
+                # A registered tool alone is never proof of an Agent grant.
+                names = list(getattr(context_config, "tools", None) or [])
+                if getattr(session, "oneshot_attempt_id", None):
+                    names = list(session.oneshot_tools or [])
+                elif isinstance(inline_http, (dict, list, tuple)):
+                    names.extend(inline_http)
+                selected = registry.get_tools_for_context(
+                    ToolPhase.IN_CALL, context_tool_names=names,
+                    disabled_global_tools=getattr(context_config, "disable_global_in_call_tools", None),
+                )
+                permitted = frozenset(Engine._apply_vicidial_tool_policy(
+                    session, [tool.definition.name for tool in selected],
+                ))
+            bind_caller_access(session, generation, allowed_tools=permitted)
         stale_resource_keys = {
             scope: list(keys)
             for scope, keys in effective.stale_resource_keys.items()
@@ -24800,7 +24819,9 @@ class Engine:
         can't be parsed/validated we report it invalid rather than claiming a
         restart is needed.
         """
+        generation = getattr(self, "_tool_generation", None)
         running_hash = self._config_hash
+        running_config = self.config
         try:
             disk_config = load_config()
         except Exception as e:
@@ -24820,7 +24841,7 @@ class Engine:
                 "disk_config_valid": False,
             }
         disk_hash = self._compute_config_hash(disk_config)
-        decision = classify_config_change(self.config, disk_config)
+        decision = classify_config_change(running_config, disk_config)
         deferred_restart = bool(
             getattr(self, "_restart_required_after_reload", False)
         )
@@ -24846,8 +24867,9 @@ class Engine:
                 else decision.apply_plan()
             ),
             "disk_config_valid": True,
-            "tool_generation": getattr(getattr(self, "_tool_generation", None), "generation_id", None),
-            "tool_config_hash": getattr(getattr(self, "_tool_generation", None), "config_hash", None),
+            "tool_generation": getattr(generation, "generation_id", None),
+            "tool_config_hash": getattr(generation, "config_hash", None),
+            "caller_policy_revision": getattr(generation, "caller_policy_revision", None),
         }
     
     @staticmethod
@@ -29916,6 +29938,7 @@ class Engine:
                 "note": "Changes apply to new calls. Active calls use their captured generation.",
                 "tool_generation": new_tool_generation.generation_id,
                 "tool_config_hash": new_tool_generation.config_hash,
+                "caller_policy_revision": getattr(new_tool_generation, "caller_policy_revision", None),
                 "apply_required": False,
                 "restart_required": self._restart_required_after_reload,
                 "recommended_apply_method": (

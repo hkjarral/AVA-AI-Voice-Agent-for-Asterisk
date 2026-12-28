@@ -4,8 +4,8 @@
 
 **Disabled by default.** Core now uses this contract in the
 [tool dispatch guard](CALLER_ACCESS_DISPATCH.md). Tests supply a trusted
-policy factory. Existing installations have no operator settings, PIN
-collection, profile storage or live verifier here. Do not rely on this
+policy factory. [Operator rules](../../Caller-Verification.md) can restrict
+access. There is no live PIN collection, store or verifier here. Do not rely on this
 contract alone to protect a deployed action.
 
 ## Before dispatch

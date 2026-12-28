@@ -4,9 +4,12 @@
 
 **Disabled by default.** This is the Core enforcement layer for
 [#977](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/977).
-No shipped configuration installs a verification policy. Existing installations
-do not gain caller authentication by upgrading. Keep private tools inaccessible
-until the verifier, operator controls and call paths have been qualified.
+[Operator rules](../../Caller-Verification.md) narrow trusted policy. Without a
+factory, a generation with restrictions installs a guard with no candidates
+or proof source. Protected work stays blocked. For in-call actions the guard
+checks the Agent's enabled tool list, including global opt-outs and platform
+limits, and any narrower provider list. Pre/post-call jobs retain their
+own phase-specific selectors. Existing installations gain no authentication by upgrading.
 
 ## How the call owner supplies policy
 
@@ -89,7 +92,7 @@ the policy binding and tool enforcement. The separate memory adapter must
 honor both verification loss and memory-specific approval and erasure rules.
 See [the agreed handoff](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/977#issuecomment-8136538537).
 
-Run `python -m pytest -q tests/test_caller_identity.py tests/test_caller_access.py`
+Run `python -m pytest -q tests/test_caller_identity.py tests/test_caller_access.py tests/test_caller_policy.py tests/test_caller_enrollment.py`
 and the tool, MCP, transfer and recovery suites. Synthetic tests exercise the
 trusted factory and fake authority. They do not qualify a live verifier,
 recording isolation, provider delivery, PIN storage, or recovery after restore.

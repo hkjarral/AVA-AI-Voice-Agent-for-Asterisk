@@ -5,6 +5,7 @@ Singleton pattern ensures only one registry exists across the application.
 """
 
 from typing import Dict, List, Type, Optional, Iterable, Set, Union, Any
+from src.tool_names import TOOL_ALIASES as PROVIDER_TOOL_ALIASES
 from src.tools.base import Tool, ToolDefinition, ToolCategory, ToolPhase, PreCallTool, PostCallTool
 import logging
 import hashlib
@@ -23,18 +24,8 @@ class ToolRegistry:
     
     _instance = None
     
-    # Tool name aliases for provider compatibility
-    # Different providers use different naming conventions for the same tools
-    TOOL_ALIASES = {
-        "transfer": "blind_transfer",          # Legacy unified transfer name
-        "transfer_call": "blind_transfer",     # ElevenLabs, some OpenAI prompts
-        "hangup": "hangup_call",          # Alternative naming
-        "end_call": "hangup_call",        # Alternative naming
-        "transfer_to_queue": "blind_transfer",  # Legacy queue transfer
-        "live_agent": "live_agent_transfer",  # Short alias used by some prompts
-        "transfer_to_live_agent": "live_agent_transfer",
-    }
-    
+    TOOL_ALIASES = PROVIDER_TOOL_ALIASES
+
     def __new__(cls):
         """Singleton pattern - only one instance exists."""
         if cls._instance is None:
