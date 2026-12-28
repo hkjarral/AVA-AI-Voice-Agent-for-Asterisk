@@ -368,6 +368,12 @@ describe('unticking a tool drops its stale resource scope', () => {
 });
 
 describe('Caller transcription hints', () => {
+    it('bounds distinct language hints at the portable file limit', () => {
+        const hints = Array.from({length: 250}, (_, i) => 'en-' + String(i).padStart(3, '0'));
+        expect(validCallerLanguages([...hints, 'EN-001'].join(','))).toBe(true);
+        expect(validCallerLanguages([...hints, 'en-250'].join(','))).toBe(false);
+    });
+
     it('leaves malformed restored hints untouched on unrelated saves until explicitly repaired', () => {
         for (const raw of [['en,ru'], ['uk_UA'], 'en', ['en', 4], ['']]) {
             const state = parseAgentConfig({extra_json: JSON.stringify({input_language_codes: raw})});

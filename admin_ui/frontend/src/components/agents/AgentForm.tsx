@@ -368,7 +368,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onSaved, agent, initialSe
         }
         const languages = draft.toolState.inputLanguageCodes;
         if ((isNew || languages !== accepted.current.toolState.inputLanguageCodes) && !validCallerLanguages(languages)) {
-            throw new Error('Enter comma-separated caller languages such as uk-UA, ru-RU or leave the field blank.');
+            throw new Error('Enter up to 250 comma-separated caller languages such as uk-UA, ru-RU or leave the field blank.');
         }
         const payload = buildPayload(draft);
         const previous = buildPayload(accepted.current);

@@ -88,7 +88,7 @@ asterisk -rx "dialplan reload"
 If Google Live misidentifies a caller's language, open **Agents → your Google Live Agent → General → Caller languages**.
 Enter one tag such as `uk-UA`, or a comma-separated list such as `uk-UA, ru-RU`. Save and try a new call. Clear the field to return to automatic detection.
 
-AVA accepts BCP-47 tags with a two- or three-letter language, optional four-letter script and optional two-letter or three-digit region. Examples include `en`, `zh-Hant-TW` and `es-419`. These hints only affect the caller transcript. Set the reply language in the prompt and choose the voice separately. Compare similar calls with and without hints before relying on transcription quality.
+AVA accepts BCP-47 tags with a two- or three-letter language, optional four-letter script and optional two-letter or three-digit region. To keep Agent files portable, AVA accepts up to 250 distinct tags. Use only the languages you expect. Examples include `en`, `zh-Hant-TW` and `es-419`. These hints only affect the caller transcript. Set the reply language in the prompt and choose the voice separately. Compare similar calls with and without hints before relying on transcription quality.
 
 The [Google Live API](https://aistudio.google.com/api-reference/live#AudioTranscriptionConfig) accepts `inputAudioTranscription.languageCodes` on the Developer API. AVA sends hints only when input transcription is enabled. Vertex AI stays on automatic detection even if an authentication failure triggers a temporary API-key fallback. Other providers, modular pipelines and output transcription keep their existing behavior. A hint does not guarantee support for a particular language or model.
 

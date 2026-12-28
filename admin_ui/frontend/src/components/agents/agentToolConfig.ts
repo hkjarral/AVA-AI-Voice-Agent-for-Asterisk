@@ -238,8 +238,10 @@ export interface SerializedAgentConfig {
 // Validate edits separately so a malformed restored value can still be compared and repaired.
 export function validCallerLanguages(value: string): boolean {
     // Match the supported language[-Script][-REGION] subset in Core.
-    return !value.trim() || value.split(',').every(code =>
-        /^[a-z]{2,3}(?:-[a-z]{4})?(?:-(?:[a-z]{2}|[0-9]{3}))?$/i.test(code.trim()));
+    if (!value.trim()) return true;
+    const tags = value.split(',').map(code => code.trim());
+    return new Set(tags.map(code => code.toLowerCase())).size <= 250 &&
+        tags.every(code => /^[a-z]{2,3}(?:-[a-z]{4})?(?:-(?:[a-z]{2}|[0-9]{3}))?$/i.test(code));
 }
 
 export function serializeAgentConfig(state: AgentToolState): SerializedAgentConfig {

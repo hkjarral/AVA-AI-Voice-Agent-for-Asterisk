@@ -470,6 +470,12 @@ def export_agent(slug, *, administrator=True):
         if "email_enabled" in advanced:
             advanced["email_enabled"] = bool(advanced["email_enabled"])
         advanced.update({key: extra[key] for key in _EXTRAS if key in extra})
+        if "input_language_codes" in advanced:
+            # Normalize before sanitizing. Never silently drop an oversized restored list.
+            try:
+                advanced["input_language_codes"] = normalize_input_language_codes(advanced["input_language_codes"])
+            except ValueError:
+                raise FileError("Repair Caller languages before exporting this Agent.") from None
         for name, column in (
             ("tool_configs", "tool_configs_json"),
             ("hangup_policy", "hangup_policy_json"),

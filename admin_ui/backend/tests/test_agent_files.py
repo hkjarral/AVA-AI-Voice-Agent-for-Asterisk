@@ -797,3 +797,28 @@ def test_unrelated_patch_preserves_restored_invalid_languages(site, original):
             "input_language_codes": original, "background_music": "lobby",
         }
     assert patch(["uk-UA"]).status_code == 200
+
+
+def test_language_limit_keeps_all_accepted_hints_portable(site):
+    client, _, _ = site
+    hints = [f"en-{index:03d}" for index in range(250)]
+    payload = {"display_name": "Reception", "provider": "desk", "slug": "reception",
+               "prompt": "Welcome", "greeting": "Hello"}
+    def extra(codes):
+        return {"extra_json": json.dumps({"input_language_codes": codes})}
+
+    too_many = extra(hints + ["en-250"])
+    rejected = client.post("/api/agents", json={**payload, **too_many})
+    assert rejected.status_code == 422 and "250" in rejected.text
+    created = client.post("/api/agents", json={**payload, **extra(hints + ["EN-001"])})
+    assert created.status_code == 201, created.text
+    assert client.patch("/api/agents/reception", json=too_many).status_code == 422
+    doc = client.get("/api/agents/reception/export").json()
+    assert doc["agent"]["advanced"]["input_language_codes"] == hints
+    doc["agent"]["display_name"] = "Second"
+    doc["agent"]["slug"] = "second"
+    assert reviewed_import(client, doc).status_code == 201
+    with AgentsStore() as store:
+        assert json.loads(store.get_by_slug("second")["extra_json"])["input_language_codes"] == hints
+        store.create(display_name="Legacy", provider="desk", prompt="Hello", greeting="Hi", **too_many)
+    assert client.get("/api/agents/legacy/export").status_code == 422
