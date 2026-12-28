@@ -473,6 +473,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onSaved, agent, initialSe
 
     const selectedProvider = providersRaw[toolState.provider] as Record<string, unknown> | undefined;
     const providerKind = toolState.pipeline ? null : getEffectiveFullAgentKind(selectedProvider, toolState.provider);
+    const repairLanguages = !validCallerLanguages(original.toolState.inputLanguageCodes);
     const languageHintsInactive = selectedProvider?.use_vertex_ai === true || selectedProvider?.enable_input_transcription === false;
 
     const profileOptions = [
@@ -699,7 +700,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onSaved, agent, initialSe
                     );
                 })()}
 
-                {(providerKind === 'google_live' || !validCallerLanguages(toolState.inputLanguageCodes)) && (
+                {(providerKind === 'google_live' || repairLanguages || !validCallerLanguages(toolState.inputLanguageCodes)) && (
                     <Field className="mb-4" htmlFor="agent-caller-languages" label="Caller languages"
                         help="Google Live uses these BCP-47 hints for caller transcription only. Separate languages with commas. Leave blank for automatic detection.">
                         <TextInput

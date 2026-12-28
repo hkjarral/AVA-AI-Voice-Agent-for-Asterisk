@@ -368,6 +368,17 @@ describe('unticking a tool drops its stale resource scope', () => {
 });
 
 describe('Caller transcription hints', () => {
+    it('leaves malformed restored hints untouched on unrelated saves until explicitly repaired', () => {
+        for (const raw of [['en,ru'], ['uk_UA'], 'en', ['en', 4], ['']]) {
+            const state = parseAgentConfig({extra_json: JSON.stringify({input_language_codes: raw})});
+            expect(validCallerLanguages(state.inputLanguageCodes)).toBe(false);
+            state.backgroundMusic = 'lobby';
+            expect(JSON.parse(serializeAgentConfig(state).extra_json!).input_language_codes).toEqual(raw);
+            state.inputLanguageCodes = 'uk-UA';
+            expect(JSON.parse(serializeAgentConfig(state).extra_json!).input_language_codes).toEqual(['uk-UA']);
+        }
+    });
+
     it('round trips, deduplicates and clears hints without disturbing unknown settings', () => {
         const agent = { extra_json: '{"future":true,"input_language_codes":["uk-UA","ru-RU"]}' };
         const state = parseAgentConfig(agent);

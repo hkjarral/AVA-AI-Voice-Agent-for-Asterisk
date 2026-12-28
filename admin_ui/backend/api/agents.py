@@ -528,7 +528,7 @@ def routing_methods():
     return result
 
 
-def _normalize_caller_languages(data: dict) -> None:
+def _normalize_caller_languages(data: dict, previous: dict | None = None) -> None:
     try:
         extra = json.loads(data.get("extra_json") or "{}")
     except (ValueError, TypeError):
@@ -537,6 +537,16 @@ def _normalize_caller_languages(data: dict) -> None:
         try:
             extra["input_language_codes"] = normalize_input_language_codes(extra["input_language_codes"])
         except ValueError as exc:
+            # Restored invalid hints already fall back to automatic detection.
+            # Allow unrelated edits, but never introduce or change an invalid value.
+            if previous:
+                try:
+                    old = json.loads(previous.get("extra_json") or "{}")
+                except (ValueError, TypeError):
+                    old = None
+                if (isinstance(old, dict) and "input_language_codes" in old
+                        and json.dumps(old["input_language_codes"]) == json.dumps(extra["input_language_codes"])):
+                    return
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         data["extra_json"] = json.dumps(extra, ensure_ascii=False)
 
@@ -663,7 +673,7 @@ def _patch_agent(store, slug, body):
     if "provider" in fields:
         fields["provider"] = (fields["provider"] or "").strip()
     if "extra_json" in fields or "tool_configs_json" in fields:
-        _normalize_caller_languages(fields)
+        _normalize_caller_languages(fields, existing)
         _validate_agent_inactivity({**existing, **fields})
         _validate_agent_completion({**existing, **fields}, existing)
     from migrations.m4_agent_text import mark_editor_fields

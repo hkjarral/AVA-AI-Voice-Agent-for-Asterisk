@@ -776,3 +776,24 @@ def test_patch_caller_languages_is_atomic_and_keeps_other_extras(site):
         assert json.loads(store.get_by_slug("reception")["extra_json"]) == {
             "other": True, "input_language_codes": ["uk-UA", "ru-RU"],
         }
+
+
+@pytest.mark.parametrize("original", [["uk_UA"], ["en,ru"], "en", ["en", 4]])
+def test_unrelated_patch_preserves_restored_invalid_languages(site, original):
+    client, _, _ = site
+    with AgentsStore() as store:
+        store.create(display_name="Legacy", provider="desk", prompt="Welcome",
+                     extra_json=json.dumps({"input_language_codes": original}))
+
+    def patch(codes):
+        return client.patch("/api/agents/legacy", json={"extra_json": json.dumps({
+            "input_language_codes": codes, "background_music": "lobby",
+        })})
+
+    assert patch(original).status_code == 200
+    assert patch(["other_invalid"]).status_code == 422
+    with AgentsStore() as store:
+        assert json.loads(store.get_by_slug("legacy")["extra_json"]) == {
+            "input_language_codes": original, "background_music": "lobby",
+        }
+    assert patch(["uk-UA"]).status_code == 200

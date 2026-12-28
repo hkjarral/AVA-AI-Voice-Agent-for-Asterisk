@@ -47,7 +47,7 @@ export interface AgentToolState {
 }
 
 const OWNED_EXTRA_KEYS = [
-    'pipeline', 'background_music', 'connection_audio', 'input_language_codes', 'pre_call_tools', 'post_call_tools',
+    'pipeline', 'background_music', 'connection_audio', 'pre_call_tools', 'post_call_tools',
     'in_call_http_tools', 'disable_global_pre_call_tools',
     'disable_global_in_call_tools', 'disable_global_post_call_tools',
     'no_input',
@@ -121,6 +121,16 @@ export interface AgentLike {
     hangup_policy_json?: string | null;
 }
 
+// Keep the exact stored JSON in extraPassthrough until an operator edits this field.
+// An invalid restored element like "en,ru" must never become two active hints.
+function callerLanguageDraft(raw: unknown): string {
+    if (raw == null) return '';
+    if (Array.isArray(raw) && raw.every(code => typeof code === 'string' && code.trim() && !code.includes(','))) {
+        return raw.join(', ');
+    }
+    return JSON.stringify(raw);
+}
+
 export function parseAgentConfig(agent: AgentLike | null | undefined): AgentToolState {
     const storedJson: AgentToolState['storedJson'] = {};
     for (const column of ['tools_json', 'tool_configs_json', 'hangup_policy_json'] as const) {
@@ -185,7 +195,7 @@ export function parseAgentConfig(agent: AgentLike | null | undefined): AgentTool
         disableGlobalPostCall: asStrArray(extra['disable_global_post_call_tools']),
         backgroundMusic: asString(extra['background_music']),
         connectionAudio: asString(extra['connection_audio']),
-        inputLanguageCodes: asStrArray(extra['input_language_codes']).join(', '),
+        inputLanguageCodes: callerLanguageDraft(extra['input_language_codes']),
         noInput: asObject(extra['no_input']),
         completionDefault: asString(asObject(toolConfigs['hangup_call'])['default_next_step']),
         completionSelected: Object.prototype.hasOwnProperty.call(asObject(toolConfigs['hangup_call']), 'destination_keys'),
@@ -241,13 +251,15 @@ export function serializeAgentConfig(state: AgentToolState): SerializedAgentConf
     setStr('pipeline', state.pipeline);
     setStr('background_music', state.backgroundMusic);
     setStr('connection_audio', state.connectionAudio);
-    const languages = state.inputLanguageCodes.trim() ? state.inputLanguageCodes.split(',').map(code => code.trim()) : [];
-    const seen = new Set<string>();
-    setArr('input_language_codes', languages.filter(code => {
-        if (seen.has(code.toLowerCase())) return false;
-        seen.add(code.toLowerCase());
-        return true;
-    }));
+    if (state.inputLanguageCodes !== callerLanguageDraft(extra['input_language_codes'])) {
+        const languages = state.inputLanguageCodes.trim() ? state.inputLanguageCodes.split(',').map(code => code.trim()) : [];
+        const seen = new Set<string>();
+        setArr('input_language_codes', languages.filter(code => {
+            if (seen.has(code.toLowerCase())) return false;
+            seen.add(code.toLowerCase());
+            return true;
+        }));
+    }
     setArr('pre_call_tools', state.preCallTools);
     setArr('post_call_tools', state.postCallTools);
     if (!state.inCallHttpToolsIsObject) setArr('in_call_http_tools', state.inCallHttpTools);
