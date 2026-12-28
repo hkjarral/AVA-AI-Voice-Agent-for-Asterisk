@@ -112,13 +112,25 @@ class CallerMemorySession:
         self._seen.clear()
 
     async def verified(self, identity: CallerIdentity) -> tuple[Outcome, ...]:
-        if self._ended or identity.tenant != self._tenant:
+        if self._ended or type(identity) is not CallerIdentity or identity.tenant != self._tenant:
             raise MemoryDenied("identity_not_accepted")
         if self._identity and self._identity != identity:
             self.drop_identity()
         self._identity = identity
         approved, self._awaiting_identity = self._awaiting_identity, []
-        return tuple([await self._save(proposal, identity) for proposal in approved])
+        epoch = self._identity_epoch
+        outcomes = []
+        for index, proposal in enumerate(approved):
+            try:
+                outcomes.append(await self._save(proposal, identity))
+            except (Exception, asyncio.CancelledError):
+                # The attempted write may have committed. Never replay it. Restore only
+                # untouched approvals still belonging to this exact identity and call.
+                if (not self._ended and self._identity_epoch == epoch
+                        and self._pending_epoch == proposal.epoch and self._identity == identity):
+                    self._awaiting_identity[:0] = approved[index + 1:]
+                raise
+        return tuple(outcomes)
 
     def _allowed(self, *actions: str) -> bool:
         try:
@@ -199,7 +211,13 @@ class CallerMemorySession:
                 return Outcome.FAILED
             if self._may_finish(proposal):
                 return Outcome.PENDING
+            # Hide first. The provider may have saved the note before losing its reply.
+            # Keep the journal unresolved even after a successful best-effort delete.
             await self._journal.withdraw(scope, note.note_id)
+            try:
+                await self._bounded(self._provider.delete(scope, note.note_id))
+            except ProviderError:
+                pass  # Reconciliation must retry after settling the ambiguous write.
             return Outcome.DROPPED
         if not await self._journal.activate(note.note_id, lambda: self._may_finish(proposal)):
             await self._erase(scope, note.note_id)

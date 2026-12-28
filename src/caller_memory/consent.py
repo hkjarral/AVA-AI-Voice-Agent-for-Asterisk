@@ -9,7 +9,7 @@ NOTE_LIMIT = 280
 _PROHIBITED = re.compile(r"(?:\d[ .-]?){9,}|\b(?:password|passcode|pin|cvv|cvc|security code)\b", re.IGNORECASE)
 _YES = (
     r"(?:(?:ok|okay) )?(?:yes|yeah|yep|yup|sure|correct|absolutely|definitely|of course|go ahead|please do|that's (?:right|correct))"
-    r"(?: (?:yes|please|sure|thanks|thank you|go ahead|please do|that's (?:right|correct|fine)|(?:please )?(?:save|remember) (?:it|that)|bye|goodbye))*"
+    r"(?: (?:yes|please|sure|thanks|thank you|go ahead|please do|that's (?:right|correct|fine)|(?:save|remember) (?:it|that)|bye|goodbye))*"
 )
 _NO = r"(?:no|nope|don't|do not|please don't)\b.*"
 
@@ -21,7 +21,7 @@ class Answer(str, Enum):
 
 
 def english_answer(text: str) -> Answer:
-    if "?" in text:
+    if len(text) > NOTE_LIMIT or "?" in text:
         return Answer.UNCLEAR
     words = " ".join(re.sub(r"[^\w' ]+", " ", text.lower().replace("\u2019", "'")).split())
     if re.fullmatch(_YES, words):

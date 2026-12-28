@@ -3,23 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from enum import Enum
 import hashlib
 import hmac
 import json
 from typing import Callable, Protocol, runtime_checkable
 
-
-class Trust(str, Enum):
-    PIN = "pin"
-    EXTERNAL = "external"
-
-
-@dataclass(frozen=True)
-class CallerIdentity:
-    tenant: str
-    subject: str = field(repr=False)
-    trust: Trust
+from src.core.caller_identity import CallerIdentity, Trust
 
 
 @dataclass(frozen=True)

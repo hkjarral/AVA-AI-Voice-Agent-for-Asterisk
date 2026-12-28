@@ -323,6 +323,13 @@ async def test_save_is_abandoned_and_the_old_note_kept_when_access_is_lost(world
     world.steps.release(step)
     assert await saving is Outcome.DROPPED
     assert ("provider.save" in world.steps.calls) is (step == "provider.save")
+    if step == "provider.save" and reply == "lost":
+        assert world.provider.texts() == [EMAIL]
+        assert world.steps.calls.count("provider.delete") == 1
+        # A deletion response cannot settle an ambiguous save. A late write could still land.
+        unresolved, = world.journal.unresolved
+        assert world.journal.state[unresolved] == "withdrawn"
+        assert not await world.journal.confirm_erased(unresolved)
     world.permissions.add(("clinic", "booking", "read"))
     assert await texts(observer) == [EMAIL]
     assert world.journal.state[old] == "active" and list(world.journal.state.values()).count("active") == 1
@@ -610,3 +617,62 @@ async def test_random_schedules_never_leak_or_revive_a_note(world, seed):
     assert {note_id for _, note_id in world.provider.notes} == active
     replaced = [world.journal.notes[note_id].replaces for note_id in active if world.journal.notes[note_id].replaces]
     assert len(replaced) == len(set(replaced)) and not set(replaced) & active
+
+
+@pytest.mark.parametrize("failure", ["refused", "unavailable"])
+async def test_abandoned_unknown_write_stays_hidden_when_delete_fails(world, failure):
+    session, observer = await world.verified(), await world.verified()
+    saving = await world.paused_at("provider.save", world.approve(session, TEXTS))
+    world.provider.accepts_but_loses_reply = True
+    if failure == "refused":
+        world.provider.erases = False
+    else:
+        world.provider.fail["delete"] = ProviderError("unavailable", outcome_known=False)
+    session.drop_identity()
+    world.steps.release("provider.save")
+    assert await saving is Outcome.DROPPED
+    pending, = world.journal.unresolved
+    assert world.journal.state[pending] == "withdrawn"
+    assert world.provider.texts() == [TEXTS]
+    assert await texts(observer) == []
+    assert not await world.journal.confirm_erased(pending)
+
+
+def test_bounded_answer_retains_explicit_consent():
+    assert english_answer("Yes please remember that") is Answer.YES
+    assert english_answer("Yes please save it") is Answer.YES
+    assert english_answer("Yes" + " please" * NOTE_LIMIT) is Answer.UNCLEAR
+    assert english_answer("Yes" + " please save it" * 12 + " maybe") is Answer.UNCLEAR
+
+
+@pytest.mark.parametrize("transition", ["none", "handoff", "cancel", "end", "other identity"])
+async def test_journal_error_only_restores_untouched_current_approvals(world, monkeypatch, transition):
+    session = world.call()
+    assert await world.approve(session, EMAIL) is Outcome.VERIFY_FIRST
+    assert await world.approve(session, MORNING) is Outcome.VERIFY_FIRST
+    begin = world.journal.begin
+
+    async def fail_once(note):
+        monkeypatch.setattr(world.journal, "begin", begin)
+        if transition == "handoff":
+            session.handoff("support")
+        elif transition == "cancel":
+            session.cancel()
+        elif transition == "end":
+            session.end()
+        elif transition == "other identity":
+            await session.verified(BEN)
+        else:
+            assert await session.verified(ANA) == ()
+        raise RuntimeError("journal unavailable")
+
+    monkeypatch.setattr(world.journal, "begin", fail_once)
+    with pytest.raises(RuntimeError, match="journal unavailable"):
+        await session.verified(ANA)
+    if transition == "end":
+        with pytest.raises(MemoryDenied):
+            await session.verified(ANA)
+    else:
+        expected = (Outcome.SAVED,) if transition == "none" else ()
+        assert await session.verified(ANA) == expected
+    assert world.provider.texts() == ([MORNING] if transition == "none" else [])
