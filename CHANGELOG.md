@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added a provider-neutral caller memory contract and synthetic tests for consent, identity, tenant isolation and concurrent calls. No live integration or settings. Thanks to @ishaanxgupta ([#1050](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/1050)).
 - Added a [Home Assistant guide](docs/home-assistant.md) and example that let a test Agent ask about one light through the existing Streamable HTTP MCP client. No Core changes.
 - Added the [Core caller identity contract](docs/contributing/references/ISSUE_977_CALLER_VERIFICATION_V1.md) and synthetic tests for permissions, expiry and isolation. Live calls are unchanged. Thanks to @olliemaller for the verification proposal ([#977](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/977)) and @ishaanxgupta for the identity and privacy design ([#1050](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/1050)).
 - Added private keypad PIN entry for that contract, with synthetic tests for dropped keys, interruption, timeout, transfer, hangup and restoring media. Live calls are unchanged ([#977](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/977)).
