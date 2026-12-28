@@ -23,6 +23,7 @@ Welcome to Asterisk AI Voice Agent development! This directory contains everythi
 - **[AI-Assisted Workflow](ai-assisted-workflow.md)** - Research, SSH access, scoped implementation, deployment, browser/call verification, and contribution handoff
 - **[Tool Development](tool-development.md)** - Create telephony/business tools and pre/in/post-call hooks (hangup, transfer, email, CRM lookups, webhooks)
 - **[Provider Development](provider-development.md)** - Add full-agent providers and STT/LLM/TTS adapters
+- **[Caller Memory Contract](caller-memory-development.md)** - Add a memory provider or note journal (not connected to calls yet)
 - **[Pipeline Development](pipeline-development.md)** - Build custom audio processing pipelines
 - **[AVA Agent Read Catalog](agent-catalog.md)** - Add a reviewed read resource for the AVA agent and classify its fields
 - **[AVA Agent Evaluations](agent-evals.md)** - Add an agent scenario, capture replay fixtures, run offline or live and read pass^k
