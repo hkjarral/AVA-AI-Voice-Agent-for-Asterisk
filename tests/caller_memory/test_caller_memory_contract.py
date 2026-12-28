@@ -788,24 +788,40 @@ async def test_task_cancel_during_activation_abandons_only_pending_save(world, r
     assert not world.journal.unresolved
 
 
-async def test_cancel_after_activation_commit_keeps_active_replacement(world, monkeypatch):
+@pytest.mark.parametrize("error", [asyncio.CancelledError, RuntimeError])
+async def test_lost_activation_reply_keeps_active_replacement(world, monkeypatch, error):
     session = await world.verified()
     old = await world.saved(session, EMAIL)
     activate = world.journal.activate
 
     async def lost_reply(note_id, check):
         assert await activate(note_id, check)
-        session.cancel()
-        raise asyncio.CancelledError
+        if error is asyncio.CancelledError:
+            session.cancel()
+        raise error("activation reply lost")
 
     monkeypatch.setattr(world.journal, "activate", lost_reply)
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(error, match="activation reply lost"):
         await world.approve(session, MORNING, replaces=old)
     assert await texts(session) == [MORNING]
     assert world.journal.state[old] == "withdrawn"
+    assert list(world.journal.state.values()).count("active") == 1
+    assert world.provider.texts() == sorted([EMAIL, MORNING])
 
 
 def test_questioning_consent_and_invalid_note_encoding():
     for question in ("Yes？", "Yes؟", "Yes⁇", "Yes‽"):
         assert english_answer(question) is Answer.UNCLEAR
     assert clean_note("Invalid \ud800 note") is None
+
+
+@pytest.mark.parametrize("skipped", [0, 1])
+async def test_duplicate_completion_never_moves_the_approval_turn(world, skipped):
+    session = await world.verified()
+    proposal = world.read_back(session, EMAIL)
+    original = world.turns[session]
+    assert not session.read_back_finished(proposal.reference, original)
+    assert not session.read_back_finished(proposal.reference, original + 1)
+    outcome = await session.answer(world.says(session, "Yes.", skipped=skipped))
+    assert outcome is (Outcome.RECONFIRM if skipped else Outcome.SAVED)
+    assert world.provider.texts() == ([] if skipped else [EMAIL])

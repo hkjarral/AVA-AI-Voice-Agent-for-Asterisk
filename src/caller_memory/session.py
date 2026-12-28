@@ -168,7 +168,8 @@ class CallerMemorySession:
         return ReadBack(self._proposal.reference, cleaned, self._seen[replaces] if replaces else None)
 
     def read_back_finished(self, reference: str, turn_index: int) -> bool:
-        if self._proposal is None or self._proposal.reference != reference:
+        if (self._proposal is None or self._proposal.reference != reference
+                or self._proposal.asked_at is not None or type(turn_index) is not int or turn_index < 0):
             return False
         self._proposal.asked_at = turn_index
         return True

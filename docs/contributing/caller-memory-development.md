@@ -22,7 +22,7 @@ AVA omits phone numbers, customer IDs, tenant names and Agent names from provide
 | `cancel()` | Engine | Abandons unsaved work and keeps the identity. |
 | `end()` | Engine | Discard queued approvals, including those awaiting their turn after verification. Only saves that already entered journal.begin with consent and identity may finish after normal hangup. |
 | `propose(text, replaces)` | Tool | Returns the exact text to read back. A replacement includes the old text and needs delete permission. |
-| `read_back_finished(reference, turn_index)` | Engine | Records that AVA finished speaking that exact note. |
+| `read_back_finished(reference, turn_index)` | Engine | Records the first completion of that exact note. Duplicate events cannot move the approval turn. |
 | `answer(turn)` | Engine | Handles the caller's next turn. |
 | `recall(query)` / `withdraw(note_id)` | Tool | Need a verified identity and read or delete permission. |
 
