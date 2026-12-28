@@ -17,6 +17,7 @@ import sqlite3
 import threading
 import time
 
+from services.admin_state import configured_state_dir
 from services.sqlite_files import ensure_private_database
 
 DB_NAME = "caller-pins.db"
@@ -126,7 +127,11 @@ class CallerPinStore:
 
     def __init__(self, db_path, vault_path, *, clock=time.time, parallel_checks=2):
         self._db, self._vault = Path(db_path).resolve(), Path(vault_path).resolve()
-        if self._vault.is_relative_to(self._db.parent):
+        # Downloads recognise these files by name.
+        if (self._db.name, self._vault.name) != (DB_NAME, VAULT_NAME):
+            raise ValueError("The PIN files must keep their own names")
+        state = configured_state_dir()
+        if any(self._vault.is_relative_to(root) for root in (self._db.parent, state and state.resolve()) if root):
             raise ValueError("The PIN vault must be outside the Admin state directory")
         self._clock = clock
         self._slots = threading.BoundedSemaphore(parallel_checks)
@@ -236,9 +241,12 @@ class CallerPinStore:
         # Counted as wrong before the comparison, so a crash or a parallel call is never a free guess.
         with self._write() as db:
             now, limits = self._clock(), self._limits(db)
+            # The newest wrong attempts stay, so a clock set back still finds the lock they caused.
             db.execute("""DELETE FROM main.attempts WHERE at<? AND (verified=1 OR id<=(
-                          SELECT streak_after FROM main.profiles p WHERE p.subject=attempts.subject))""",
-                       (now - max(_REPLAY_SECONDS, limits.window_seconds + limits.lock_seconds),))
+                          SELECT streak_after FROM main.profiles p WHERE p.subject=attempts.subject)
+                          AND id NOT IN (SELECT id FROM main.attempts newest WHERE newest.subject=attempts.subject
+                                         AND newest.verified=0 ORDER BY id DESC LIMIT ?))""",
+                       (now - max(_REPLAY_SECONDS, limits.window_seconds + limits.lock_seconds), limits.attempts))
             profile = self._profile(db, tenant, subject)
             if profile is None:
                 return Outcome.UNAVAILABLE

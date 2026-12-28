@@ -162,6 +162,19 @@ def test_moving_the_clock_back_does_not_unlock(rig):
     assert rig.check(subject) is Outcome.LOCKED
 
 
+def test_moving_the_clock_back_after_the_cleanup_does_not_unlock(rig):
+    subject = rig.enroll()
+    for _ in range(5):
+        rig.check(subject, OTHER)
+    locked_at = rig.clock.now
+    rig.clock.now += 1000
+    assert rig.check(subject) is Outcome.VERIFIED
+    rig.clock.now = locked_at + 90_000
+    assert rig.check(subject) is Outcome.VERIFIED
+    rig.clock.now = locked_at + 10
+    assert rig.check(subject) is Outcome.LOCKED
+
+
 def test_limits_are_validated_and_survive_restart_and_recovery(rig):
     subject = rig.enroll()
     rig.store.set_limits(Limits(attempts=2, streak=3))
@@ -491,6 +504,19 @@ def test_files_are_private_separate_and_hold_no_pin(rig, tmp_path):
     assert key not in rig.db.read_bytes()
     with pytest.raises(ValueError):
         CallerPinStore(rig.db, rig.db.parent / "keys" / caller_pins.VAULT_NAME)
+
+
+def test_vault_is_refused_anywhere_in_the_admin_state_directory(tmp_path, monkeypatch):
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(tmp_path))
+    with pytest.raises(ValueError):
+        CallerPinStore(tmp_path / "pins" / caller_pins.DB_NAME, tmp_path / "keys" / caller_pins.VAULT_NAME)
+
+
+def test_files_must_keep_the_names_that_downloads_refuse(tmp_path):
+    with pytest.raises(ValueError):
+        CallerPinStore(tmp_path / "state" / caller_pins.DB_NAME, tmp_path / "keys" / "secrets.sqlite")
+    with pytest.raises(ValueError):
+        CallerPinStore(tmp_path / "state" / "pins.db", tmp_path / "keys" / caller_pins.VAULT_NAME)
 
 
 def test_downloads_refuse_pin_files_and_links_to_them(rig, tmp_path):

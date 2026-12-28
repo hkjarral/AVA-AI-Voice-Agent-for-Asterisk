@@ -12,8 +12,8 @@ screen, setting, signed request, enrollment or enforcement. Live calls are uncha
 | `caller-pins.db` | Profiles, salted scrypt hashes and attempts | The private Admin state volume |
 | `caller-pins-vault.db` | The hashing key, limits, each live subject and the erasure queue | Outside that volume |
 
-Both files are private to the Admin user (0600). The store refuses a vault inside the Admin
-state directory. A copy of the Admin volume alone therefore can't be used to guess PINs offline.
+Both files are private to the Admin user (0600). The store refuses other file names and
+a vault anywhere inside the Admin state directory. A copy of the Admin volume alone therefore can't be used to guess PINs offline.
 The vault lists caller numbers for live profiles, so protect it as personal data. A caller's
 number leaves the queue once their old scope is blocked. Configuration downloads refuse both
 files, including links to them.
