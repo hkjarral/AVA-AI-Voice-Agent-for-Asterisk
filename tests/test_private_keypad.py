@@ -519,3 +519,55 @@ async def test_access_is_checked_again_after_the_restore(change):
     call.media.restoring = restoring
     assert await call.run() is KeypadResult.REJECTED
     call.assert_ended()
+
+
+@pytest.mark.asyncio
+async def test_a_pin_is_not_submitted_if_recording_returns_during_the_final_pause():
+    submitted = []
+
+    async def verify(request, pin):
+        submitted.append(pin)
+
+    call = Call(PIN, verify=verify, gap=0.1)
+    task = asyncio.create_task(call.run())
+    await until(lambda: call.media.stopped_prompts)
+    call.media.state["recording"] = True
+    assert await task is KeypadResult.REFUSED
+    assert submitted == []
+    call.assert_ended()
+
+
+@pytest.mark.asyncio
+async def test_untouched_media_is_not_restored():
+    call = Call(PIN + "#")
+    task = asyncio.create_task(call.entry.run())
+    await asyncio.sleep(0)
+    call.entry.cancel()
+    assert await task is KeypadResult.CANCELLED
+    assert call.media.log == [] and call.session._pending is None
+
+
+@pytest.mark.asyncio
+async def test_partly_isolated_media_is_restored_after_a_cancel():
+    call = Call(PIN + "#")
+
+    async def partial():
+        call.media.log.append("isolate")
+        call.media.state["recording"] = False
+        await asyncio.Event().wait()
+
+    call.media.isolate = partial
+    task = asyncio.create_task(call.run())
+    await until(lambda: call.media.log)
+    call.entry.cancel()
+    assert await task is KeypadResult.CANCELLED
+    call.assert_ended()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_restore_counts_as_failed():
+    call = Call(PIN + "#")
+    call.media.restore_error = asyncio.CancelledError()
+    with pytest.raises(RuntimeError):
+        await call.run()
+    assert call.session.verified_identity is None and call.session._pending is None

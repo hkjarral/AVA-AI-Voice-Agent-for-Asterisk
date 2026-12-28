@@ -84,8 +84,9 @@ with [synthetic media and a synthetic verifier](../../../tests/test_private_keyp
 
 Still needed before live use: a `KeypadMedia` for each transport and provider, including recordings started by the
 dialplan, routing of key events, the protected verifier with profile limits, and enforcement. An adapter that cannot
-confirm a recording has stopped must return False. It must also call `cancel` as soon as isolation ends, because
-privacy is only sampled between steps and on key presses. Keys typed after a timeout or cancellation are ordinary
+confirm a recording has stopped must return False. It must also call `cancel` if isolation ends before `restore`
+is called, because privacy is only sampled between steps and on key presses. The owner must still call `cancel` and
+`close` on transfer, handoff or hangup during the restore. Keys typed after a timeout or cancellation are ordinary
 keys again once the media is restored, so the event router must drop the rest of an unfinished PIN.
 
 ## Integration boundaries and credit

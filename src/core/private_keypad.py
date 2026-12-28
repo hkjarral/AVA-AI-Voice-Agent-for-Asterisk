@@ -22,7 +22,8 @@ class KeypadMedia(Protocol):
     def private(self) -> bool:
         """True while the isolation holds and this call and Agent still own the media.
 
-        It is only sampled. Once lost it must stay False, and the adapter must also call ``cancel``.
+        It is only sampled. If it is lost before ``restore`` is called it must stay False, and the adapter must also
+        call ``cancel``.
         """
 
     async def prompt(self, *, retry: bool) -> bool:
@@ -45,7 +46,7 @@ class PrivateKeypadEntry:
     """Collect one PIN for one ticket. Use an instance once, on the owning call's event loop.
 
     Route every key press to ``digit`` first and stop when it returns True. Call ``cancel`` on transfer, handoff and
-    hangup, together with the session's own ``close``.
+    hangup, together with the session's own ``close``, also while the media is being restored.
     """
 
     def __init__(
