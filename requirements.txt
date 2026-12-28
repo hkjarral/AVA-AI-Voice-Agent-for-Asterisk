@@ -17,7 +17,7 @@ prometheus-client==0.27.0
 PyYAML==6.0.5
 
 # Audio resampling (numpy linear interpolation for artifact-free streaming)
-numpy>=1.24.0
+numpy>=2.5.5
 
 # Utilities
 tenacity==8.2.3
