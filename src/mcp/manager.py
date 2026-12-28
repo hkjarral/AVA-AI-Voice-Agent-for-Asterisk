@@ -98,16 +98,19 @@ class MCPClientManager:
         arguments: Dict[str, Any],
         timeout_ms: Optional[int],
         meta: Optional[Dict[str, Any]] = None,
+        check_access=None,
     ) -> Dict[str, Any]:
         client = self._clients.get(server_id)
         if not client:
             raise RuntimeError(f"Unknown MCP server: {server_id}")
         start = time.perf_counter()
         try:
+            options = {}
             if meta:
-                result = await client.call_tool(name=tool_name, arguments=arguments or {}, timeout_ms=timeout_ms, meta=meta)
-            else:
-                result = await client.call_tool(name=tool_name, arguments=arguments or {}, timeout_ms=timeout_ms)
+                options["meta"] = meta
+            if check_access is not None:
+                options["check_access"] = check_access
+            result = await client.call_tool(name=tool_name, arguments=arguments or {}, timeout_ms=timeout_ms, **options)
             outcome = "error" if result.get("isError") or result.get("is_error") else "success"
             _MCP_TOOL_CALLS_TOTAL.labels(server_id, tool_name, outcome).inc()
             return result

@@ -14,7 +14,11 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Mapping, Optional
+
+if TYPE_CHECKING:
+    from src.core.models import CallSession
+    from src.tools.caller_access import CallerAccess
 
 
 TRANSFER_SCOPE = "transfer"
@@ -515,6 +519,7 @@ class ToolRuntimeGeneration:
     registry: Any
     config_hash: str
     created_at: str
+    caller_access_factory: Optional[Callable[[CallSession], CallerAccess]] = field(default=None, repr=False)
 
     @classmethod
     def build(
@@ -524,6 +529,7 @@ class ToolRuntimeGeneration:
         config: Mapping[str, Any],
         preserved_tools: Optional[Iterable[Any]] = None,
         skip_invalid_http_templates: bool = False,
+        caller_access_factory: Optional[Callable[[CallSession], CallerAccess]] = None,
     ) -> "ToolRuntimeGeneration":
         from src.tools.registry import ToolRegistry
 
@@ -587,6 +593,7 @@ class ToolRuntimeGeneration:
             registry=registry,
             config_hash=hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16],
             created_at=datetime.now(timezone.utc).isoformat(),
+            caller_access_factory=caller_access_factory,
         )
 
     def for_agent(self, agent_tool_configs: Any) -> EffectiveToolConfig:

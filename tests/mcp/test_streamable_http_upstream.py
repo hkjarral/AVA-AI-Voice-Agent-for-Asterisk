@@ -810,3 +810,32 @@ async def test_a_block_with_an_unparsed_json_opener_blocks_direct_speech(blocks,
     )
     assert tool._speak_text(result) == said
     assert (await tool.execute({}, SimpleNamespace(call_id="test"))).get("speak", "") == said
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deny_at", [1, 2])
+async def test_access_denied_after_discovery_or_at_post_is_not_unknown(deny_at):
+    from src.tools.caller_access import AccessDenied
+
+    server = MCPServer("protected")
+    attempted = []
+    checks = []
+
+    @server.tool()
+    def echo(value: str) -> str:
+        attempted.append(value)
+        return value
+
+    async def check():
+        checks.append(True)
+        if len(checks) >= deny_at:
+            raise AccessDenied
+
+    app = server.streamable_http_app(host="127.0.0.1", stateless_http=True, json_response=True)
+    async with local_http(app) as url:
+        client = MCPStreamableHTTPClient(server_id="guarded", url=url, headers={})
+        with pytest.raises(AccessDenied):
+            await client.call_tool(name="echo", arguments={"value": "private"}, check_access=check, timeout_ms=2000)
+        await client.stop()
+    assert len(checks) == deny_at
+    assert not attempted

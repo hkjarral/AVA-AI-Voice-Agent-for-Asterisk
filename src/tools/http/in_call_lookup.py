@@ -24,6 +24,7 @@ from src.tools.http.template import (
 
 import aiohttp
 
+from src.tools.caller_access import AccessDenied
 from src.tools.base import Tool, ToolDefinition, ToolCategory, ToolPhase, ToolParameter
 from src.tools.context import ToolExecutionContext
 from src.tools.http.debug_trace import (
@@ -127,6 +128,8 @@ class InCallHTTPTool(Tool):
     ```
     """
     
+    supports_caller_verification = True
+
     def __init__(self, config: InCallHTTPConfig):
         self.config = config
         
@@ -183,6 +186,8 @@ class InCallHTTPTool(Tool):
             # Validate actual runtime inputs before paying for summary generation.
             render_request(vars(self.config), values, "in_call")
             if self.config.generate_summary:
+                if isinstance(context, ToolExecutionContext) and context.refresh_access is not None:
+                    await context.refresh_access()
                 generator = getattr(context.tool_registry, "summary_generator", None)
                 summary_values, summary_diagnostics = await generate_summary(
                     self.config, generator, call_id=context.call_id,
@@ -204,6 +209,8 @@ class InCallHTTPTool(Tool):
             result = await asyncio.wait_for(run(), timeout=self.definition.timeout_ms / 1000)
         except asyncio.TimeoutError:
             result = {"status": "timeout", "message": self.config.error_message, "delivery_status": "uncertain" if delivery_started else "skipped", **delivery}
+        except AccessDenied:
+            raise
         except TemplateError as exc:
             logger.warning("HTTP tool template rejected call_id=%s tool=%s phase=in_call error_code=%s template_variable=%s",
                            context.call_id, self.config.name, exc.code, exc.variable,
@@ -217,6 +224,11 @@ class InCallHTTPTool(Tool):
             result = {"status": "error", "message": self.config.error_message, "error_code": "preparation_failed", "delivery_status": "uncertain" if delivery_started else "skipped", **delivery}
         finally:
             _http_delivery_state.reset(delivery_token)
+        if (isinstance(context, ToolExecutionContext) and context.check_access is not None
+                and delivery.get("delivery_status") == "uncertain"):
+            # Stop the continuation batch if transmission started but no
+            # acknowledgement arrived. Do not expose transport details.
+            raise RuntimeError("Protected HTTP outcome unknown")
         return {**result, **diagnostics}
 
     async def _execute_request(
@@ -240,6 +252,7 @@ class InCallHTTPTool(Tool):
         """
         # Invocation-local transport diagnostics survive response parsing failures.
         # HTTP acceptance describes request delivery, not application-side success.
+        guarded = isinstance(context, ToolExecutionContext) and context.check_access is not None
         delivery = _http_delivery_state.get()
         if delivery is None:
             delivery = {}
@@ -275,7 +288,7 @@ class InCallHTTPTool(Tool):
                 if media_type == "application/json" or media_type.endswith("+json"):
                     json_body = json.loads(body)
 
-            if debug_enabled(logger):
+            if not guarded and debug_enabled(logger):
                 used_brace = extract_used_brace_vars(
                     self.config.url,
                     *(self.config.headers or {}).values(),
@@ -310,7 +323,7 @@ class InCallHTTPTool(Tool):
                 f"Executing in-call HTTP tool: {self.config.name}",
                 extra={
                     "method": method,
-                    "url": self._redact_url(url),
+                    "url": "[protected]" if guarded else self._redact_url(url),
                     "call_id": context.call_id,
                 }
             )
@@ -330,6 +343,9 @@ class InCallHTTPTool(Tool):
                 elif body is not None:
                     request_kwargs["data"] = body
                 
+                if isinstance(context, ToolExecutionContext) and context.refresh_access is not None:
+                    await context.refresh_access()
+                    request_kwargs["allow_redirects"] = False
                 delivery["delivery_status"] = "uncertain"
                 async with session.request(**request_kwargs) as response:
                     delivery.update(
@@ -358,7 +374,7 @@ class InCallHTTPTool(Tool):
                             f"In-call HTTP tool returned non-2xx: {self.config.name}",
                             extra={"status": response.status, "call_id": context.call_id}
                         )
-                        if debug_enabled(logger):
+                        if not guarded and debug_enabled(logger):
                             elapsed_ms = round((time.monotonic() - started) * 1000, 2)
                             body_preview = ""
                             try:
@@ -407,7 +423,7 @@ class InCallHTTPTool(Tool):
                                     self.config.name,
                                     max_bytes,
                                 )
-                                if debug_enabled(logger):
+                                if not guarded and debug_enabled(logger):
                                     elapsed_ms = round((time.monotonic() - started) * 1000, 2)
                                     logger.debug(
                                         "[HTTP_TOOL_TRACE] response_too_large in_call tool=%s status=%s elapsed_ms=%s body_len=%s max=%s call_id=%s",
@@ -430,8 +446,8 @@ class InCallHTTPTool(Tool):
                         body_text = body_bytes.decode(charset, errors="replace")
                         data = json.loads(body_text) if body_text.strip() else {}
                     except json.JSONDecodeError as e:
-                        logger.warning(f"Failed to parse JSON response: {self.config.name} error={e}")
-                        if debug_enabled(logger):
+                        logger.warning("Failed to parse JSON response: %s error=%s", self.config.name, type(e).__name__ if guarded else e)
+                        if not guarded and debug_enabled(logger):
                             elapsed_ms = round((time.monotonic() - started) * 1000, 2)
                             logger.debug(
                                 "[HTTP_TOOL_TRACE] response_invalid_json in_call tool=%s elapsed_ms=%s body_len=%s body_preview=%s call_id=%s error=%s",
@@ -448,8 +464,8 @@ class InCallHTTPTool(Tool):
                             "message": self.config.error_message,
                         }
                     except Exception as e:
-                        logger.warning(f"Failed to read response: {self.config.name} error={e}")
-                        if debug_enabled(logger):
+                        logger.warning("Failed to read response: %s error=%s", self.config.name, type(e).__name__ if guarded else e)
+                        if not guarded and debug_enabled(logger):
                             elapsed_ms = round((time.monotonic() - started) * 1000, 2)
                             logger.debug(
                                 "[HTTP_TOOL_TRACE] response_read_failed in_call tool=%s status=%s elapsed_ms=%s error=%s body_len=%s body_preview=%s call_id=%s",
@@ -467,7 +483,7 @@ class InCallHTTPTool(Tool):
                             "message": self.config.error_message,
                         }
 
-                    if debug_enabled(logger):
+                    if not guarded and debug_enabled(logger):
                         elapsed_ms = round((time.monotonic() - started) * 1000, 2)
                         logger.debug(
                             "[HTTP_TOOL_TRACE] response_ok in_call tool=%s status=%s elapsed_ms=%s body_preview=%s call_id=%s",
@@ -495,7 +511,7 @@ class InCallHTTPTool(Tool):
                         # Build human-readable message
                         result["message"] = self._build_result_message(extracted)
 
-                        if debug_enabled(logger):
+                        if not guarded and debug_enabled(logger):
                             elapsed_ms = round((time.monotonic() - started) * 1000, 2)
                             logger.debug(
                                 "[HTTP_TOOL_TRACE] outputs in_call tool=%s elapsed_ms=%s outputs=%s call_id=%s",
@@ -518,11 +534,13 @@ class InCallHTTPTool(Tool):
                     
                     return result
         
-        except TemplateError:
+        except (AccessDenied, TemplateError):
             raise
         except asyncio.TimeoutError:
             return {**delivery, "status": "timeout", "message": self.config.error_message}
         except aiohttp.ClientError as e:
+            if guarded:
+                raise RuntimeError("Protected HTTP request failed") from None
             logger.warning(f"In-call HTTP tool request failed: {self.config.name} error={e}")
             return {
                 **delivery,
@@ -530,6 +548,8 @@ class InCallHTTPTool(Tool):
                 "message": self.config.error_message,
             }
         except Exception as e:
+            if guarded:
+                raise RuntimeError("Protected HTTP request failed") from None
             logger.error(f"In-call HTTP tool unexpected error: {self.config.name} error={e}", exc_info=True)
             return {
                 **delivery,

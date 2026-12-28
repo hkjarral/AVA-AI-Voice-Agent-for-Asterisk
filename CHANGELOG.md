@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Added [Core dispatch checks](docs/contributing/references/CALLER_ACCESS_DISPATCH.md) for call-scoped verification, including native, HTTP, MCP and recovered requests. Disabled by default. Thanks to @olliemaller and @ishaanxgupta for the keypad and memory work coordinated on [#977](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/977).
+
 ### Added
 
 - Added a provider-neutral caller memory contract and synthetic tests for consent, identity, tenant isolation and concurrent calls. No live integration or settings. Thanks to @ishaanxgupta ([#1050](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/1050)).

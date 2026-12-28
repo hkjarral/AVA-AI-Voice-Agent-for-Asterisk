@@ -365,6 +365,12 @@ async def test_google_teardown_allows_remote_cancel_to_finish(monkeypatch, model
     )
     provider._call_id = "call-1"
     provider._allowed_tools = ["delegate"]
+    from src.core.models import CallSession
+    from src.core.session_store import SessionStore
+
+    provider._session_store = SessionStore()
+    provider._tool_owner_session = CallSession("call-1", "call-1")
+    await provider._session_store.upsert_call(provider._tool_owner_session)
     registry = ToolRegistry.isolated()
     registry.register_instance(_tool(client))
     monkeypatch.setattr(provider._tool_adapter, "registry", registry)

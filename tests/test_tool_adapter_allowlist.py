@@ -131,9 +131,14 @@ async def test_openai_adapter_allows_transfer_alias_when_blind_transfer_allowlis
             "arguments": "{}",
         },
     }
+    from src.core.models import CallSession
+    from src.core.session_store import SessionStore
+
+    store = SessionStore()
+    await store.upsert_call(CallSession(call_id="c1", caller_channel_id="c1"))
     context = {
         "call_id": "c1",
-        "session_store": object(),
+        "session_store": store,
         "ari_client": object(),
         "config": {"tools": {"enabled": True}},
         "allowed_tools": ["blind_transfer"],
