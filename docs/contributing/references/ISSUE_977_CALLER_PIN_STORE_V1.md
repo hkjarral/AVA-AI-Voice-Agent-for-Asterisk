@@ -36,8 +36,9 @@ default rollback journal, because SQLite can't commit two files atomically in WA
 
 By default, 5 wrong PINs in 15 minutes lock the profile for 15 minutes, and 10 in a row lock it
 until an administrator clears it. A correct PIN ends the second count but not the first. The
-limits are stored and can be changed. Times use the system clock: setting it back keeps a lock,
-setting it forward can end a timed lock early but never the 10-in-a-row lock.
+limits are stored and can be changed. The newest wrong attempts are kept until a reset. Times
+use the system clock: setting it back normally keeps a lock and can bring back an expired one.
+Setting it forward can end a timed lock early but never the 10-in-a-row lock.
 
 ## Reset and enrollment
 
