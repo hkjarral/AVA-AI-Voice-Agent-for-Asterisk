@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { parseAgentConfig, serializeAgentConfig, isToolChecked, toggleTool } from './agentToolConfig';
+import { parseAgentConfig, serializeAgentConfig, validCallerLanguages, isToolChecked, toggleTool } from './agentToolConfig';
 
 describe('Calendly appointment policy matches runtime defaults', () => {
     it('shows and preserves inherited access when no policy is stored', () => {
@@ -364,5 +364,24 @@ describe('unticking a tool drops its stale resource scope', () => {
         tool('hangup_call'));
         expect(JSON.parse(serializeAgentConfig(state).tool_configs_json || '{}'))
             .toEqual({ google_calendar: { calendar_policy: 'none', calendar_keys: [] } });
+    });
+});
+
+describe('Caller transcription hints', () => {
+    it('round trips, deduplicates and clears hints without disturbing unknown settings', () => {
+        const agent = { extra_json: '{"future":true,"input_language_codes":["uk-UA","ru-RU"]}' };
+        const state = parseAgentConfig(agent);
+        expect(state.inputLanguageCodes).toBe('uk-UA, ru-RU');
+        state.inputLanguageCodes = ' uk-UA, UK-ua, zh-Hant-TW, es-419, en ';
+        expect(validCallerLanguages(state.inputLanguageCodes)).toBe(true);
+        expect(JSON.parse(serializeAgentConfig(state).extra_json!)).toEqual({
+            future: true, input_language_codes: ['uk-UA', 'zh-Hant-TW', 'es-419', 'en'],
+        });
+        state.inputLanguageCodes = ' ';
+        expect(JSON.parse(serializeAgentConfig(state).extra_json!)).toEqual({future: true});
+    });
+
+    it.each(['uk_UA', 'en,', 'en,,ru', 'en-1234-AB', 'uk-UA;ru-RU'])('rejects %s', value => {
+        expect(validCallerLanguages(value)).toBe(false);
     });
 });

@@ -20,6 +20,7 @@ export interface AgentToolState {
     disableGlobalInCall: string[];    // extra.disable_global_in_call_tools
     disableGlobalPostCall: string[];  // extra.disable_global_post_call_tools
     backgroundMusic: string;          // extra.background_music
+    inputLanguageCodes: string;       // editable comma-separated draft
     connectionAudio: string;          // extra.connection_audio (Asterisk media URI)
     noInput: Record<string, unknown>; // extra.no_input per-agent policy overrides
     completionDefault?: string;
@@ -46,7 +47,7 @@ export interface AgentToolState {
 }
 
 const OWNED_EXTRA_KEYS = [
-    'pipeline', 'background_music', 'connection_audio', 'pre_call_tools', 'post_call_tools',
+    'pipeline', 'background_music', 'connection_audio', 'input_language_codes', 'pre_call_tools', 'post_call_tools',
     'in_call_http_tools', 'disable_global_pre_call_tools',
     'disable_global_in_call_tools', 'disable_global_post_call_tools',
     'no_input',
@@ -184,6 +185,7 @@ export function parseAgentConfig(agent: AgentLike | null | undefined): AgentTool
         disableGlobalPostCall: asStrArray(extra['disable_global_post_call_tools']),
         backgroundMusic: asString(extra['background_music']),
         connectionAudio: asString(extra['connection_audio']),
+        inputLanguageCodes: asStrArray(extra['input_language_codes']).join(', '),
         noInput: asObject(extra['no_input']),
         completionDefault: asString(asObject(toolConfigs['hangup_call'])['default_next_step']),
         completionSelected: Object.prototype.hasOwnProperty.call(asObject(toolConfigs['hangup_call']), 'destination_keys'),
@@ -223,6 +225,13 @@ export interface SerializedAgentConfig {
     hangup_policy_json: string | null;
 }
 
+// Validate edits separately so a malformed restored value can still be compared and repaired.
+export function validCallerLanguages(value: string): boolean {
+    // Match the supported language[-Script][-REGION] subset in Core.
+    return !value.trim() || value.split(',').every(code =>
+        /^[a-z]{2,3}(?:-[a-z]{4})?(?:-(?:[a-z]{2}|[0-9]{3}))?$/i.test(code.trim()));
+}
+
 export function serializeAgentConfig(state: AgentToolState): SerializedAgentConfig {
     const extra: Record<string, unknown> = { ...state.extraPassthrough };
 
@@ -232,6 +241,13 @@ export function serializeAgentConfig(state: AgentToolState): SerializedAgentConf
     setStr('pipeline', state.pipeline);
     setStr('background_music', state.backgroundMusic);
     setStr('connection_audio', state.connectionAudio);
+    const languages = state.inputLanguageCodes.trim() ? state.inputLanguageCodes.split(',').map(code => code.trim()) : [];
+    const seen = new Set<string>();
+    setArr('input_language_codes', languages.filter(code => {
+        if (seen.has(code.toLowerCase())) return false;
+        seen.add(code.toLowerCase());
+        return true;
+    }));
     setArr('pre_call_tools', state.preCallTools);
     setArr('post_call_tools', state.postCallTools);
     if (!state.inCallHttpToolsIsObject) setArr('in_call_http_tools', state.inCallHttpTools);

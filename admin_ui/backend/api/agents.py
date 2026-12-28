@@ -31,6 +31,7 @@ router.include_router(agent_files.router)
 if settings.PROJECT_ROOT not in sys.path:
     sys.path.insert(0, settings.PROJECT_ROOT)
 from src.core.call_history import ordinary_call_predicate
+from src.core.transcription_languages import normalize_input_language_codes
 from src.utils.email_validator import EmailValidator
 from services.agent_secrets import is_opaque_marker, public_agent_row, restore_agent_fields
 from services.private_inputs import PrivateInputRoute
@@ -527,6 +528,19 @@ def routing_methods():
     return result
 
 
+def _normalize_caller_languages(data: dict) -> None:
+    try:
+        extra = json.loads(data.get("extra_json") or "{}")
+    except (ValueError, TypeError):
+        return  # Preserve the existing handling of opaque legacy configuration.
+    if isinstance(extra, dict) and "input_language_codes" in extra:
+        try:
+            extra["input_language_codes"] = normalize_input_language_codes(extra["input_language_codes"])
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        data["extra_json"] = json.dumps(extra, ensure_ascii=False)
+
+
 def _validate_agent_inactivity(data: dict) -> None:
     """Validate restored values and the same resource scope used by new calls."""
     from src.core.no_input_fallback import validate_fallback_policy, fallback_destination
@@ -586,6 +600,7 @@ def create_agent(body: AgentIn, request: Request):
         raise HTTPException(422, str(exc)) from exc
     if not _engine_ok(data.get("provider"), data.get("extra_json")):
         raise HTTPException(422, "agent must have a provider or a pipeline")
+    _normalize_caller_languages(data)
     _validate_agent_inactivity(data)
     from migrations.m4_agent_text import mark_editor_fields
     mark_editor_fields(data, body.model_fields_set, modes=body.text_modes)
@@ -648,6 +663,7 @@ def _patch_agent(store, slug, body):
     if "provider" in fields:
         fields["provider"] = (fields["provider"] or "").strip()
     if "extra_json" in fields or "tool_configs_json" in fields:
+        _normalize_caller_languages(fields)
         _validate_agent_inactivity({**existing, **fields})
         _validate_agent_completion({**existing, **fields}, existing)
     from migrations.m4_agent_text import mark_editor_fields
@@ -841,6 +857,10 @@ def _reconcile_agents(store):
         slug_key = existing["slug"] if existing else slugify(key)
         try:
             fields = _context_to_agent_fields(ctx)
+            _normalize_caller_languages(fields)
+        except HTTPException as exc:
+            skipped.append((slug_key, exc.detail))
+            continue
         except (ToolConfigPolicyError, HangupPolicyConfigError) as exc:
             skipped.append((slug_key, f"invalid tool configuration: {exc}"))
             continue

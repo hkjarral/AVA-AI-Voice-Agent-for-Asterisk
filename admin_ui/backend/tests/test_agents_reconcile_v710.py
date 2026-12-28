@@ -79,6 +79,20 @@ def test_reconcile_imports_full_field_set(env):
     assert json.loads(got["extra_json"])["background_music"] == "lobby.wav"
 
 
+def test_reconcile_preserves_valid_language_hints_and_skips_malformed_list(env):
+    client, yaml_path = env
+    _write_yaml(yaml_path, {
+        "Desk": {"provider": "google_live", "prompt": "Hello", "input_language_codes": ["uk-UA", "UK-ua"]},
+        "Broken": {"provider": "google_live", "prompt": "Hello", "input_language_codes": "uk-UA"},
+    })
+    result = client.post("/api/agents-migration/reconcile")
+    assert result.status_code == 200
+    assert any(slug == "broken" and "input_language_codes" in error for slug, error in result.json()["skipped"])
+    assert client.get("/api/agents/broken").status_code == 404
+    desk = client.get("/api/agents/desk").json()
+    assert json.loads(desk["extra_json"])["input_language_codes"] == ["uk-UA"]
+
+
 def test_reconcile_rejects_unroutable_context(env):
     # A context with neither provider nor a pipeline fails _engine_ok, exactly like
     # create/patch. Reconcile must NOT silently create it as an unroutable agent.

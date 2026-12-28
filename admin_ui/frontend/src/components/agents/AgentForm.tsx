@@ -24,7 +24,7 @@ import {
 } from './agentToolInventory';
 import type { AgentResourceOption } from './ResourceAccessEditor';
 import {
-    ToolDef, AgentToolState, parseAgentConfig, serializeAgentConfig, phaseOf, isToolChecked,
+    ToolDef, AgentToolState, parseAgentConfig, serializeAgentConfig, validCallerLanguages, phaseOf, isToolChecked,
 } from './agentToolConfig';
 import { PromptToolHighlight } from '../ui/PromptToolHighlight';
 import { notify } from '../ui/notify';
@@ -366,6 +366,10 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onSaved, agent, initialSe
         if (draft.toolState.hangupMarkerStrategy !== 'inherit' && !draft.toolState.hangupEndCallMarkers.some(marker=>marker.trim())) {
             throw new Error('Add at least one end-call marker or select Inherit global');
         }
+        const languages = draft.toolState.inputLanguageCodes;
+        if ((isNew || languages !== accepted.current.toolState.inputLanguageCodes) && !validCallerLanguages(languages)) {
+            throw new Error('Enter comma-separated caller languages such as uk-UA, ru-RU or leave the field blank.');
+        }
         const payload = buildPayload(draft);
         const previous = buildPayload(accepted.current);
         const changed = Object.fromEntries(Object.entries(payload).filter(([key,value]) => JSON.stringify(value)!==JSON.stringify(previous[key])));
@@ -466,6 +470,10 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onSaved, agent, initialSe
     const fallbackDestinations = inactivityFallbackDestinations(
         transferDestinations, toolState.transferDestinationPolicy, toolState.transferDestinationKeys,
     );
+
+    const selectedProvider = providersRaw[toolState.provider] as Record<string, unknown> | undefined;
+    const providerKind = toolState.pipeline ? null : getEffectiveFullAgentKind(selectedProvider, toolState.provider);
+    const languageHintsInactive = selectedProvider?.use_vertex_ai === true || selectedProvider?.enable_input_transcription === false;
 
     const profileOptions = [
         { value: '', label: '— default —' },
@@ -691,6 +699,23 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onSaved, agent, initialSe
                     );
                 })()}
 
+                {(providerKind === 'google_live' || !validCallerLanguages(toolState.inputLanguageCodes)) && (
+                    <Field className="mb-4" htmlFor="agent-caller-languages" label="Caller languages"
+                        help="Google Live uses these BCP-47 hints for caller transcription only. Separate languages with commas. Leave blank for automatic detection.">
+                        <TextInput
+                            id="agent-caller-languages"
+                            placeholder="uk-UA, ru-RU"
+                            value={toolState.inputLanguageCodes}
+                            onChange={(e) => setToolState((s) => ({ ...s, inputLanguageCodes: e.target.value }))}
+                        />
+                        <p className="mt-1 text-xs text-muted-foreground">
+                            {providerKind !== 'google_live' || languageHintsInactive
+                                ? 'Inactive here. Saved hints apply only to Google Live Developer API with input transcription enabled.'
+                                : 'Optional. Use language tags such as uk-UA, zh-Hant-TW or es-419. Leave blank for automatic detection.'}
+                        </p>
+                    </Field>
+                )}
+
                 <FormSelect
                     id="agent-audio-profile"
                     label="Audio Profile"
@@ -842,7 +867,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onSaved, agent, initialSe
                     catalog={catalog}
                     catalogError={catalogError}
                     state={toolState}
-                    providerKind={toolState.pipeline ? null : getEffectiveFullAgentKind(providersRaw[toolState.provider], toolState.provider)}
+                    providerKind={providerKind}
                     hasLocalPrompt={Boolean(prompt.trim())}
                     onChange={setToolState}
                     transferDestinations={transferDestinations}

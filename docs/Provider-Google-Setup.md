@@ -83,6 +83,19 @@ If you omit these, the engine selects the default Agent/provider using the prece
 asterisk -rx "dialplan reload"
 ```
 
+## Caller transcription language hints
+
+If Google Live misidentifies a caller's language, open **Agents → your Google Live Agent → General → Caller languages**.
+Enter one tag such as `uk-UA`, or a comma-separated list such as `uk-UA, ru-RU`. Save and try a new call. Clear the field to return to automatic detection.
+
+AVA accepts BCP-47 tags with a two- or three-letter language, optional four-letter script and optional two-letter or three-digit region. Examples include `en`, `zh-Hant-TW` and `es-419`. These hints only affect the caller transcript. Set the reply language in the prompt and choose the voice separately. Compare similar calls with and without hints before relying on transcription quality.
+
+The [Google Live API](https://aistudio.google.com/api-reference/live#AudioTranscriptionConfig) accepts `inputAudioTranscription.languageCodes` on the Developer API. AVA sends hints only when input transcription is enabled. Vertex AI, other providers, modular pipelines and output transcription keep their existing behavior. A hint does not guarantee support for a particular language or model.
+
+The Agent stores `input_language_codes` in `extra_json`. Agent files carry it in `agent.advanced.input_language_codes`. Legacy context imports use a list such as `input_language_codes: ["uk-UA", "ru-RU"]`. Use the Agent editor for existing installations. Older versions with strict file validation may require removing this optional field before import.
+
+Thanks to [@gudge25](https://github.com/gudge25) for [the proposal and initial Gemini 3.8 Live test](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/1095). Comparative accuracy is still unmeasured.
+
 ## Google Live playback prefill (v7.7)
 
 `providers.google_live.playback_prefill_ms` is opt-in and defaults to `0`.
@@ -670,7 +683,7 @@ Pricing changes frequently; verify current rates and quotas in your Google Cloud
 **Guidance**:
 
 - **Do NOT set `realtimeInputConfig` for `google_live`** in this configuration.
-- Rely on Gemini Live's default activity detection and constrain language via the system prompt in `demo_google_live`.
+- Keep default activity detection for this profile. For Developer API caller transcripts, try [caller language hints](#caller-transcription-language-hints). Set the reply language in the system prompt.
 - If multilingual drift appears again, compare the setup payload against commit `d4affe8` and ensure `realtimeInputConfig` has not been reintroduced.
 
 ### Issue: Barge-In Not Working
