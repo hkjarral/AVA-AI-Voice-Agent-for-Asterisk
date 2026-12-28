@@ -12,8 +12,10 @@ screen, setting, signed request, enrollment or enforcement. Live calls are uncha
 | `caller-pins.db` | Profiles, salted scrypt hashes and attempts | The private Admin state volume |
 | `caller-pins-vault.db` | The hashing key, limits, each live subject and the erasure queue | Outside that volume |
 
-Both files are private to the Admin user (0600). The store refuses other file names and
-a vault anywhere inside the Admin state directory. A copy of the Admin volume alone therefore can't be used to guess PINs offline.
+Both files are private to the Admin user (0600). Every open enforces this before reading, so a file
+copied back with wider permissions is tightened, or refused if that fails. The store refuses other
+file names and a vault anywhere inside the Admin state directory. A copy of the Admin volume alone
+therefore can't be used to guess PINs offline.
 The vault lists caller numbers for live profiles, so protect it as personal data. A caller's
 number leaves the queue once their old scope is blocked. Configuration downloads refuse both
 files, including links to them.
@@ -81,6 +83,10 @@ which counts as losing it.
 
 ## Still to do
 
-The Admin API and screen, choosing the vault location, the signed and confidential engine channel,
+The vault gets its own private volume, mounted only in Admin and separate from `admin_state`. That
+mount comes with the Admin integration. Version 1 relies on an administrator confirming each
+recovery, audited without caller or PIN data.
+
+The Admin API and screen, the vault mount, the signed and confidential engine channel,
 audit entries, alerts for many failures, enrollment and the memory owner's side of the erasure are
 separate pieces.

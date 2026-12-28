@@ -141,7 +141,12 @@ class CallerPinStore:
     # Storage
 
     def _open(self):
-        # mode=rw: a missing file must block access, never become an empty store.
+        # A missing file must block access, never become an empty store.
+        self._db.lstat()
+        self._vault.lstat()
+        # A copied-back file may be readable by others.
+        ensure_private_database(self._db)
+        ensure_private_database(self._vault)
         db = sqlite3.connect(self._db.as_uri() + "?mode=rw", uri=True, timeout=5, isolation_level=None)
         try:
             db.row_factory = sqlite3.Row

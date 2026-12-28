@@ -506,6 +506,34 @@ def test_files_are_private_separate_and_hold_no_pin(rig, tmp_path):
         CallerPinStore(rig.db, rig.db.parent / "keys" / caller_pins.VAULT_NAME)
 
 
+@pytest.mark.parametrize("name", ["db", "vault"])
+def test_ordinary_open_makes_a_copied_file_private_before_reading_it(rig, monkeypatch, name):
+    subject, path = rig.enroll(), getattr(rig, name)
+    path.chmod(0o644)
+    connect, modes = sqlite3.connect, []
+
+    def spy(*args, **kwargs):
+        modes.extend(stat.S_IMODE(item.stat().st_mode) for item in (rig.db, rig.vault))
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(caller_pins.sqlite3, "connect", spy)
+    assert rig.open().is_current(TENANT, subject)
+    assert modes == [0o600, 0o600]
+
+
+@pytest.mark.parametrize("name", ["db", "vault"])
+def test_file_that_cannot_be_made_private_is_not_read(rig, monkeypatch, name):
+    subject, path = rig.enroll(), getattr(rig, name)
+    path.chmod(0o644)
+
+    def refuse(*args, **kwargs):
+        raise PermissionError
+
+    monkeypatch.setattr("services.sqlite_files.os.chmod", refuse)
+    with pytest.raises(StoreUnavailable):
+        rig.open().is_current(TENANT, subject)
+
+
 def test_vault_is_refused_anywhere_in_the_admin_state_directory(tmp_path, monkeypatch):
     monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(tmp_path))
     with pytest.raises(ValueError):
