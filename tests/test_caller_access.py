@@ -496,3 +496,17 @@ async def test_cancelled_before_claim_redacts_history_without_consuming_invocati
     call.manager.call_tool.assert_not_called()
     call.fresh.side_effect = None
     assert (await call.run(args))["status"] == "success"
+
+
+async def test_unguarded_stdio_preserves_original_response_timeout():
+    client = MCPStdioClient(server_id="local", command=[], env={}, cwd=None)
+
+    async def reply():
+        await client._handle_message({"id": 1, "result": {"ok": True}})
+
+    client._proc = SimpleNamespace(returncode=None, stdin=Mock(drain=reply))
+    async with client._write_lock:
+        task = asyncio.create_task(client.call_tool(name="lamp", arguments={}, timeout_ms=10))
+        await asyncio.sleep(0.04)
+    assert await task == {"ok": True}
+    assert not client._pending

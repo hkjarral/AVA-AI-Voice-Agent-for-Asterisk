@@ -95,25 +95,31 @@ class MCPStdioClient:
 
     async def request(self, method: str, params: Dict[str, Any], timeout_ms: Optional[int] = None, *, check_access=None) -> Dict[str, Any]:
         loop = asyncio.get_running_loop()
-        deadline = None
-        if timeout_ms is not None and int(timeout_ms) > 0:
-            deadline = loop.time() + float(timeout_ms) / 1000.0
+        timeout = float(timeout_ms) / 1000.0 if timeout_ms is not None and int(timeout_ms) > 0 else None
+        deadline = loop.time() + timeout if timeout is not None and check_access is not None else None
+        # Startup is shared. Do not interrupt the handshake on one tool's deadline.
+        await self._ensure_started()
+        if not self._proc or self._proc.returncode is not None:
+            raise MCPServerExited(f"MCP server '{self.server_id}' is not running")
+        if deadline is not None and loop.time() >= deadline:
+            raise TimeoutError
 
-        async with asyncio.timeout_at(deadline):
-            await self._ensure_started()
-            if not self._proc or self._proc.returncode is not None:
-                raise MCPServerExited(f"MCP server '{self.server_id}' is not running")
-
-            request_id = self._next_id
-            self._next_id += 1
-            fut: asyncio.Future = loop.create_future()
-            self._pending[request_id] = fut
-            payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}}
-            try:
-                await self._send(payload, check_access=check_access, deadline=deadline)
-                response = await fut
-            finally:
-                self._pending.pop(request_id, None)
+        request_id = self._next_id
+        self._next_id += 1
+        fut: asyncio.Future = loop.create_future()
+        self._pending[request_id] = fut
+        payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}}
+        try:
+            if check_access is None:
+                # Preserve the response-only budget for existing public tools.
+                await self._send(payload)
+                response = await asyncio.wait_for(fut, timeout=timeout)
+            else:
+                async with asyncio.timeout_at(deadline):
+                    await self._send(payload, check_access=check_access, deadline=deadline)
+                    response = await fut
+        finally:
+            self._pending.pop(request_id, None)
 
         if not isinstance(response, dict):
             raise MCPProtocolError(f"Invalid MCP response type: {type(response).__name__}")
