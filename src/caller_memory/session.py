@@ -205,19 +205,17 @@ class CallerMemorySession:
             return Outcome.DROPPED
         try:
             await self._bounded(self._provider.save(scope, note))
+        except asyncio.CancelledError:
+            if not self._may_finish(proposal):
+                await self._abandon_uncertain_save(scope, note.note_id)
+            raise
         except ProviderError as error:
             if error.outcome_known:
                 await self._journal.reject(note.note_id)
                 return Outcome.FAILED
             if self._may_finish(proposal):
                 return Outcome.PENDING
-            # Hide first. The provider may have saved the note before losing its reply.
-            # Keep the journal unresolved even after a successful best-effort delete.
-            await self._journal.withdraw(scope, note.note_id)
-            try:
-                await self._bounded(self._provider.delete(scope, note.note_id))
-            except ProviderError:
-                pass  # Reconciliation must retry after settling the ambiguous write.
+            await self._abandon_uncertain_save(scope, note.note_id)
             return Outcome.DROPPED
         if not await self._journal.activate(note.note_id, lambda: self._may_finish(proposal)):
             await self._erase(scope, note.note_id)
@@ -228,6 +226,15 @@ class CallerMemorySession:
             self._seen.pop(proposal.replaces, None)
             await self._erase(scope, proposal.replaces)
         return Outcome.SAVED
+
+    async def _abandon_uncertain_save(self, scope: str, note_id: str) -> None:
+        # Hide before best-effort deletion. Even a successful delete cannot
+        # settle an ambiguous write that could still arrive at the provider.
+        await self._journal.withdraw(scope, note_id)
+        try:
+            await self._bounded(self._provider.delete(scope, note_id))
+        except ProviderError:
+            pass  # Reconciliation must retry once the write has settled.
 
     async def recall(self, query: str, limit: int = 5) -> Recall:
         scope, epoch = self._authorize("read")

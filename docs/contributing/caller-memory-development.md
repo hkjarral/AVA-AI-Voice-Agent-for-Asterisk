@@ -17,10 +17,10 @@ A provider never receives a phone number, customer ID, tenant name or Agent name
 | Method | Called by | Behavior |
 | --- | --- | --- |
 | `verified(identity)` | Verification | Binds the identity to this call, then saves notes the caller approved before enrolling. |
-| `drop_identity()` | Verification | Clears the identity and unsaved work. Call it when a new verification starts. |
+| `drop_identity()` | Verification | Clears the identity and unsaved work. Use on identity loss or replacement. Preserve approved notes during initial enrollment. |
 | `handoff(agent)` | Engine | Clears the identity and unsaved work, even if the call returns to the same Agent. |
 | `cancel()` | Engine | Abandons unsaved work and keeps the identity. |
-| `end()` | Engine | Closes the session. A save the caller already approved may still finish. |
+| `end()` | Engine | Discard approvals waiting for identity. Saves already admitted with consent and identity may finish after normal hangup. |
 | `propose(text, replaces)` | Tool | Returns the exact text to read back. A replacement includes the old text and needs delete permission. |
 | `read_back_finished(reference, turn_index)` | Engine | Records that AVA finished speaking that exact note. |
 | `answer(turn)` | Engine | Handles the caller's next turn. |
@@ -74,6 +74,8 @@ Deleting a whole profile is an administrative action and is deliberately not par
 | `confirm_erased(note_id)` | Return `False` while the note is active or its save has no known result. |
 
 ## Run the contract
+
+The search fixture allows up to five seconds for test indexing. Use a synthetic indexing barrier in adapters that require longer. A result belonging to another subject must never appear, even during indexing.
 
 Add your implementation to the `provider` or `journal` fixture in `tests/caller_memory/test_caller_memory_contract.py`, keep the fakes, and run:
 

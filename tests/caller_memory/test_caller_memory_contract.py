@@ -570,7 +570,13 @@ async def test_provider_contract(provider):
     await provider.save("scope-a", Note("one", EMAIL))
     await provider.save("scope-a", Note("one", EMAIL))
     await provider.save("scope-b", Note("two", MORNING))
-    assert await provider.search("scope-a", "reminders", 5) == [Note("one", EMAIL)]
+    async with asyncio.timeout(5):
+        while True:
+            visible = await provider.search("scope-a", "reminders", 5)
+            if visible:
+                assert visible == [Note("one", EMAIL)]
+                break
+            await asyncio.sleep(0.02)
     assert await provider.search("scope-a", "reminders", 0) == []
     assert await provider.delete("scope-b", "one") and await provider.search("scope-a", "reminders", 5) == [Note("one", EMAIL)]
     assert await provider.delete("scope-a", "one") and await provider.search("scope-a", "reminders", 5) == []
@@ -676,3 +682,44 @@ async def test_journal_error_only_restores_untouched_current_approvals(world, mo
         expected = (Outcome.SAVED,) if transition == "none" else ()
         assert await session.verified(ANA) == expected
     assert world.provider.texts() == ([MORNING] if transition == "none" else [])
+
+
+@pytest.mark.parametrize("delete_fails", [False, True])
+async def test_cancelled_abandoned_save_withdraws_before_propagating(world, monkeypatch, delete_fails):
+    session = await world.verified()
+    accepted = asyncio.Event()
+
+    async def lose_response(scope, note):
+        world.provider.notes[scope, note.note_id] = note.text
+        accepted.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(world.provider, "save", lose_response)
+    if delete_fails:
+        world.provider.fail["delete"] = ProviderError("unavailable", outcome_known=False)
+    saving = world.start(world.approve(session, EMAIL))
+    await asyncio.wait_for(accepted.wait(), 2)
+    session.cancel()
+    saving.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await saving
+    pending, = world.journal.unresolved
+    assert world.journal.state[pending] == "withdrawn"
+    assert world.steps.calls.index("journal.withdraw") < world.steps.calls.index("provider.delete")
+    assert world.provider.texts() == ([EMAIL] if delete_fails else [])
+    assert not await world.journal.confirm_erased(pending)
+
+
+async def test_provider_contract_allows_indexing_lag(world, monkeypatch):
+    search = world.provider.search
+    indexed = False
+
+    async def delayed(*args):
+        nonlocal indexed
+        if not indexed:
+            indexed = True
+            return []
+        return await search(*args)
+
+    monkeypatch.setattr(world.provider, "search", delayed)
+    await test_provider_contract(world.provider)
