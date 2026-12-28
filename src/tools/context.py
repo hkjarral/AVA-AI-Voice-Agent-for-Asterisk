@@ -92,6 +92,13 @@ class ToolExecutionContext:
     recovery_input_fence: Optional[Dict[str, int]] = field(default=None, repr=False)
     turn_check: Optional[Callable[[], bool]] = field(default=None, repr=False)
 
+    refresh_access: Optional[Callable] = field(default=None, repr=False)
+    check_access: Optional[Callable[[], None]] = field(default=None, repr=False)
+    owner_pinned: bool = field(init=False, repr=False)
+
+    def __post_init__(self):
+        self.owner_pinned = self.expected_session is not None
+
     @staticmethod
     def is_pending_attended_transfer(session: Any) -> bool:
         """Return True when an attended transfer is awaiting a callee decision."""

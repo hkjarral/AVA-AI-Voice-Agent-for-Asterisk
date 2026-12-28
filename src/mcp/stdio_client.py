@@ -79,20 +79,22 @@ class MCPStdioClient:
         arguments: Dict[str, Any],
         timeout_ms: Optional[int] = None,
         meta: Optional[Dict[str, Any]] = None,
+        check_access=None,
     ) -> Dict[str, Any]:
         await self._ensure_started()
         timeout = self.default_timeout_ms if timeout_ms is None else int(timeout_ms)
         params: Dict[str, Any] = {"name": name, "arguments": arguments or {}}
         if meta:
             params["_meta"] = meta
-        return await self.request("tools/call", params, timeout_ms=timeout)
+        options = {"check_access": check_access} if check_access is not None else {}
+        return await self.request("tools/call", params, timeout_ms=timeout, **options)
 
     async def notify(self, method: str, params: Dict[str, Any]) -> None:
         await self._ensure_started()
         payload = {"jsonrpc": "2.0", "method": method, "params": params or {}}
         await self._send(payload)
 
-    async def request(self, method: str, params: Dict[str, Any], timeout_ms: Optional[int] = None) -> Dict[str, Any]:
+    async def request(self, method: str, params: Dict[str, Any], timeout_ms: Optional[int] = None, *, check_access=None) -> Dict[str, Any]:
         await self._ensure_started()
         if not self._proc or self._proc.returncode is not None:
             raise MCPServerExited(f"MCP server '{self.server_id}' is not running")
@@ -105,13 +107,15 @@ class MCPStdioClient:
         self._pending[request_id] = fut
 
         payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}}
-        await self._send(payload)
-
         timeout = None
         if timeout_ms is not None and int(timeout_ms) > 0:
             timeout = float(timeout_ms) / 1000.0
 
         try:
+            if check_access is None:
+                await self._send(payload)
+            else:
+                await self._send(payload, check_access=check_access)
             response = await asyncio.wait_for(fut, timeout=timeout)
         finally:
             self._pending.pop(request_id, None)
@@ -209,13 +213,15 @@ class MCPStdioClient:
         except Exception:
             logger.debug("Failed to terminate MCP server", server=self.server_id, exc_info=True)
 
-    async def _send(self, payload: Dict[str, Any]) -> None:
+    async def _send(self, payload: Dict[str, Any], *, check_access=None) -> None:
         proc = self._proc
         if not proc or proc.returncode is not None or not proc.stdin:
             raise MCPServerExited(f"MCP server '{self.server_id}' is not running")
 
         data = encode_message(payload)
         async with self._write_lock:
+            if check_access is not None:
+                await check_access()
             proc.stdin.write(data)
             await proc.stdin.drain()
 

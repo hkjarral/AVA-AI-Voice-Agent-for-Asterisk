@@ -528,7 +528,8 @@ async def execute_in_call_tool(tool, parameters, context, name):
             rec.tool_finished(invocation, "skipped")
         return {"status": "blocked", "error_code": "stale_conversation"}
     try:
-        result = await tool.execute(parameters, context)
+        from src.tools.caller_access import dispatch
+        result = await dispatch(tool, parameters, context, name)
     except Exception:
         if rec:
             rec.tool_finished(invocation, "failed")
@@ -561,6 +562,14 @@ async def record_in_call_tool_result(
         return None  # A retired request must not appear in a returning caller's history.
     record: Optional[Dict[str, Any]] = None
     try:
+        from src.tools.caller_access import CallerAccess
+        access = getattr(expected_session, "caller_access", None)
+        denied = isinstance(result, dict) and result.get("error_code") == "access_denied"
+        private = isinstance(access, CallerAccess) and access.protected_invocation(tool_call_id)
+        if private or denied:
+            # Keep the terminal fact without storing arguments, targets or private responses.
+            parameters = {}
+            result = {"status": normalize_tool_terminal_status(result, tool_name)}
         record = build_in_call_tool_record(
             call_id=call_id,
             tool_call_id=tool_call_id,

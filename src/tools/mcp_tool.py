@@ -155,6 +155,8 @@ class MCPTool(Tool):
     def slow_response_message(self) -> str:
         return self._behavior.slow_response_message or ""
 
+    supports_caller_verification = True
+
     async def execute(self, parameters: Dict[str, Any], context: ToolExecutionContext) -> Dict[str, Any]:
         call_id = getattr(context, "call_id", None)
         logger.info(
@@ -169,6 +171,9 @@ class MCPTool(Tool):
         call_kwargs: Dict[str, Any] = {}
         if self._behavior.send_call_context:
             call_kwargs["meta"] = await call_context_meta(context)
+        if isinstance(context, ToolExecutionContext) and context.refresh_access is not None:
+            await context.refresh_access()
+            call_kwargs["check_access"] = context.refresh_access
         result = await self._manager.call_tool(
             server_id=self._server_id,
             tool_name=self._mcp_tool_name,

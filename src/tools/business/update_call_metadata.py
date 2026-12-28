@@ -11,6 +11,8 @@ from src.tools.context import ToolExecutionContext
 class UpdateCallMetadataTool(Tool):
     """Update only call-local fields selected and marked correctable by an operator."""
 
+    supports_caller_verification = True
+
     def __init__(self, field_policies: Mapping[str, Mapping[str, Any]] | None = None):
         self._field_policies = {
             str(key): dict(policy)
@@ -72,4 +74,5 @@ class UpdateCallMetadataTool(Tool):
             field,
             parameters.get("value"),
             expected_session=getattr(context, "expected_session", None),
+            **({"check_access": context.check_access} if isinstance(context, ToolExecutionContext) and context.check_access is not None else {}),
         )

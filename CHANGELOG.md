@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Added [Core dispatch checks](docs/contributing/references/CALLER_ACCESS_DISPATCH.md) for call-scoped verification, including native, HTTP, MCP and recovered requests. Disabled by default. Thanks to @olliemaller and @ishaanxgupta for the keypad and memory work coordinated on [#977](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/977).
+
 ### Added
 
 - Added a [Home Assistant guide](docs/home-assistant.md) and example that let a test Agent ask about one light through the existing Streamable HTTP MCP client. No Core changes.

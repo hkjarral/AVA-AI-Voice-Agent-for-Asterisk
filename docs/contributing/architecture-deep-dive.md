@@ -103,8 +103,9 @@ a delayed start and bounded late-response cleanup. Only their owner stops them.
 See [tool lifecycle and validation](../TOOL_CALLING_GUIDE.md#ari-lifecycle-validation-boundary).
 
 The [caller identity contract](references/ISSUE_977_CALLER_VERIFICATION_V1.md)
-defines per-call verification state and policy for future integrations. It has
-synthetic coverage only. Live dispatch and memory do not use it yet.
+defines per-call verification state. The [tool dispatch checks](references/CALLER_ACCESS_DISPATCH.md)
+enforce trusted bindings and fail closed on unsupported protected tools.
+Coverage is synthetic. No operator configuration activates this yet.
 
 ## Architecture Overview
 

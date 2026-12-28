@@ -400,6 +400,7 @@ class SessionStore:
             # Two caller setups can both see an empty store before awaiting ARI.
             # Claim under the lock before consuming any answer or hangup evidence.
             if require_unclaimed and current is not None and current is not session:
+                session.retire_caller_access()
                 session.retire_resamplers()
                 return False
             # Late saves must not resurrect a removed or superseded conversation.
@@ -416,6 +417,7 @@ class SessionStore:
                 self._greeting_playbacks.pop(session.caller_channel_id, None)
                 self._persisted_hangups.pop(session.caller_channel_id, None)
             if current is not None and current is not session:
+                current.retire_caller_access()
                 current.retire_resamplers()
             # Store by call_id (canonical)
             self._sessions_by_call_id[session.call_id] = session
@@ -520,6 +522,7 @@ class SessionStore:
                     session.pending_deferred_transfer = {**pending, **action}
                     return "updated"
                 return "duplicate" if same else "conflict"
+            session.retire_caller_access()
             session.pending_deferred_transfer = dict(action)
             return "armed"
 
@@ -580,6 +583,7 @@ class SessionStore:
                 return False
             for name, value in changes.items():
                 setattr(session, name, value)
+            session.retire_caller_access()
             session.handoff_action_id = action_id
             return True
 
@@ -767,6 +771,7 @@ class SessionStore:
         value: Any,
         *,
         expected_session: Optional[CallSession] = None,
+        check_access=None,
     ) -> Dict[str, Any]:
         """Atomically correct one explicitly allowed metadata field.
 
@@ -784,6 +789,8 @@ class SessionStore:
 
         async with self._lock:
             session = self._sessions_by_call_id.get(call_id)
+            if check_access is not None:
+                check_access()
             if session is None or (expected_session is not None and session is not expected_session):
                 return {"status": "error", "message": "The call is no longer active."}
             if bool(getattr(session, "cleanup_in_progress", False)) or bool(
@@ -866,6 +873,7 @@ class SessionStore:
             if not session:
                 return None
             
+            session.retire_caller_access()
             # Direct expiry and terminal playback recovery can bypass Engine cleanup.
             session.retire_resamplers()
             if session.routing_method != "system_phone":
