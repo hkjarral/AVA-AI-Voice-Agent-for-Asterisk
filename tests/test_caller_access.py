@@ -640,3 +640,42 @@ async def test_public_pending_callback_keeps_safe_history_status(call):
     )
     assert record["status"] == "success" and record["result"] == "pending"
     assert "private" not in repr(record)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_operator_policy_without_live_verifier(call, enabled):
+    from src.core.caller_policy import CallerRules
+    rules = CallerRules.compile({"enabled": enabled, "tools": {"lamp": "either", "blind_transfer": "pin"}})
+    owner = call.owner
+    owner.caller_access = None
+    generation = replace(owner.tool_runtime_generation, caller_access_factory=None, caller_rules=rules)
+    owner.tool_runtime_generation = generation
+    assert (await call.run())["status"] == "blocked"
+    bind_caller_access(owner, generation)
+    assert (await call.run())["status"] == "blocked"
+    call.manager.call_tool.assert_not_called()
+    with pytest.raises(AccessDenied):
+        require_public(owner, "transfer_call")
+    require_public(owner, "other")
+    owner.caller_access = None
+    generation = replace(generation, caller_rules=CallerRules.compile({"agents": {"other": "pin"}}))
+    owner.tool_runtime_generation = generation
+    bind_caller_access(owner, generation)
+    assert (await call.run())["status"] == "success"
+    call.manager.call_tool.assert_awaited_once()
+
+
+async def test_minimum_survives_trusted_resolver_and_proof(call):
+    from src.core.caller_policy import CallerRules
+    rules = CallerRules.compile({"enabled": True, "agents": {"operator": "external"}})
+    owner = call.owner
+    owner.caller_access = None
+    owner.tool_runtime_generation = replace(owner.tool_runtime_generation, caller_rules=rules)
+    bind_caller_access(owner, owner.tool_runtime_generation)
+    call.access = owner.caller_access
+    call.session = call.access.verification
+    call.verify()
+    assert (await call.run())["status"] == "blocked"
+    call.rule = replace(call.rule, policy=VerificationPolicy())
+    assert (await call.run())["status"] == "blocked"
+    call.manager.call_tool.assert_not_called()

@@ -158,6 +158,12 @@ class VerificationSession:
         return now
 
     @property
+    def idle(self) -> bool:
+        """Only an open owner with neither a challenge nor a grant can start enrollment."""
+        self._expire()
+        return not self._closed and self._pending is None and self._grant is None
+
+    @property
     def verified_identity(self) -> CallerIdentity | None:
         """For trusted consumers. Check current action permissions separately."""
         self._expire()

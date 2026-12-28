@@ -822,6 +822,7 @@ class ConfigUpdate(BaseModel):
     content: str
     preserve_agent_text: bool = False
     form_save: bool = False
+    caller_policy_base: Optional[dict] = None
     mcp_servers_switched_on: list[str] = []
     mcp_switched_on: bool = False
     repair_revision: Optional[str] = None
@@ -1089,6 +1090,13 @@ def _validate_ai_agent_config(content: str, *, provider_names: Optional[set[str]
             status_code=500,
             detail=f"Server misconfiguration: cannot import config schema (src.config). Error: {exc}",
         )
+
+    if "caller_verification" in parsed:
+        from src.config.caller_verification import CallerVerificationConfig
+        try:
+            CallerVerificationConfig.model_validate(parsed["caller_verification"])
+        except ValidationError:
+            raise HTTPException(400, "Invalid caller verification settings. Check methods, canonical names and time limits.") from None
 
     # Native tool config is also saved by the normal full-document Tools/YAML flow.
     # Reject invalid shapes without returning Pydantic input values (possible keys).
@@ -1878,7 +1886,7 @@ def _drop_stale_mcp_settings(submitted, current, switched_on=(), mcp_switched_on
             found[name] = keep_off(found[name], original if isinstance(original, dict) else {"enabled": False}, True)
 
 
-def _save_editor_config(content, *, preserve_agent_text=False, form_save=False,
+def _save_editor_config(content, *, preserve_agent_text=False, form_save=False, caller_policy_base=None,
                         mcp_servers_switched_on=(), mcp_switched_on=False):
     # Resolve references under the writer lock so a concurrent password rotation
     # cannot be reverted by an older form's unchanged marker.
@@ -1897,6 +1905,12 @@ def _save_editor_config(content, *, preserve_agent_text=False, form_save=False,
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
         if form_save:
+            # A stale full-document form must not silently remove a newer restriction
+            # or resurrect one removed elsewhere. Only Tools submits a policy base.
+            saved = current.get("caller_verification", {})
+            requested = restored.get("caller_verification", {})
+            if not _same(saved, requested) and not _same(saved, caller_policy_base):
+                raise HTTPException(409, "Caller verification changed. Reload settings before saving.")
             restored = deepcopy(restored)
             _drop_stale_mcp_settings(restored, current, mcp_servers_switched_on, mcp_switched_on)
         if not _same(restored, incoming):
@@ -1952,6 +1966,8 @@ async def update_yaml_config(update: ConfigUpdate):
                 options = {name: getattr(update, name) for name in
                            ("preserve_agent_text", "form_save", "mcp_servers_switched_on", "mcp_switched_on")
                            if getattr(update, name)}
+                if update.caller_policy_base is not None:
+                    options["caller_policy_base"] = update.caller_policy_base
                 result = await asyncio.to_thread(_save_editor_config, update.content, **options)
             else:
                 result = await asyncio.to_thread(_repair_editor_override, update.content, update.repair_revision)

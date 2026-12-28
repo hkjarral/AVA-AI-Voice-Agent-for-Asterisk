@@ -10,6 +10,7 @@ import yaml from 'js-yaml';
 import { ArrowLeft, AlertCircle, RefreshCw, Loader2, Search, ChevronDown, ChevronRight } from 'lucide-react';
 import { YamlErrorBanner } from '../components/ui/YamlErrorBanner';
 import { ConfigCard } from '../components/ui/ConfigCard';
+import { CallerVerificationPanel } from '../components/config/CallerVerificationPanel';
 import { ToolList } from '../components/config/ToolList';
 import { ToolSection, toolSections, toolDefaults } from '../components/config/toolSections';
 import ToolForm from '../components/config/ToolForm';
@@ -220,6 +221,15 @@ const ToolsConfiguration = () => {
         };
     }, [config]);
 
+    const policyBase = (next: unknown) => {
+        const previous = settingsForm.savedValue?.caller_verification;
+        return equalSettings(next, previous) ? {} : { caller_policy_base: previous ?? {} };
+    };
+    const stalePolicy = (error: unknown) => {
+        const response = (error as { response?: { status: number; data?: { detail?: string } } })?.response;
+        return response?.status === 409 && response.data?.detail === 'Caller verification changed. Reload settings before saving.';
+    };
+
     const persistConfigNow = async (nextConfig: any) => {
         const ownsView = () => isMounted() && currentToken.current === token;
         setSaving(true);
@@ -227,7 +237,7 @@ const ToolsConfiguration = () => {
             const sanitized = sanitizeConfigForSave(nextConfig);
             await axios.post(
                 '/api/config/yaml',
-                { content: yaml.dump(sanitized), form_save: true },
+                { content: yaml.dump(sanitized), form_save: true, ...policyBase(sanitized.caller_verification) },
                 {
                     headers: { Authorization: `Bearer ${token}` },
                     timeout: 30000, // 30 second timeout
@@ -239,7 +249,12 @@ const ToolsConfiguration = () => {
             if (!equalSettings(latest, nextConfig)) settingsForm.setValue(latest);
             cache.invalidate(TOOL_CONFIG_QUERIES);
             await refetch();
-        } catch {
+        } catch (error) {
+            if (ownsView() && stalePolicy(error)) {
+                cache.invalidate(TOOL_CONFIG_QUERIES);
+                setRefreshConflict(true);
+                throw new Error('Caller verification changed. Reload settings before saving.');
+            }
             if (isMounted()) {
                 setApplyStatus(UNKNOWN_SAVE_STATUS);
                 setApplyUncertain(true);
@@ -307,7 +322,7 @@ const ToolsConfiguration = () => {
             requestStarted = true;
             const saved = await axios.post(
                 '/api/config/yaml',
-                { content, form_save: true },
+                { content, form_save: true, ...policyBase(sanitized.caller_verification) },
                 {
                     headers: { Authorization: `Bearer ${token}` },
                     timeout: 30000,
@@ -361,8 +376,13 @@ const ToolsConfiguration = () => {
             }
             await refetch();
             return receipt;
-        } catch {
+        } catch (error) {
             if (!ownsView()) throw new Error(UNKNOWN_SAVE_STATUS);
+            if (!configSaved && stalePolicy(error)) {
+                cache.invalidate(TOOL_CONFIG_QUERIES);
+                setRefreshConflict(true);
+                throw new Error('Caller verification changed. Reload settings before saving.');
+            }
             const detail = 'The request did not complete.';
             if (!requestStarted) {
                 setApplyStatus('Configuration was not saved. Correct validation errors and retry.');
@@ -661,6 +681,12 @@ const ToolsConfiguration = () => {
                     </div>
                     {activePhase === 'in_call' && <span className="text-xs text-muted-foreground">Defaults for every agent · which agent may use a tool is set in Agents → Tools</span>}
                 </div>
+                {activePhase === 'in_call' && <CallerVerificationPanel
+                    value={config.caller_verification}
+                    tools={toolCatalog.map(tool => tool.name)}
+                    disabled={Boolean(configRead.error || yamlError) || saving || settingsForm.saving || refreshConflict || restartingEngine || applyUncertain || checkingApplyStatus}
+                    onChange={next => setConfig({ ...configRef.current, caller_verification: next })}
+                />}
                 {activePhase === 'in_call' && <div className="rounded-xl border bg-card px-4 py-2"><ToolList config={config.tools || {}} query={query} onSelect={selectSection} /></div>}
             </div>
 

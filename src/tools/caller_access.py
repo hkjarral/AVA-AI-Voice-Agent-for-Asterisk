@@ -6,7 +6,7 @@ import asyncio
 import copy
 import json
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Awaitable, Callable
 
 from src.tools.runtime_config import ToolConfigPolicyError, ToolRuntimeGeneration
@@ -44,11 +44,15 @@ class CallerAccess:
     ):
         agent = session.agent_slug or session.context_name
         self.scope = CallScope(tenant, session.call_id, agent)
+        self._runtime = session.tool_runtime_generation
+        self.rules = self._runtime.caller_rules if isinstance(self._runtime, ToolRuntimeGeneration) else None
+        if self.rules is not None:
+            ttl_seconds = min(ttl_seconds, self.rules.ttl_seconds)
+            challenge_seconds = min(challenge_seconds, self.rules.challenge_seconds)
         self.verification = VerificationSession(
             self.scope, ttl_seconds=ttl_seconds, challenge_seconds=challenge_seconds,
         )
         self._owner = weakref.ref(session)
-        self._runtime = session.tool_runtime_generation
         self._agent = (session.agent_slug, session.context_name)
         if type(allowed_tools) is not frozenset or not all(type(n) is str and n for n in allowed_tools):
             raise ValueError("Expected canonical Agent tool names")
@@ -56,6 +60,8 @@ class CallerAccess:
         self._resolve = resolve
         self._is_current = is_current
         self._attempted: set[str] = set()
+        self.enrollment_task: asyncio.Task | None = None
+        self.enrollment_blocked = False
 
     def claim(self, invocation):
         # Atomic on the owning event loop. Never evict an uncertain operation to admit a retry.
@@ -67,14 +73,26 @@ class CallerAccess:
     def protected_invocation(self, invocation):
         return type(invocation) is str and invocation in self._attempted
 
+    def revoke(self):
+        self.verification.revoke()
+        self._cancel_enrollment()
+
+    def _cancel_enrollment(self):
+        task = self.enrollment_task
+        if task is not None and task is not asyncio.current_task() and not task.cancelling():
+            task.cancel()
+
     def close(self):
         self.verification.close()
+        self._cancel_enrollment()
 
     def resolve(self, name, arguments):
         rule = self._resolve(name, arguments)
         if (type(rule) is not ToolAccess or type(rule.policy) is not VerificationPolicy
                 or type(rule.permitted) is not bool):
             raise AccessDenied
+        if self.rules is not None:
+            rule = replace(rule, policy=self.rules.restrict(self.scope.agent, name, rule.policy))
         return rule
 
     def require_owner(self, owner, *, public_cancel=False, retired_message=False):
@@ -89,7 +107,7 @@ class CallerAccess:
             raise AccessDenied
         if (owner.handoff_action_id or getattr(owner, "transfer_active", False)
                 or owner.transfer_destination or (owner.pending_deferred_transfer and not public_cancel)):
-            self.verification.revoke()
+            self.revoke()
             raise AccessDenied
 
     async def confirm(self, candidate):
@@ -105,18 +123,44 @@ class CallerAccess:
         except Exception:
             pass
         if generation == self.verification.generation:
-            self.verification.revoke()
+            self.revoke()
         raise AccessDenied
+
+
+def _binding_required(generation):
+    return isinstance(generation, ToolRuntimeGeneration) and (
+        generation.caller_access_factory is not None
+        or (generation.caller_rules is not None and generation.caller_rules.has_requirements)
+    )
+
+
+def _without_verifier(session, rules):
+    """Only public requests can proceed through existing Agent and resource checks."""
+    async def unavailable(_):
+        return False
+
+    # There is no tenant authority or candidate in this mode. Even a grant
+    # supplied elsewhere cannot satisfy a protected request without a candidate.
+    return CallerAccess(
+        session, tenant="unconnected", allowed_tools=frozenset(session.tool_runtime_registry.list_tools()),
+        resolve=lambda name, _: ToolAccess(name, True, VerificationPolicy()),
+        is_current=unavailable, ttl_seconds=rules.ttl_seconds, challenge_seconds=rules.challenge_seconds,
+    )
 
 
 def bind_caller_access(session, generation):
     """Bind the trusted generation once. A failed setup cannot silently become public."""
-    if not isinstance(generation, ToolRuntimeGeneration) or generation.caller_access_factory is None:
+    if not _binding_required(generation):
         return
     try:
         if session.caller_access is not None:
             raise AccessDenied
-        access = generation.caller_access_factory(session)
+        if session.tool_runtime_generation is not generation:
+            raise AccessDenied
+        if generation.caller_access_factory is None:
+            access = _without_verifier(session, generation.caller_rules)
+        else:
+            access = generation.caller_access_factory(session)
         if type(access) is not CallerAccess or access._owner() is not session:
             raise AccessDenied
         session.caller_access = access
@@ -134,7 +178,7 @@ def _binding(owner):
     access = getattr(owner, "caller_access", None)
     generation = getattr(owner, "tool_runtime_generation", None)
     if access is None:
-        if isinstance(generation, ToolRuntimeGeneration) and generation.caller_access_factory is not None:
+        if _binding_required(generation):
             raise AccessDenied
     elif not isinstance(access, CallerAccess) or owner is not access._owner():
         raise AccessDenied
@@ -276,7 +320,7 @@ async def dispatch(tool, parameters, context, name):
     if action.name in {"blind_transfer", "live_agent_transfer", "attended_transfer", "leave_voicemail"}:
         if action.name == "live_agent_transfer":
             isolated.check_public_route = action.check_public_route
-        access.verification.revoke()
+        access.revoke()
     if action.protected:
         isolated.check_access = action.check
         isolated.refresh_access = action.validate

@@ -166,7 +166,8 @@ every service. Host `./data/` mounts at `/app/data/`; defaults include
   Extend the appropriate existing owner; do not add parallel call-state dictionaries.
 - **Caller identity:** The [Core contract](docs/contributing/references/ISSUE_977_CALLER_VERIFICATION_V1.md)
   has [dispatch checks](docs/contributing/references/CALLER_ACCESS_DISPATCH.md).
-  No shipped configuration installs a verifier. Keep identity, Agent permissions
+  [Operator policy](docs/Caller-Verification.md) is pinned per call. Enrollment
+  creates no proof. No live verifier ships here. Keep identity, Agent permissions
   and consent separate. Gate new in-call paths through `execute_in_call_tool` and
   check protected effects again after waits.
 - **Termination:** the engine owns farewell, caller-audio drain, hangup, and
