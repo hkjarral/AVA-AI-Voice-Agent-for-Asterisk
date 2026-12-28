@@ -82,7 +82,8 @@ To switch the test lamp, use mcp_home_assistant_turn_on or mcp_home_assistant_tu
 Do not switch anything else. Only say it worked if the tool succeeded.
 ```
 
-Repeat the test. Then add a second test light, leave it unexposed, ask for it, and check that it did not change.
+Ask for the light to be switched on and then off, and check each change in Home Assistant. Then add a second test
+light, leave it unexposed, ask for it, and check that it did not change.
 
 If a call to Home Assistant times out, the result is unknown and AVA does not repeat it. Check the light before
 trying again.
