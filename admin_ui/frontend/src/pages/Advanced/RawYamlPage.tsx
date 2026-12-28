@@ -79,8 +79,7 @@ const RawYamlPage = () => {
                 const body = draft.mode === 'repair' && draft.repair
                     ? {content:draft.content, repair_revision:draft.repair.revision} : {
                         content: draft.content,
-                        ...(draft.policyBase !== undefined || draft.content.includes('caller_verification')
-                            ? {caller_policy_base: draft.policyBase === undefined ? {} : draft.policyBase} : {}),
+                        caller_policy_base: draft.policyBase === undefined ? {} : draft.policyBase,
                     };
                 const response = await axios.post('/api/config/yaml', body);
                 // Read back the masked operator view before accepting the new baseline.

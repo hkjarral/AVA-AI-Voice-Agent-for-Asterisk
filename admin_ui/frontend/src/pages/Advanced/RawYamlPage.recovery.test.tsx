@@ -117,3 +117,14 @@ it('allows fixing an unrelated validation conflict without discarding a damaged 
     await waitFor(() => expect(saveButton().disabled).toBe(false));
     expect(screen.queryByRole('button', {name: /Reload configuration/i})).toBeNull();
 });
+
+it('sends an empty baseline for first creation regardless of quoted YAML key spelling', async () => {
+    read.mockResolvedValue(valid);
+    vi.mocked(axios.post).mockResolvedValueOnce({data: {}});
+    render(<RawYamlPage />);
+    const editor = await screen.findByRole('textbox', {name: 'YAML editor'});
+    const content = '"caller\\u005fverification": {default: pin}';
+    fireEvent.change(editor, {target: {value: content}});
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/config/yaml', {content, caller_policy_base: {}}));
+});

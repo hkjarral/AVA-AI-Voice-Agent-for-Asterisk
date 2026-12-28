@@ -700,3 +700,30 @@ async def test_unconnected_guard_intersects_agent_and_provider_before_direct_dis
     result = await call.run()
     assert result["status"] == ("success" if expected else "blocked")
     assert call.manager.call_tool.await_count == expected
+
+
+@pytest.mark.parametrize("protected", [False, True])
+async def test_background_email_uses_cleanup_permission_and_policy_not_model_exposure(call, protected):
+    from src.core.caller_policy import CallerRules
+    from src.tools.business.email_summary import SendEmailSummaryTool
+
+    owner = call.owner
+    summary = SendEmailSummaryTool()
+    call.registry.register_instance(summary)
+    owner.caller_access = None
+    owner.allowed_tools = []
+    name = "send_email_summary"
+    owner.tool_runtime_generation = replace(
+        owner.tool_runtime_generation, caller_access_factory=None,
+        caller_rules=CallerRules.compile({"tools": {name if protected else "other": "pin"}}),
+    )
+    bind_caller_access(owner, owner.tool_runtime_generation)
+    summary.execute = AsyncMock()
+    assert (await execute_in_call_tool(summary, {}, call.context, name))["status"] == "blocked"
+    summary.execute.assert_not_called()
+    owner.retire_caller_access()
+    if protected:
+        with pytest.raises(AccessDenied):
+            require_public(owner, name)
+    else:
+        require_public(owner, name)

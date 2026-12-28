@@ -212,6 +212,15 @@ def require_public(session, name):
         return
     try:
         canonical = session.tool_runtime_registry.canonicalize_tool_name(name)
+        if access.rules is not None and access._runtime.caller_access_factory is None:
+            # The engine has already selected this job under its own permissions.
+            # Automatic email also has an in-call definition, but cleanup does
+            # not require exposing that tool to the model. Still deny protected jobs.
+            if (session.tool_runtime_generation is not access._runtime
+                    or (session.agent_slug, session.context_name) != access._agent
+                    or access.rules.policy(access.scope.agent, canonical).accepted_methods() is not None):
+                raise AccessDenied
+            return
         rule = access.resolve(canonical, {})
     except Exception:
         raise AccessDenied from None

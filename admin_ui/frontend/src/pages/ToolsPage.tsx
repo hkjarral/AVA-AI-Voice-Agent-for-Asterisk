@@ -155,6 +155,7 @@ const ToolsConfiguration = () => {
         setBufferedInput(false);
         settingsForm.setValue(next);
     };
+    const expectedRevision = useRef<string | null | undefined>(undefined);
     const lastRead = useRef(configRead.data);
     useEffect(() => {
         const incoming = configRead.data;
@@ -171,6 +172,8 @@ const ToolsConfiguration = () => {
         }
         if (previous && equalSettings(incoming.config, previous.config)) return;
         if (equalSettings(incoming.config, settingsForm.savedValue)) return;
+        if (!equalSettings(incoming.config?.caller_verification, settingsForm.savedValue?.caller_verification))
+            expectedRevision.current = undefined;
         configRef.current = incoming.config;
         settingsForm.begin(incoming.config);
     }, [
@@ -221,12 +224,12 @@ const ToolsConfiguration = () => {
         };
     }, [config]);
 
-    const expectedRevision = useRef<string | null | undefined>(undefined);
     const rememberRevision = (hasPolicy: boolean, revision: unknown) => {
         expectedRevision.current = !hasPolicy ? undefined : typeof revision === 'string' && revision ? revision : null;
     };
     const unconfirmed = (revision: unknown) => expectedRevision.current !== undefined &&
         (!expectedRevision.current || revision !== expectedRevision.current);
+    const sharedSettings = 'The engine loaded the latest shared configuration. This does not confirm an earlier edit. Check the current caller rules before relying on them.';
     const mismatch = 'Caller verification is unconfirmed. Check the engine version and reload the latest settings before relying on these rules.';
     const policyBase = (next: unknown) => {
         const previous = settingsForm.savedValue?.caller_verification;
@@ -296,7 +299,8 @@ const ToolsConfiguration = () => {
             else if (data.restart_required) message = 'Current saved configuration requires an AI Engine restart.';
             else if (data.apply_required) message = 'Current saved configuration still needs Apply.';
             else if (data.running_config_hash === data.disk_config_hash) {
-                message = 'Current saved configuration is active. Save any remaining edits.';
+                message = expectedRevision.current === undefined && data.caller_policy_revision
+                    ? sharedSettings : 'Current saved configuration is active. Save any remaining edits.';
             } else throw new Error('Configuration hashes have not converged');
             setApplyStatus(message);
             setApplyUncertain(false);
@@ -490,6 +494,8 @@ const ToolsConfiguration = () => {
             } else if (response.data?.restart_required) {
                 setApplyStatus('Hot reload applied partially. Restart the AI Engine to finish applying changes.');
                 toast.warning('Restart still required', { description: response.data?.message });
+            } else if (expectedRevision.current === undefined && response.data?.caller_policy_revision) {
+                setApplyStatus(sharedSettings);
             } else {
                 const generation = response.data?.tool_generation;
                 const message = `Applied${generation ? ` as tool generation ${generation}` : ''}. New calls use it; active calls remain unchanged.`;
@@ -587,6 +593,10 @@ const ToolsConfiguration = () => {
     function resetDraft() {
         const latest = refreshConflict && !yamlError ? configRead.data?.config : settingsForm.savedValue;
         if (latest) {
+            if (!equalSettings(latest.caller_verification, settingsForm.savedValue?.caller_verification)) {
+                expectedRevision.current = undefined;
+                setApplyStatus(null);
+            }
             settingsForm.begin(latest);
             configRef.current = latest;
         }

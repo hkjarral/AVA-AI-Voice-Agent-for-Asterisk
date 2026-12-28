@@ -2819,6 +2819,7 @@ async def reload_ai_engine():
                 return {
                     "status": "partial",
                     "message": "Config updated but some changes require a restart to fully apply",
+                    "caller_policy_revision": data.get("caller_policy_revision"),
                     "changes": changes,
                     "restart_required": True,
                     "apply_required": False,

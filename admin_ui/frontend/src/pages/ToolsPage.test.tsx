@@ -890,3 +890,52 @@ it('checks engine confirmation after a restart even if general configuration has
     fireEvent.click(await screen.findByRole('button', { name: 'Restart AI Engine' }));
     await screen.findByText(/Caller verification is unconfirmed/);
 });
+
+it('distinguishes a standalone reload after navigation from confirmation of an earlier edit', async () => {
+    Object.assign(mocks.state, { applyRequired: true, recommendedApplyMethod: 'hot_reload' });
+    vi.mocked(axios.post).mockResolvedValue({data: {caller_policy_revision: 'later', tool_generation: 12}});
+    render(<ToolsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply Changes' }));
+    await screen.findByText(/latest shared configuration/);
+    expect(screen.queryByText(/Applied as tool generation/)).toBeNull();
+});
+
+it('preserves the pending restart warning for a confirmed partial application', async () => {
+    vi.mocked(axios.post).mockImplementation(async url => ({data: url === '/api/config/yaml'
+        ? {recommended_apply_method: 'hot_reload', caller_policy_revision: 'same'}
+        : {restart_required: true, caller_policy_revision: 'same'}}));
+    render(<ToolsPage />);
+    fireEvent.click(await screen.findByText('Caller verification'));
+    fireEvent.change(await screen.findByLabelText('Global requirement'), {target: {value: 'either'}});
+    fireEvent.click(screen.getByRole('button', {name: 'Save Changes'}));
+    await screen.findByText(/Saved and partially applied/);
+    expect(screen.queryByText(/Caller verification is unconfirmed/)).toBeNull();
+});
+
+it('drops the previous receipt when Reset adopts another editor’s policy', async () => {
+    const { QueryStore, QueryContext } = await import('../lib/query');
+    const store = new QueryStore();
+    const original = { ...fixture(), caller_verification: { default: 'pin' } };
+    mocks.load.mockResolvedValue({ config: original, yamlError: null });
+    Object.assign(mocks.state, { applyRequired: true, recommendedApplyMethod: 'hot_reload' });
+    vi.mocked(axios.post).mockImplementation(async url => ({data: url === '/api/config/yaml'
+        ? {recommended_apply_method: 'restart', caller_policy_revision: 'first'}
+        : {caller_policy_revision: 'second', tool_generation: 12}}));
+    render(<QueryContext.Provider value={store}><ToolsPage/></QueryContext.Provider>);
+    fireEvent.click(await screen.findByText('Caller verification'));
+    const select = await screen.findByLabelText('Global requirement');
+    fireEvent.change(select, {target: {value: 'either'}});
+    mocks.load.mockImplementation(async () => ({config: postedConfig(), yamlError: null}));
+    fireEvent.click(screen.getByRole('button', {name: 'Save Changes'}));
+    await screen.findByText('Saved. A restart is required for these changes.');
+    await waitFor(() => expect(select).toBeEnabled());
+    fireEvent.change(select, {target: {value: 'none'}});
+    mocks.load.mockResolvedValue({config: { ...fixture(), caller_verification: {default: 'external'} }, yamlError: null});
+    await act(async () => store.invalidate(['tools']));
+    await screen.findByText(/The saved configuration changed/);
+    fireEvent.click(screen.getByRole('button', {name: 'Reset'}));
+    expect(select).toHaveValue('external');
+    fireEvent.click(screen.getByRole('button', {name: 'Apply Changes'}));
+    await screen.findByText(/latest shared configuration/);
+    expect(screen.queryByText(/Caller verification is unconfirmed/)).toBeNull();
+});

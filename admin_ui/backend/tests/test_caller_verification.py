@@ -104,6 +104,10 @@ async def test_reload_and_status_require_exact_policy_receipt(monkeypatch, versi
     if version == "current":
         assert (await system.reload_ai_engine())["status"] == "success"
         assert state["apply_required"] is False
+        data["restart_required"] = True
+        partial = await system.reload_ai_engine()
+        assert partial["status"] == "partial"
+        assert partial["caller_policy_revision"] == data["caller_policy_revision"]
     else:
         with pytest.raises(HTTPException) as error:
             await system.reload_ai_engine()
