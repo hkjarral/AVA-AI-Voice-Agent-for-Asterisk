@@ -2,6 +2,7 @@
 import asyncio
 from importlib.metadata import version
 import json
+from pathlib import Path
 import sys
 
 import httpx
@@ -11,7 +12,8 @@ from mcp.shared.exceptions import MCPError
 
 
 async def check():
-    assert version("mcp") == "2.4.0"
+    pins = Path(__file__).with_name("requirements-mcp.txt").read_text(encoding="utf-8").splitlines()
+    assert f'mcp=={version("mcp")}' in pins
     endpoint, token = json.load(sys.stdin)
     async with httpx.AsyncClient(headers={"Authorization":"Bearer "+token},trust_env=False) as http:
         async with streamable_http_client(endpoint,http_client=http) as (read,write):

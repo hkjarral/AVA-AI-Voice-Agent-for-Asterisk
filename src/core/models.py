@@ -17,6 +17,7 @@ from .stage_events import StageRecorder
 from .transcript_log import TranscriptLog
 
 if TYPE_CHECKING:
+    from src.tools.caller_access import CallerAccess
     from .transport_orchestrator import TransportProfile as OrchestratorTransportProfile
     from .upstream_speech_evidence import UpstreamSpeechEvidence
 
@@ -394,6 +395,17 @@ class CallSession:
     # Stable across teardown retries, including a delayed ARI event after cleanup.
     history_record_id: str = field(default_factory=lambda: str(uuid4()), init=False, compare=False, repr=False)
     stage_events: StageRecorder = field(default_factory=StageRecorder, repr=False, compare=False)
+
+    caller_access: Optional["CallerAccess"] = field(default=None, init=False, repr=False, compare=False)
+
+    def revoke_caller_access(self) -> None:
+        """A reversible reservation invalidates proof but may return to this owner."""
+        if self.caller_access is not None:
+            self.caller_access.revoke()
+
+    def retire_caller_access(self) -> None:
+        if self.caller_access is not None:
+            self.caller_access.close()
 
     def retire_resamplers(self) -> None:
         """Drop all streaming history, including when callbacks retain this session."""

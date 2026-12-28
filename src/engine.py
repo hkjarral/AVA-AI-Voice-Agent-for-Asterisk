@@ -140,6 +140,7 @@ from src.tools.telephony.hangup_policy import (
     normalize_marker_list,
 )
 from src.tools.runtime_config import ToolConfigPolicyError
+from src.tools.caller_access import require_public, retire_access
 from src.tools.execution_history import (
     execute_in_call_tool,
     normalize_tool_terminal_status,
@@ -11426,7 +11427,11 @@ class Engine:
         tool_ctx.tool_call_id = tool_call_id
         tool_started = time.time()
         try:
-            result = await tool.execute(args, tool_ctx)
+            if current is None or latest.cleanup_in_progress or latest.cleanup_completed:
+                from src.tools.caller_access import dispatch_retired_message
+                result = await dispatch_retired_message(tool, args, tool_ctx, tool_name)
+            else:
+                result = await execute_in_call_tool(tool, args, tool_ctx, tool_name)
         except Exception:
             logger.warning("Recovered message tool raised", call_id=call_id, tool=tool_name, exc_info=True)
             result = {"status": "error", "message": "tool raised"}
@@ -12860,6 +12865,7 @@ class Engine:
         # Mutate the current session in place before any await: concurrent cleanup
         # and delayed terminal callbacks share this owner. Do not upsert a stale
         # session after cleanup has removed it.
+        retire_access(session)
         session.fax_handoff = True
         session.call_outcome = "transferred"
         session.transfer_destination = f"fax:{evidence['context']},{evidence['extension']}"
@@ -13700,6 +13706,7 @@ class Engine:
                     and stasis_end_channel.get("id") == session.caller_channel_id):
                 session.caller_stasis_ended = True
                 session.cleanup_in_progress = True
+                retire_access(session)
                 self._note_fax_handoff(session, stasis_end_channel, source="stasis_end")
 
             # Completed guard: some late events (e.g., streaming/playback teardown) can re-upsert
@@ -13746,6 +13753,7 @@ class Engine:
                 # session marker gives every late output boundary a durable
                 # signal that no new caller-facing work may start.
                 session.cleanup_in_progress = True
+                retire_access(session)
                 # Retire before any await. A late provider stop may race re-entry
                 # and cancellation can skip the rest of the teardown.
                 try:
@@ -14189,6 +14197,7 @@ class Engine:
                             )
                             # Execute synchronously to ensure session is available
                             # Email sending itself is still async (non-blocking)
+                            require_public(session, "send_email_summary")
                             await email_tool.execute({}, context)
                             logger.info("📧 Auto-triggered email summary", call_id=call_id)
             except RuntimeError as e:
@@ -23957,7 +23966,9 @@ class Engine:
                 except ValueError as exc:
                     raise ToolConfigPolicyError("Invalid knowledge folder grant") from exc
                 knowledge_folders = await folders_for_call(requested)
-            Engine._resolve_session_tool_runtime(self, session, no_input_context, knowledge_folders=knowledge_folders)
+            Engine._resolve_session_tool_runtime(
+                self, session, no_input_context, knowledge_folders=knowledge_folders, final_agent=True,
+            )
         except ToolConfigPolicyError as exc:
             message = (
                 f"context_resolution_failed: {resolved_context}: invalid Agent tool policy: "
@@ -24616,9 +24627,9 @@ class Engine:
         self,
         session: CallSession,
         context_config: Optional[Any] = None,
-        *, knowledge_folders=(),
+        *, knowledge_folders=(), final_agent: bool = False,
     ) -> None:
-        """Bind one generation + one agent policy to a call exactly once."""
+        """Pin the runtime early, then bind caller access only after Agent selection."""
         if getattr(session, "routing_method", None) == "system_phone":
             return
         generation = getattr(session, "tool_runtime_generation", None)
@@ -24721,6 +24732,29 @@ class Engine:
         }
         session.hangup_marker_policy = dict(session.tool_policy["hangup_markers"])
         self._overlay_vicidial_tool_runtime(session)
+        # Trusted code only. Model input, metadata and raw config cannot supply a factory.
+        if final_agent:
+            from src.tools.caller_access import bind_caller_access
+            rules = getattr(generation, "caller_rules", None)
+            permitted = frozenset()
+            if rules is not None and rules.has_requirements and generation.caller_access_factory is None:
+                from src.tools.base import ToolPhase
+
+                # Pin the Agent surface independently of model/provider input.
+                # A registered tool alone is never proof of an Agent grant.
+                names = list(getattr(context_config, "tools", None) or [])
+                if getattr(session, "oneshot_attempt_id", None):
+                    names = list(session.oneshot_tools or [])
+                elif isinstance(inline_http, (dict, list, tuple)):
+                    names.extend(inline_http)
+                selected = registry.get_tools_for_context(
+                    ToolPhase.IN_CALL, context_tool_names=names,
+                    disabled_global_tools=getattr(context_config, "disable_global_in_call_tools", None),
+                )
+                permitted = frozenset(Engine._apply_vicidial_tool_policy(
+                    session, [tool.definition.name for tool in selected],
+                ))
+            bind_caller_access(session, generation, allowed_tools=permitted)
         stale_resource_keys = {
             scope: list(keys)
             for scope, keys in effective.stale_resource_keys.items()
@@ -24785,7 +24819,9 @@ class Engine:
         can't be parsed/validated we report it invalid rather than claiming a
         restart is needed.
         """
+        generation = getattr(self, "_tool_generation", None)
         running_hash = self._config_hash
+        running_config = self.config
         try:
             disk_config = load_config()
         except Exception as e:
@@ -24805,7 +24841,7 @@ class Engine:
                 "disk_config_valid": False,
             }
         disk_hash = self._compute_config_hash(disk_config)
-        decision = classify_config_change(self.config, disk_config)
+        decision = classify_config_change(running_config, disk_config)
         deferred_restart = bool(
             getattr(self, "_restart_required_after_reload", False)
         )
@@ -24831,8 +24867,9 @@ class Engine:
                 else decision.apply_plan()
             ),
             "disk_config_valid": True,
-            "tool_generation": getattr(getattr(self, "_tool_generation", None), "generation_id", None),
-            "tool_config_hash": getattr(getattr(self, "_tool_generation", None), "config_hash", None),
+            "tool_generation": getattr(generation, "generation_id", None),
+            "tool_config_hash": getattr(generation, "config_hash", None),
+            "caller_policy_revision": getattr(generation, "caller_policy_revision", None),
         }
     
     @staticmethod
@@ -28831,6 +28868,7 @@ class Engine:
 
                 try:
                     # Execute tool with timeout
+                    require_public(session, tool_name)
                     tool_results = await asyncio.wait_for(
                         tool.execute(pre_call_ctx),
                         timeout=timeout_ms / 1000.0
@@ -29093,6 +29131,7 @@ class Engine:
                 status = "ok"
                 error_message = None
                 try:
+                    require_public(session, tool_name)
                     await asyncio.wait_for(tool.execute(post_call_ctx), timeout=tool_timeout)
                 except asyncio.TimeoutError:
                     status = "timeout"
@@ -29899,6 +29938,7 @@ class Engine:
                 "note": "Changes apply to new calls. Active calls use their captured generation.",
                 "tool_generation": new_tool_generation.generation_id,
                 "tool_config_hash": new_tool_generation.config_hash,
+                "caller_policy_revision": getattr(new_tool_generation, "caller_policy_revision", None),
                 "apply_required": False,
                 "restart_required": self._restart_required_after_reload,
                 "recommended_apply_method": (

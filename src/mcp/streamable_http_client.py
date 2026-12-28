@@ -193,6 +193,7 @@ class MCPStreamableHTTPClient:
         arguments: Dict[str, Any],
         timeout_ms: Optional[int] = None,
         meta: Optional[Dict[str, Any]] = None,
+        check_access=None,
     ) -> Dict[str, Any]:
         async def invoke(client: Client) -> Dict[str, Any]:
             # The modern protocol can mirror schema-annotated arguments into
@@ -200,6 +201,8 @@ class MCPStreamableHTTPClient:
             tools = await self._list_all(client)
             if not any(tool["name"] == name for tool in tools):
                 raise MCPProtocolError(f"MCP server '{self.server_id}' did not advertise tool '{name}'")
+            if check_access is not None:
+                await check_access()
             result = await client.session.call_tool(
                 name,
                 arguments or {},
@@ -210,7 +213,7 @@ class MCPStreamableHTTPClient:
                 raise MCPProtocolError(f"MCP server '{self.server_id}' returned an unsupported tool result")
             return result.model_dump(by_alias=True, exclude_none=True)
 
-        return await self._execute("tools/call", timeout_ms or self.default_timeout_ms, invoke)
+        return await self._execute("tools/call", timeout_ms or self.default_timeout_ms, invoke, check_access=check_access)
 
     async def _list_all(self, client: Client) -> List[Dict[str, Any]]:
         tools: List[Dict[str, Any]] = []
@@ -232,6 +235,7 @@ class MCPStreamableHTTPClient:
         operation: str,
         timeout_ms: int,
         action: Callable[[Client], Awaitable[_T]],
+        *, check_access=None,
     ) -> _T:
         if self._closing:
             raise MCPServerExited(f"MCP server '{self.server_id}' is shutting down")
@@ -252,6 +256,8 @@ class MCPStreamableHTTPClient:
             except (ValueError, TypeError, httpx2.RequestNotRead):
                 return
             if isinstance(envelope, dict) and envelope.get("method") == "tools/call":
+                if check_access is not None:
+                    await check_access()
                 tool_post_attempted = True
 
         try:
@@ -273,6 +279,13 @@ class MCPStreamableHTTPClient:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            if check_access is not None and not tool_post_attempted:
+                # SDK task groups wrap either pre-send check on context exit.
+                from src.tools.caller_access import AccessDenied
+                if isinstance(exc, AccessDenied) or (
+                    isinstance(exc, BaseExceptionGroup) and exc.subgroup(AccessDenied) is not None
+                ):
+                    raise AccessDenied from None
             logger.warning(
                 "MCP HTTP operation failed",
                 server=self.server_id,

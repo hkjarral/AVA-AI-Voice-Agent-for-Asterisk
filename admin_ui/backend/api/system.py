@@ -2721,6 +2721,28 @@ async def _poll_health(service_name: str, timeout_seconds: int = 30) -> str:
             await asyncio.sleep(poll_interval)
 
 
+def _caller_policy_matches(data: dict) -> bool:
+    """A successful legacy reload may have silently discarded this entire section."""
+    from src.config.caller_verification import CallerVerificationConfig
+
+    try:
+        current = _read_merged_config_dict_for_system()
+        actual = data.get("caller_policy_revision")
+        if actual is None and "caller_verification" not in current:
+            return True
+        policy = current.get("caller_verification", {})
+        if "$" in str(policy):
+            from .config import _temporary_dotenv, settings
+            from src.config.loaders import load_yaml_with_local_override
+            with _temporary_dotenv(settings.ENV_PATH):
+                policy = load_yaml_with_local_override(settings.CONFIG_PATH).get("caller_verification", {})
+        expected = CallerVerificationConfig.model_validate(policy)
+        return actual == expected.revision()
+    except Exception:
+        # Never echo a failed YAML parse or invalid policy via the reload proxy.
+        return False
+
+
 @router.post("/containers/ai_engine/reload")
 async def reload_ai_engine():
     """
@@ -2781,6 +2803,8 @@ async def reload_ai_engine():
         
         if resp.status_code == 200:
             data = resp.json()
+            if not await asyncio.to_thread(_caller_policy_matches, data):
+                raise HTTPException(409, "Caller policy not confirmed. Check engine version and saved settings.")
             changes = data.get("changes", [])
             # Prefer the engine's shared classification. Keep marker detection
             # only as a compatibility fallback for older engine versions.
@@ -2795,6 +2819,7 @@ async def reload_ai_engine():
                 return {
                     "status": "partial",
                     "message": "Config updated but some changes require a restart to fully apply",
+                    "caller_policy_revision": data.get("caller_policy_revision"),
                     "changes": changes,
                     "restart_required": True,
                     "apply_required": False,
@@ -2806,6 +2831,7 @@ async def reload_ai_engine():
             return {
                 "status": "success",
                 "message": data.get("message", "Configuration reloaded"),
+                "caller_policy_revision": data.get("caller_policy_revision"),
                 "changes": changes,
                 "restart_required": False,
                 "apply_required": False,
@@ -2839,6 +2865,8 @@ async def reload_ai_engine():
             status_code=503,
             detail="AI Engine is not running. Start it first."
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error reloading AI Engine: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -9171,6 +9199,11 @@ async def get_config_state():
             return _CONFIG_STATE_SAFE_FALLBACK
         data = resp.json()
         data["engine_reachable"] = True
+        if data.get("disk_config_valid") and not await asyncio.to_thread(_caller_policy_matches, data):
+            data["caller_policy_confirmed"] = False
+            data["apply_required"] = True
+            if not data.get("restart_required"):
+                data["recommended_apply_method"] = "hot_reload"
         return data
     except Exception as exc:
         logger.debug("Engine /config/state unreachable (%s: %s); using safe fallback", type(exc).__name__, exc)

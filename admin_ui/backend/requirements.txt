@@ -1,4 +1,4 @@
-fastapi==0.168.3
+fastapi==0.168.5
 # Keep FastAPI and OpenTelemetry in sync for the logging API.
 opentelemetry-api==1.46.2
 uvicorn==0.58.0

@@ -131,6 +131,13 @@ async def test_real_provider_adapter_routes_only_the_four_native_schemas(caplog)
 
     peer = SimpleNamespace(tool=AsyncMock(return_value={"status": "healthy"}))
     registry = phone_registry("leg", "private-grant", peer)
+    from src.core.models import CallSession
+    from src.core.session_store import SessionStore
+
+    owner = CallSession("leg", "leg", routing_method="system_phone")
+    owner.tool_runtime_registry = registry
+    store = SessionStore()
+    await store.upsert_call(owner)
     adapter = OpenAIToolAdapter(registry)
     allowed = list(PHONE_TOOLS)
     assert {item["name"] for item in adapter.get_tools_config(allowed)} == set(allowed)
@@ -150,7 +157,8 @@ async def test_real_provider_adapter_routes_only_the_four_native_schemas(caplog)
                 "call_id": "leg",
                 "caller_channel_id": "leg",
                 "allowed_tools": allowed,
-                "session_store": None,
+                "session_store": store,
+                "expected_session": owner,
                 "ari_client": None,
                 "config": {"tools": {}},
             },

@@ -129,11 +129,18 @@ class VerificationSession:
         self._ttl = ttl_seconds
         self._clock = clock
         self._closed = False
+        self._generation = 0
         self._pending: _Pending | None = None
         self._grant: _Grant | None = None
 
+    @property
+    def generation(self) -> int:
+        """Invalidate work in flight even when the same profile verifies again."""
+        return self._generation
+
     def revoke(self) -> None:
         """Invalidate on reset, policy/owner changes or cancellation."""
+        self._generation += 1
         self._pending = None
         self._grant = None
 
@@ -149,6 +156,12 @@ class VerificationSession:
         if self._grant and not 0 <= now - self._grant.verified_at < self._ttl:
             self.revoke()
         return now
+
+    @property
+    def idle(self) -> bool:
+        """Only an open owner with neither a challenge nor a grant can start enrollment."""
+        self._expire()
+        return not self._closed and self._pending is None and self._grant is None
 
     @property
     def verified_identity(self) -> CallerIdentity | None:

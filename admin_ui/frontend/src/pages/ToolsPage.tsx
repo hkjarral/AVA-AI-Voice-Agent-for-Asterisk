@@ -10,6 +10,7 @@ import yaml from 'js-yaml';
 import { ArrowLeft, AlertCircle, RefreshCw, Loader2, Search, ChevronDown, ChevronRight } from 'lucide-react';
 import { YamlErrorBanner } from '../components/ui/YamlErrorBanner';
 import { ConfigCard } from '../components/ui/ConfigCard';
+import { CallerVerificationPanel } from '../components/config/CallerVerificationPanel';
 import { ToolList } from '../components/config/ToolList';
 import { ToolSection, toolSections, toolDefaults } from '../components/config/toolSections';
 import ToolForm from '../components/config/ToolForm';
@@ -154,6 +155,7 @@ const ToolsConfiguration = () => {
         setBufferedInput(false);
         settingsForm.setValue(next);
     };
+    const expectedRevision = useRef<string | null | undefined>(undefined);
     const lastRead = useRef(configRead.data);
     useEffect(() => {
         const incoming = configRead.data;
@@ -170,6 +172,8 @@ const ToolsConfiguration = () => {
         }
         if (previous && equalSettings(incoming.config, previous.config)) return;
         if (equalSettings(incoming.config, settingsForm.savedValue)) return;
+        if (!equalSettings(incoming.config?.caller_verification, settingsForm.savedValue?.caller_verification))
+            expectedRevision.current = undefined;
         configRef.current = incoming.config;
         settingsForm.begin(incoming.config);
     }, [
@@ -220,26 +224,48 @@ const ToolsConfiguration = () => {
         };
     }, [config]);
 
+    const rememberRevision = (hasPolicy: boolean, revision: unknown) => {
+        expectedRevision.current = !hasPolicy ? undefined : typeof revision === 'string' && revision ? revision : null;
+    };
+    const unconfirmed = (revision: unknown) => expectedRevision.current !== undefined &&
+        (!expectedRevision.current || revision !== expectedRevision.current);
+    const sharedSettings = 'The engine loaded the latest shared configuration. This does not confirm an earlier edit. Check the current caller rules before relying on them.';
+    const mismatch = 'Caller verification is unconfirmed. Check the engine version and reload the latest settings before relying on these rules.';
+    const policyBase = (next: unknown) => {
+        const previous = settingsForm.savedValue?.caller_verification;
+        return equalSettings(next, previous) ? {} : { caller_policy_base: previous ?? {} };
+    };
+    const stalePolicy = (error: unknown) => {
+        const response = (error as { response?: { status: number; data?: { detail?: string } } })?.response;
+        return response?.status === 409 && response.data?.detail === 'Caller verification changed. Reload settings before saving.';
+    };
+
     const persistConfigNow = async (nextConfig: any) => {
         const ownsView = () => isMounted() && currentToken.current === token;
         setSaving(true);
         try {
             const sanitized = sanitizeConfigForSave(nextConfig);
-            await axios.post(
+            const saved = await axios.post(
                 '/api/config/yaml',
-                { content: yaml.dump(sanitized), form_save: true },
+                { content: yaml.dump(sanitized), form_save: true, ...policyBase(sanitized.caller_verification) },
                 {
                     headers: { Authorization: `Bearer ${token}` },
                     timeout: 30000, // 30 second timeout
                 }
             );
             if (!ownsView()) throw new Error(UNKNOWN_SAVE_STATUS);
+            rememberRevision(sanitized.caller_verification !== undefined, saved.data?.caller_policy_revision);
             const latest = configRef.current;
             settingsForm.begin(nextConfig);
             if (!equalSettings(latest, nextConfig)) settingsForm.setValue(latest);
             cache.invalidate(TOOL_CONFIG_QUERIES);
             await refetch();
-        } catch {
+        } catch (error) {
+            if (ownsView() && stalePolicy(error)) {
+                cache.invalidate(TOOL_CONFIG_QUERIES);
+                setRefreshConflict(true);
+                throw new Error('Caller verification changed. Reload settings before saving.');
+            }
             if (isMounted()) {
                 setApplyStatus(UNKNOWN_SAVE_STATUS);
                 setApplyUncertain(true);
@@ -269,10 +295,12 @@ const ToolsConfiguration = () => {
                 throw new Error('Current configuration status unavailable');
             }
             let message: string;
-            if (data.restart_required) message = 'Current saved configuration requires an AI Engine restart.';
+            if (data.caller_policy_confirmed === false || unconfirmed(data.caller_policy_revision)) message = mismatch;
+            else if (data.restart_required) message = 'Current saved configuration requires an AI Engine restart.';
             else if (data.apply_required) message = 'Current saved configuration still needs Apply.';
             else if (data.running_config_hash === data.disk_config_hash) {
-                message = 'Current saved configuration is active. Save any remaining edits.';
+                message = expectedRevision.current === undefined && data.caller_policy_revision
+                    ? sharedSettings : 'Current saved configuration is active. Save any remaining edits.';
             } else throw new Error('Configuration hashes have not converged');
             setApplyStatus(message);
             setApplyUncertain(false);
@@ -307,7 +335,7 @@ const ToolsConfiguration = () => {
             requestStarted = true;
             const saved = await axios.post(
                 '/api/config/yaml',
-                { content, form_save: true },
+                { content, form_save: true, ...policyBase(sanitized.caller_verification) },
                 {
                     headers: { Authorization: `Bearer ${token}` },
                     timeout: 30000,
@@ -315,6 +343,7 @@ const ToolsConfiguration = () => {
             );
             configSaved = true;
             if (!ownsView()) throw new Error(UNKNOWN_SAVE_STATUS);
+            rememberRevision(sanitized.caller_verification !== undefined, saved.data?.caller_policy_revision);
             acceptedDraft.current = snapshot;
             receipt = settingsSaveResult(saved.data ?? {});
             if (!receipt.applyPlan) {
@@ -342,7 +371,10 @@ const ToolsConfiguration = () => {
                     }
                 );
                 if (!ownsView()) throw new Error(UNKNOWN_SAVE_STATUS);
-                if (applied.data?.restart_required) {
+                if (unconfirmed(applied.data?.caller_policy_revision)) {
+                    setApplyStatus(mismatch);
+                    toast.warning(mismatch);
+                } else if (applied.data?.restart_required) {
                     setApplyStatus(
                         'Saved and partially applied. Restart the AI Engine to finish applying changes.'
                     );
@@ -361,8 +393,13 @@ const ToolsConfiguration = () => {
             }
             await refetch();
             return receipt;
-        } catch {
+        } catch (error) {
             if (!ownsView()) throw new Error(UNKNOWN_SAVE_STATUS);
+            if (!configSaved && stalePolicy(error)) {
+                cache.invalidate(TOOL_CONFIG_QUERIES);
+                setRefreshConflict(true);
+                throw new Error('Caller verification changed. Reload settings before saving.');
+            }
             const detail = 'The request did not complete.';
             if (!requestStarted) {
                 setApplyStatus('Configuration was not saved. Correct validation errors and retry.');
@@ -416,8 +453,8 @@ const ToolsConfiguration = () => {
                 return;
             }
 
-            await refetch();
-            if (ownsView()) toast.success('AI Engine restarted! Changes are now active.');
+            setApplyStatus('AI Engine restarted. Checking the active configuration.');
+            await refreshApplyStatus();
         } catch (error: any) {
             if (ownsView()) {
                 if (error.response?.status === 409) {
@@ -451,9 +488,14 @@ const ToolsConfiguration = () => {
                 timeout: 30000,
             });
             if (!ownsView()) return;
-            if (response.data?.restart_required) {
+            if (unconfirmed(response.data?.caller_policy_revision)) {
+                setApplyStatus(mismatch);
+                toast.warning(mismatch);
+            } else if (response.data?.restart_required) {
                 setApplyStatus('Hot reload applied partially. Restart the AI Engine to finish applying changes.');
                 toast.warning('Restart still required', { description: response.data?.message });
+            } else if (expectedRevision.current === undefined && response.data?.caller_policy_revision) {
+                setApplyStatus(sharedSettings);
             } else {
                 const generation = response.data?.tool_generation;
                 const message = `Applied${generation ? ` as tool generation ${generation}` : ''}. New calls use it; active calls remain unchanged.`;
@@ -551,6 +593,10 @@ const ToolsConfiguration = () => {
     function resetDraft() {
         const latest = refreshConflict && !yamlError ? configRead.data?.config : settingsForm.savedValue;
         if (latest) {
+            if (!equalSettings(latest.caller_verification, settingsForm.savedValue?.caller_verification)) {
+                expectedRevision.current = undefined;
+                setApplyStatus(null);
+            }
             settingsForm.begin(latest);
             configRef.current = latest;
         }
@@ -661,6 +707,12 @@ const ToolsConfiguration = () => {
                     </div>
                     {activePhase === 'in_call' && <span className="text-xs text-muted-foreground">Defaults for every agent · which agent may use a tool is set in Agents → Tools</span>}
                 </div>
+                {activePhase === 'in_call' && <CallerVerificationPanel
+                    value={config.caller_verification}
+                    tools={toolCatalog.map(tool => tool.name)}
+                    disabled={Boolean(configRead.error || yamlError) || saving || settingsForm.saving || refreshConflict || restartingEngine || applyUncertain || checkingApplyStatus}
+                    onChange={next => setConfig({ ...configRef.current, caller_verification: next })}
+                />}
                 {activePhase === 'in_call' && <div className="rounded-xl border bg-card px-4 py-2"><ToolList config={config.tools || {}} query={query} onSelect={selectSection} /></div>}
             </div>
 

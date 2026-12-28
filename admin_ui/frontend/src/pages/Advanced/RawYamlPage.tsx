@@ -28,13 +28,14 @@ type YamlDraft = {
     mode: 'ready' | 'blocked' | 'offer' | 'repair';
     message?: string;
     repair?: OverrideRepair;
+    policyBase?: unknown;
 };
 
 async function readYaml(): Promise<YamlDraft> {
     const guidance = 'Repair the configuration file on the server, then reload.';
     try {
         const result = await loadConfigYaml(true);
-        if (!result.yamlError) return {mode: 'ready', content: result.content};
+        if (!result.yamlError) return {mode: 'ready', content: result.content, policyBase: result.config?.caller_verification};
         const {line, column} = result.yamlError;
         const location = Number.isInteger(line) && Number.isInteger(column) ? ` at line ${line}, column ${column}` : '';
         return {mode: 'blocked', content: '', message: `Invalid YAML${location}. ${guidance}`};
@@ -76,15 +77,19 @@ const RawYamlPage = () => {
         save: async draft => {
             try {
                 const body = draft.mode === 'repair' && draft.repair
-                    ? {content:draft.content, repair_revision:draft.repair.revision} : {content:draft.content};
+                    ? {content:draft.content, repair_revision:draft.repair.revision} : {
+                        content: draft.content,
+                        caller_policy_base: draft.policyBase === undefined ? {} : draft.policyBase,
+                    };
                 const response = await axios.post('/api/config/yaml', body);
                 // Read back the masked operator view before accepting the new baseline.
                 accepted.current = await readYaml();
                 return settingsSaveResult(response.data ?? {});
             } catch (error) {
                 const response = (error as {response?:{status?:number;data?:{detail?:unknown}}}).response;
-                if (draft.mode==='repair' && response?.status===409) setConflict(true);
                 const detail = response?.data?.detail;
+                if (response?.status === 409 && (draft.mode === 'repair' ||
+                    detail === 'Caller verification changed. Reload settings before saving.')) setConflict(true);
                 const message = typeof detail === 'string' && detail ? detail : 'Failed to save configuration';
                 toast.error(message);
                 throw new Error(message);
@@ -297,7 +302,7 @@ const RawYamlPage = () => {
             </p>}
             {!form.loading && (!editable || conflict) && (
                 <button className="self-start rounded-md border border-input px-4 py-2 text-sm" onClick={async () => {
-                    if (form.dirty && !await confirm({title: 'Discard this repair draft?', description: 'Reload reads the current configuration from disk.', confirmText: 'Reload', variant: 'destructive'})) return;
+                    if (form.dirty && !await confirm({title: repairing ? 'Discard this repair draft?' : 'Discard this draft?', description: 'Reload reads the current configuration from disk.', confirmText: 'Reload', variant: 'destructive'})) return;
                     setConflict(false);
                     await form.reload();
                 }}>

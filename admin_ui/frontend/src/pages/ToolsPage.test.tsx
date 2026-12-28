@@ -809,3 +809,133 @@ describe('Tools shared read cache and Save Changes',()=>{
         expect(screen.getByLabelText('Default Farewell Message')).toHaveValue('Updated elsewhere.');
     });
 });
+
+it('saves caller policy through the Tools document without changing tool permissions', async () => {
+    vi.mocked(axios.get).mockImplementation(async url => ({ data: url === '/api/agents'
+        ? [{ slug: 'desk' }] : { tools: [{ name: 'lamp', description: 'Light' }] } }));
+    render(<ToolsPage />);
+    fireEvent.click(await screen.findByText('Caller verification'));
+    const enabled = await screen.findByLabelText('Allow verification when connected');
+    expect(enabled).not.toBeChecked();
+    expect(screen.getByText(/No live verifier/)).toBeVisible();
+    fireEvent.click(enabled);
+    fireEvent.click(screen.getByLabelText(/Allow callers to enroll/));
+    await screen.findByRole('option', { name: 'desk' });
+    for (const [label, value] of [['Global requirement', 'either'], ['Agent restriction', 'desk'],
+        ['Agent method', 'pin'], ['Tool restriction', 'lamp'], ['Tool method', 'external'],
+        ['Challenge timeout', '15']]) {
+        fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    }
+    expect(screen.getByText('Protected actions blocked')).toBeVisible();
+    expectNoConfigurationWrites();
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(postedConfig()).toMatchObject({
+        caller_verification: { enabled: true, default: 'either', agents: { desk: 'pin' },
+            tools: { lamp: 'external' }, ttl_seconds: 300, challenge_seconds: 15, allow_preference_enrollment: true },
+        contexts: fixture().contexts, in_call_tools: fixture().in_call_tools,
+    }));
+});
+
+it('keeps unavailable targets and custom limits until an operator removes the exact rule', async () => {
+    mocks.load.mockResolvedValue({ config: { ...fixture(), caller_verification: {
+        agents: { former: 'pin' }, tools: { missing: 'either' }, ttl_seconds: 45,
+    } }, yamlError: null });
+    render(<ToolsPage />);
+    fireEvent.click(await screen.findByText('Caller verification'));
+    await screen.findByText(/Agent list unavailable/);
+    expect(screen.getByLabelText('Verification lifetime')).toHaveValue('45');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Tool rule for missing' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(postedConfig()).toHaveProperty('caller_verification.tools', {}));
+    expect(postedConfig()).toHaveProperty('caller_verification.agents', { former: 'pin' });
+});
+
+it('stops before apply when another editor changed caller verification', async () => {
+    const base = { tools: { lamp: 'pin' } };
+    mocks.load.mockResolvedValue({ config: { ...fixture(), caller_verification: base }, yamlError: null });
+    vi.mocked(axios.post).mockImplementation(async (url) => {
+        if (url === '/api/config/yaml') throw { response: { status: 409,
+            data: { detail: 'Caller verification changed. Reload settings before saving.' } } };
+        return { data: {} };
+    });
+    render(<ToolsPage />);
+    fireEvent.click(await screen.findByText('Caller verification'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove Tool rule for lamp' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await screen.findByText(/The saved configuration changed/);
+    const sent = vi.mocked(axios.post).mock.calls.find(([url]) => url === '/api/config/yaml');
+    expect(sent?.[1]).toHaveProperty('caller_policy_base', base);
+    expect(vi.mocked(axios.post).mock.calls.some(([url]) => String(url).includes('reload'))).toBe(false);
+});
+
+it('does not claim that an overwritten policy applied and excludes unsupported Agent names', async () => {
+    const longSlug = 'a'.repeat(65);
+    vi.mocked(axios.get).mockImplementation(async url => ({ data: url === '/api/agents' ? [{ slug: longSlug }] : { tools: [] } }));
+    vi.mocked(axios.post).mockImplementation(async url => ({ data: url === '/api/config/yaml'
+        ? { recommended_apply_method: 'hot_reload', caller_policy_revision: 'first' }
+        : { tool_generation: 9, caller_policy_revision: 'second' } }));
+    render(<ToolsPage />);
+    fireEvent.click(await screen.findByText('Caller verification'));
+    expect(await screen.findByRole('option', { name: longSlug + ' (unsupported identifier)' })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Global requirement'), { target: { value: 'pin' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await screen.findByText(/Caller verification is unconfirmed/);
+    expect(screen.queryByText(/Applied as tool generation/)).toBeNull();
+});
+
+it('checks engine confirmation after a restart even if general configuration hashes match', async () => {
+    Object.assign(mocks.state, { restartRequired: true, recommendedApplyMethod: 'restart' });
+    mocks.read.mockResolvedValueOnce({ ...knownConfigState, caller_policy_confirmed: false });
+    render(<ToolsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Restart AI Engine' }));
+    await screen.findByText(/Caller verification is unconfirmed/);
+});
+
+it('distinguishes a standalone reload after navigation from confirmation of an earlier edit', async () => {
+    Object.assign(mocks.state, { applyRequired: true, recommendedApplyMethod: 'hot_reload' });
+    vi.mocked(axios.post).mockResolvedValue({data: {caller_policy_revision: 'later', tool_generation: 12}});
+    render(<ToolsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply Changes' }));
+    await screen.findByText(/latest shared configuration/);
+    expect(screen.queryByText(/Applied as tool generation/)).toBeNull();
+});
+
+it('preserves the pending restart warning for a confirmed partial application', async () => {
+    vi.mocked(axios.post).mockImplementation(async url => ({data: url === '/api/config/yaml'
+        ? {recommended_apply_method: 'hot_reload', caller_policy_revision: 'same'}
+        : {restart_required: true, caller_policy_revision: 'same'}}));
+    render(<ToolsPage />);
+    fireEvent.click(await screen.findByText('Caller verification'));
+    fireEvent.change(await screen.findByLabelText('Global requirement'), {target: {value: 'either'}});
+    fireEvent.click(screen.getByRole('button', {name: 'Save Changes'}));
+    await screen.findByText(/Saved and partially applied/);
+    expect(screen.queryByText(/Caller verification is unconfirmed/)).toBeNull();
+});
+
+it('drops the previous receipt when Reset adopts another editor’s policy', async () => {
+    const { QueryStore, QueryContext } = await import('../lib/query');
+    const store = new QueryStore();
+    const original = { ...fixture(), caller_verification: { default: 'pin' } };
+    mocks.load.mockResolvedValue({ config: original, yamlError: null });
+    Object.assign(mocks.state, { applyRequired: true, recommendedApplyMethod: 'hot_reload' });
+    vi.mocked(axios.post).mockImplementation(async url => ({data: url === '/api/config/yaml'
+        ? {recommended_apply_method: 'restart', caller_policy_revision: 'first'}
+        : {caller_policy_revision: 'second', tool_generation: 12}}));
+    render(<QueryContext.Provider value={store}><ToolsPage/></QueryContext.Provider>);
+    fireEvent.click(await screen.findByText('Caller verification'));
+    const select = await screen.findByLabelText('Global requirement');
+    fireEvent.change(select, {target: {value: 'either'}});
+    mocks.load.mockImplementation(async () => ({config: postedConfig(), yamlError: null}));
+    fireEvent.click(screen.getByRole('button', {name: 'Save Changes'}));
+    await screen.findByText('Saved. A restart is required for these changes.');
+    await waitFor(() => expect(select).toBeEnabled());
+    fireEvent.change(select, {target: {value: 'none'}});
+    mocks.load.mockResolvedValue({config: { ...fixture(), caller_verification: {default: 'external'} }, yamlError: null});
+    await act(async () => store.invalidate(['tools']));
+    await screen.findByText(/The saved configuration changed/);
+    fireEvent.click(screen.getByRole('button', {name: 'Reset'}));
+    expect(select).toHaveValue('external');
+    fireEvent.click(screen.getByRole('button', {name: 'Apply Changes'}));
+    await screen.findByText(/latest shared configuration/);
+    expect(screen.queryByText(/Caller verification is unconfirmed/)).toBeNull();
+});

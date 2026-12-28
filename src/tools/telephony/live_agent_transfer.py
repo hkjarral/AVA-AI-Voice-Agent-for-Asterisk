@@ -262,8 +262,19 @@ class LiveAgentTransferTool(Tool):
         return await self._execute(parameters, context, session=session, request=request)
 
     async def _execute(self, parameters, context, *, session, request):
-        async def selected(extension=None, entry=None):
-            if request is None:return
+        async def selected(extension=None, entry=None, *, destination=None):
+            guard = getattr(context, "check_public_route", None)
+
+            def authorize():
+                if destination is not None:
+                    guard("blind_transfer", {"destination": destination})
+                else:
+                    guard("live_agent_transfer", {"target": extension})
+
+            if request is None:
+                if guard:
+                    authorize()
+                return
             import re
             target=None
             if isinstance(extension,str) and re.fullmatch('[0-9]{1,6}',extension):
@@ -281,7 +292,13 @@ class LiveAgentTransferTool(Tool):
                 else:
                     tech=tech if tech and tech!='auto' else context.get_config_value("tools.transfer.technology")
                     if tech in {'PJSIP','SIP'}:target=(tech,extension)
-            await context.session_store.finish_human_request(session, request, 'selected', target)
+            options = {"authorize": authorize} if guard else {}
+            recorded = await context.session_store.finish_human_request(
+                session, request, "selected", target, **options,
+            )
+            if guard and not recorded:
+                # A stale observation must not bypass authorization of the route.
+                authorize()
         unified = UnifiedTransferTool()
         transfer_cfg = context.get_config_value("tools.transfer") or {}
         if isinstance(transfer_cfg, dict) and transfer_cfg.get("enabled") is False:
@@ -302,7 +319,7 @@ class LiveAgentTransferTool(Tool):
                     resolution_source=source,
                 )
                 entry=(transfer_cfg.get('destinations') or {}).get(destination_key) or {}
-                await selected(entry.get('target') if entry.get('type')=='extension' else None, entry)
+                await selected(entry.get('target') if entry.get('type')=='extension' else None, entry, destination=destination_key)
                 return await unified.execute({"destination": destination_key}, context)
             logger.warning(
                 "Live agent destination override misconfigured; falling back to Live Agents",
@@ -428,7 +445,7 @@ class LiveAgentTransferTool(Tool):
                 resolution_source=source,
             )
             entry=(transfer_cfg.get('destinations') or {}).get(destination_key) or {}
-            await selected(entry.get('target') if entry.get('type')=='extension' else None, entry)
+            await selected(entry.get('target') if entry.get('type')=='extension' else None, entry, destination=destination_key)
             return await unified.execute({"destination": destination_key}, context)
 
         if request is not None and isinstance(extensions_cfg,dict) and isinstance(transfer_cfg,dict) and isinstance(transfer_cfg.get('destinations',{}),dict) and not configured_key and source in {'no_destinations','unconfigured'} and ext_source in {'extensions.internal.empty','extensions.internal.unconfigured'}:

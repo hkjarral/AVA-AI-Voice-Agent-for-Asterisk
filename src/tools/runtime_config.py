@@ -14,7 +14,12 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Mapping, Optional
+
+if TYPE_CHECKING:
+    from src.core.caller_policy import CallerRules
+    from src.core.models import CallSession
+    from src.tools.caller_access import CallerAccess
 
 
 TRANSFER_SCOPE = "transfer"
@@ -515,6 +520,14 @@ class ToolRuntimeGeneration:
     registry: Any
     config_hash: str
     created_at: str
+    caller_access_factory: Optional[Callable[[CallSession], CallerAccess]] = field(default=None, repr=False)
+
+    caller_rules: Optional[CallerRules] = field(default=None, repr=False)
+
+    @property
+    def caller_policy_revision(self) -> str:
+        from src.config.caller_verification import CallerVerificationConfig
+        return self.caller_rules.revision if self.caller_rules else CallerVerificationConfig().revision()
 
     @classmethod
     def build(
@@ -524,10 +537,18 @@ class ToolRuntimeGeneration:
         config: Mapping[str, Any],
         preserved_tools: Optional[Iterable[Any]] = None,
         skip_invalid_http_templates: bool = False,
+        caller_access_factory: Optional[Callable[[CallSession], CallerAccess]] = None,
     ) -> "ToolRuntimeGeneration":
         from src.tools.registry import ToolRegistry
 
         snapshot = copy.deepcopy(dict(config or {}))
+        rules = None
+        if "caller_verification" in snapshot:
+            from src.core.caller_policy import CallerRules
+            try:
+                rules = CallerRules.compile(snapshot["caller_verification"])
+            except (ValueError, TypeError):
+                raise ToolConfigPolicyError("Invalid caller verification configuration") from None
         from src.tools.handoff_config import validate_handoff_config
         validate_handoff_config(snapshot.get("tools") or {})
         from src.integrations.pushover import PushoverToolConfig
@@ -587,6 +608,8 @@ class ToolRuntimeGeneration:
             registry=registry,
             config_hash=hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16],
             created_at=datetime.now(timezone.utc).isoformat(),
+            caller_access_factory=caller_access_factory,
+            caller_rules=rules,
         )
 
     def for_agent(self, agent_tool_configs: Any) -> EffectiveToolConfig:

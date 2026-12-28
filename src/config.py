@@ -35,6 +35,7 @@ from src.config.security import (
     inject_provider_api_keys,
 )
 from src.config.provider_instances import full_agent_default, provider_kind
+from src.config.caller_verification import CallerVerificationConfig
 from src.config.connection_recovery import CloudConnectionConfig, CLOUD_CONNECTION_KINDS
 from src.config.defaults import (
     apply_transport_defaults,
@@ -1574,6 +1575,11 @@ class AppConfig(BaseModel):
     # Preserve settings from the unreleased integration-panel prototype for rollback.
     # Named tools are the only executable Pushover configuration.
     pushover: Dict[str, Any] = Field(default_factory=dict)
+    caller_verification: CallerVerificationConfig = Field(
+        default_factory=CallerVerificationConfig,
+        # Preserve the published legacy dump and hash when the feature is unused.
+        exclude_if=lambda policy: not policy.model_fields_set and policy == CallerVerificationConfig(),
+    )
     # Tool calling configuration (v4.1)
     tools: Dict[str, Any] = Field(default_factory=dict)
     # In-call HTTP tool definitions (Milestone 24)

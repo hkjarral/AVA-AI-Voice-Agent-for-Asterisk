@@ -400,6 +400,7 @@ class SessionStore:
             # Two caller setups can both see an empty store before awaiting ARI.
             # Claim under the lock before consuming any answer or hangup evidence.
             if require_unclaimed and current is not None and current is not session:
+                session.retire_caller_access()
                 session.retire_resamplers()
                 return False
             # Late saves must not resurrect a removed or superseded conversation.
@@ -416,6 +417,7 @@ class SessionStore:
                 self._greeting_playbacks.pop(session.caller_channel_id, None)
                 self._persisted_hangups.pop(session.caller_channel_id, None)
             if current is not None and current is not session:
+                current.retire_caller_access()
                 current.retire_resamplers()
             # Store by call_id (canonical)
             self._sessions_by_call_id[session.call_id] = session
@@ -520,6 +522,7 @@ class SessionStore:
                     session.pending_deferred_transfer = {**pending, **action}
                     return "updated"
                 return "duplicate" if same else "conflict"
+            session.revoke_caller_access()
             session.pending_deferred_transfer = dict(action)
             return "armed"
 
@@ -580,6 +583,7 @@ class SessionStore:
                 return False
             for name, value in changes.items():
                 setattr(session, name, value)
+            session.revoke_caller_access()
             session.handoff_action_id = action_id
             return True
 
@@ -674,12 +678,14 @@ class SessionStore:
             session.human_request=request
             return request
 
-    async def finish_human_request(self, session, request, phase, target=None):
+    async def finish_human_request(self, session, request, phase, target=None, *, authorize=None):
         import re
         if phase not in {'selected','no_destination_configured'}:return False
         if target is not None and (not isinstance(target,tuple) or len(target)!=2 or target[0] not in {'PJSIP','SIP'} or not isinstance(target[1],str) or not re.fullmatch('[0-9]{1,6}',target[1])):return False
         async with self._lock:
             if self._sessions_by_call_id.get(session.call_id) is not session or session.human_request is not request or session.cleanup_in_progress or session.cleanup_completed:return False
+            if authorize is not None:
+                authorize()  # Synchronous route check before publishing the PBX observation.
             session.human_request={**request,'phase':phase,'target':target}
             return True
 
@@ -767,6 +773,7 @@ class SessionStore:
         value: Any,
         *,
         expected_session: Optional[CallSession] = None,
+        check_access=None,
     ) -> Dict[str, Any]:
         """Atomically correct one explicitly allowed metadata field.
 
@@ -784,6 +791,8 @@ class SessionStore:
 
         async with self._lock:
             session = self._sessions_by_call_id.get(call_id)
+            if check_access is not None:
+                check_access()
             if session is None or (expected_session is not None and session is not expected_session):
                 return {"status": "error", "message": "The call is no longer active."}
             if bool(getattr(session, "cleanup_in_progress", False)) or bool(
@@ -866,6 +875,7 @@ class SessionStore:
             if not session:
                 return None
             
+            session.retire_caller_access()
             # Direct expiry and terminal playback recovery can bypass Engine cleanup.
             session.retire_resamplers()
             if session.routing_method != "system_phone":
