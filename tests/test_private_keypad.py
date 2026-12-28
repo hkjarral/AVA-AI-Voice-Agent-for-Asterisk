@@ -607,3 +607,50 @@ async def test_only_a_pin_candidate_starts_an_entry(requirement, trust, granted)
         assert call.session.verified_identity == IDENTITY
     else:
         assert call.session.complete(ticket, current, IDENTITY, POLICY, permitted=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["false", "error", "shutdown", "shutdown_false", "self_cancel"])
+async def test_input_cannot_mask_a_prompt_failure(failure):
+    call = Call()
+
+    async def prompt(*, retry):
+        for key in PIN + "#":
+            assert call.entry.digit(key)
+        if failure == "false":
+            return False
+        if failure == "self_cancel":
+            raise asyncio.CancelledError
+        if failure.startswith("shutdown"):
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                if failure == "shutdown_false":
+                    return False
+        raise RuntimeError("prompt failed")
+
+    call.media.prompt = prompt
+    assert await call.run() is KeypadResult.REFUSED
+    assert call.submitted == []
+    call.assert_ended()
+
+
+@pytest.mark.asyncio
+async def test_prompt_shutdown_cannot_join_two_partial_entries():
+    call = Call(gap=0.01, max_prompts=1)
+
+    async def prompt(*, retry):
+        for key in PIN[:3]:
+            assert call.entry.digit(key)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.03)
+            for key in PIN[3:] + "#":
+                assert call.entry.digit(key)
+            raise
+
+    call.media.prompt = prompt
+    assert await call.run() is KeypadResult.INCOMPLETE
+    assert call.submitted == []
+    call.assert_ended()

@@ -85,6 +85,7 @@ class PrivateKeypadEntry:
         self._invalid = False
         self._stopped = False
         self._isolating = False
+        self._last_key: float | None = None
         self._digits = bytearray()
         self._key = asyncio.Event()
         self._entry: asyncio.Task | None = None
@@ -94,6 +95,14 @@ class PrivateKeypadEntry:
         if not self._active:
             return False
         if self._collecting:
+            now = asyncio.get_running_loop().time()
+            if self._last_key is not None and now - self._last_key >= self._gap:
+                # Prompt cancellation can still be draining. Consume late keys
+                # without appending them to the preceding entry.
+                self._collecting = False
+                self._key.set()
+                return True
+            self._last_key = now
             if not self._private():
                 self._stop()
             elif key == "#":
@@ -228,23 +237,32 @@ class PrivateKeypadEntry:
         """Prompt and gather keys until # or a pause. A key during the prompt stops it. False if it can't be played."""
         self._digits.clear()
         self._invalid = False
+        self._last_key = None
         self._key.clear()
         self._collecting = True
         prompt = asyncio.create_task(self._media.prompt(retry=retry))
         pressed = asyncio.create_task(self._key.wait())
         try:
             await asyncio.wait({prompt, pressed}, return_when=asyncio.FIRST_COMPLETED)
-            if not pressed.done() and prompt.result() is not True:
-                return False
         finally:
+            interrupted_prompt = not prompt.done() and prompt.cancelling() == 0
             prompt.cancel()
             pressed.cancel()
             if await self._settle(prompt, pressed):
                 raise asyncio.CancelledError
+        # Only cancellation requested here is a normal interruption. An
+        # already failed prompt or failed shutdown cannot authorize a PIN.
+        if prompt.cancelled():
+            if not interrupted_prompt:
+                return False
+        elif prompt.result() is not True:
+            return False
+        loop = asyncio.get_running_loop()
         while self._collecting:
             self._key.clear()
+            deadline = (self._last_key if self._last_key is not None else loop.time()) + self._gap
             try:
-                async with asyncio.timeout(self._gap):
+                async with asyncio.timeout_at(deadline):
                     await self._key.wait()
             except TimeoutError:
                 self._collecting = False
