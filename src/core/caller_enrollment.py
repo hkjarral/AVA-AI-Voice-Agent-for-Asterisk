@@ -77,6 +77,9 @@ async def enroll_preferences(owner, port: EnrollmentPort, *, consent: bool, perm
 
     attempt = EnrollmentAttempt(access.scope, owner.caller_number, secrets.token_hex(16))
     verification = access.verification
+    # Expiration revokes old state and advances the verification generation.
+    if not verification.idle:
+        return EnrollmentResult.REFUSED
     generation = verification.generation
     task = asyncio.current_task()
     loop = asyncio.get_running_loop()

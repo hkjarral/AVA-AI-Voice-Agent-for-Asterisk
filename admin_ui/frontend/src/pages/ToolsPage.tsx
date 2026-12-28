@@ -284,7 +284,8 @@ const ToolsConfiguration = () => {
                 throw new Error('Current configuration status unavailable');
             }
             let message: string;
-            if (data.restart_required) message = 'Current saved configuration requires an AI Engine restart.';
+            if (data.caller_policy_confirmed === false) message = 'Caller verification is unconfirmed. Check the engine version and apply the saved settings before relying on these rules.';
+            else if (data.restart_required) message = 'Current saved configuration requires an AI Engine restart.';
             else if (data.apply_required) message = 'Current saved configuration still needs Apply.';
             else if (data.running_config_hash === data.disk_config_hash) {
                 message = 'Current saved configuration is active. Save any remaining edits.';

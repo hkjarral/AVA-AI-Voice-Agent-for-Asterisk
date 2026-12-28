@@ -1,4 +1,6 @@
 """Operator input only. Never accept a verifier, tenant, proof or PIN from YAML."""
+import hashlib
+import json
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
@@ -21,6 +23,11 @@ class CallerVerificationConfig(BaseModel):
     ttl_seconds: int = Field(default=300, ge=1, le=3600)
     challenge_seconds: int = Field(default=30, ge=1, le=120)
     allow_preference_enrollment: bool = False
+
+    def revision(self) -> str:
+        """Compare effective settings across Admin and engine without sending rule names."""
+        payload = json.dumps(self.model_dump(), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(payload.encode()).hexdigest()
 
     @field_validator("tools")
     @classmethod

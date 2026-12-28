@@ -13,9 +13,13 @@ behind their existing access controls.
 2. Check the global and Agent rules too. They affect every matching tool,
    including hangup, transfer, pre-call lookups and post-call jobs. A
    background job cannot use an in-call grant. Leave the global requirement
-   at **None** if public actions must stay available.
+   at **None** if public actions must stay available. System Phone uses
+   separate operator authorization for its fixed tools and is outside this policy.
 3. Save and apply the configuration. A policy-only change supports hot reload.
-   Check the apply result. Calls already admitted retain their previous policy,
+   Check the apply result. Use matching Admin and engine versions. An older
+   engine may ignore the whole section even after a successful reload. Admin
+   compares the saved policy to the running generation. If unconfirmed, keep
+   sensitive tools disabled until the correct engine acknowledges the policy. Calls already admitted retain their previous policy,
    including any previous access. End those calls separately if access must
    stop immediately. On an edit conflict, reload and compare the latest rules
    before saving again.
@@ -27,7 +31,9 @@ Use the Agent slug and canonical tool name. For example, use
 `blind_transfer` for provider requests named `transfer_call`. A rule for a
 missing name is retained, applies again if that name returns and does not
 follow a rename. Review rules before renaming or reusing an Agent or tool.
-The catalog reflects the running engine. Check exact names in YAML for
+When updating a policy through `POST /api/config/yaml`, include the last
+read policy in `caller_policy_base` (an empty object on first creation).
+A stale policy change returns HTTP 409. The catalog reflects the running engine. Check exact names in YAML for
 Agent-local tools outside the catalog.
 
 ## Example for a test installation

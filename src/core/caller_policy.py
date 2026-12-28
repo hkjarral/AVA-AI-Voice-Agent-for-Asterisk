@@ -16,6 +16,7 @@ class CallerRules:
     ttl_seconds: int
     challenge_seconds: int
     allow_preference_enrollment: bool
+    revision: str
 
     @classmethod
     def compile(cls, raw) -> CallerRules:
@@ -25,7 +26,7 @@ class CallerRules:
             return tuple((key, Requirement[value.upper()]) for key, value in items.items())
 
         return cls(doc.enabled, Requirement[doc.default.upper()], entries(doc.agents), entries(doc.tools),
-                   doc.ttl_seconds, doc.challenge_seconds, doc.allow_preference_enrollment)
+                   doc.ttl_seconds, doc.challenge_seconds, doc.allow_preference_enrollment, doc.revision())
 
     @property
     def has_requirements(self):

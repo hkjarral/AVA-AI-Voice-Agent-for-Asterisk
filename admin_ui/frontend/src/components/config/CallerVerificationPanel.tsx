@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Select, Toggle } from '../ui';
 import HelpTooltip from '../ui/HelpTooltip';
 import axios from 'axios';
 import { ShieldCheck } from 'lucide-react';
@@ -19,7 +20,7 @@ const defaults: Policy = {
     enabled: false, default: 'none', agents: {}, tools: {},
     ttl_seconds: 300, challenge_seconds: 30, allow_preference_enrollment: false,
 };
-const field = 'mt-1 block w-full min-w-0 rounded-md border bg-background px-3 py-2 text-sm';
+const field = 'mt-1 block w-full min-w-0';
 const options = <>
     <option value="either">PIN or external</option>
     <option value="pin">PIN only</option>
@@ -41,20 +42,20 @@ function RuleEditor({ kind, names, rules, change }: {
     return <div className="min-w-0 space-y-2">
         <div className="flex items-start gap-2">
             <label className="min-w-0 flex-1 font-medium">{kind} restriction
-                <select className={field} value={target} onChange={event => setTarget(event.target.value)}>
+                <Select className={field} value={target} onChange={event => setTarget(event.target.value)}>
                     <option value="">Choose {kind === 'Agent' ? 'an Agent' : 'a tool'}</option>
                     {[...new Set([...names, ...Object.keys(rules), target])].filter(Boolean).sort().map(name =>
                         <option key={name} value={name}>{name}{!available.has(name) && ' (not listed)'}</option>)}
-                </select>
+                </Select>
             </label>
             <HelpTooltip content="Select a registered name. Unlisted rules remain saved and will apply if the same name returns." />
         </div>
         <div className="flex items-start gap-2">
             <label className="min-w-0 flex-1">{kind} method
-                <select className={field} disabled={!target} value={value}
+                <Select className={field} disabled={!target} value={value}
                     onChange={event => update(target, event.target.value)}>
                     <option value="">Inherit</option>{options}
-                </select>
+                </Select>
             </label>
             <HelpTooltip content="Choose a method to add a restriction. Inherit removes only this restriction." />
         </div>
@@ -91,10 +92,10 @@ export function CallerVerificationPanel({ value, onChange, tools, disabled }: {
     const timedField = (key: 'ttl_seconds' | 'challenge_seconds', title: string, presets: number[]) =>
         <div className="flex items-start gap-2">
             <label className="min-w-0 flex-1">{title}
-                <select className={field} value={policy[key]} onChange={event => update({ [key]: Number(event.target.value) })}>
+                <Select className={field} value={policy[key]} onChange={event => update({ [key]: Number(event.target.value) })}>
                     {[...new Set([...presets, policy[key]])].sort((a, b) => a - b).map(seconds =>
                         <option key={seconds} value={seconds}>{seconds} seconds</option>)}
-                </select>
+                </Select>
             </label>
             <HelpTooltip content="These limits start when verification succeeds or a challenge begins. The verifier may set shorter limits." />
         </div>;
@@ -109,11 +110,11 @@ export function CallerVerificationPanel({ value, onChange, tools, disabled }: {
         {open && <fieldset disabled={disabled} className="min-w-0 space-y-4 border-t p-4 text-sm">
             <p role="note" className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
                 No live verifier is connected. Protected actions are blocked even with verification off.
-                Global and Agent rules also affect hangup, transfers and background tools. Start with individual tools.
+                Global and Agent rules also affect hangup, transfers and background tools. Start with individual tools. System Phone has separate operator authorization.
             </p>
             <div className="flex items-start gap-2">
                 <label className="flex items-center gap-2">
-                    <input type="checkbox" checked={policy.enabled} onChange={event => update({ enabled: event.target.checked })} />
+                    <Toggle role="checkbox" checked={policy.enabled} onChange={event => update({ enabled: event.target.checked })} />
                     Allow verification when connected
                 </label>
                 <HelpTooltip content="Allow a connected verifier to accept proof. Switching off still denies protected actions." />
@@ -121,11 +122,11 @@ export function CallerVerificationPanel({ value, onChange, tools, disabled }: {
             <div className="grid gap-4 md:grid-cols-3">
                 <div className="flex items-start gap-2">
                     <label className="min-w-0 flex-1">Global requirement
-                        <select className={field} value={policy.default} onChange={event => update({ default: event.target.value as Policy['default'] })}>
+                        <Select className={field} value={policy.default} onChange={event => update({ default: event.target.value as Policy['default'] })}>
                             <option value="none">None</option>{options}
-                        </select>
+                        </Select>
                     </label>
-                    <HelpTooltip content="Applies to every Agent and tool. None leaves individual restrictions in effect." />
+                    <HelpTooltip content="Applies to Agent calls and their tools. None leaves individual restrictions in effect." />
                 </div>
                 {timedField('ttl_seconds', 'Verification lifetime', [30, 60, 300, 600, 1800, 3600])}
                 {timedField('challenge_seconds', 'Challenge timeout', [10, 15, 30, 60, 120])}
@@ -140,7 +141,7 @@ export function CallerVerificationPanel({ value, onChange, tools, disabled }: {
             {!tools.length && <p>Tool catalog unavailable or empty. Saved rules are still listed.</p>}
             <div className="flex items-start gap-2">
                 <label className="flex items-center gap-2">
-                    <input type="checkbox" checked={policy.allow_preference_enrollment} disabled={!policy.enabled}
+                    <Toggle role="checkbox" checked={policy.allow_preference_enrollment} disabled={!policy.enabled}
                         onChange={event => update({ allow_preference_enrollment: event.target.checked })} />
                     Allow callers to enroll preferences with consent when verification is connected
                 </label>

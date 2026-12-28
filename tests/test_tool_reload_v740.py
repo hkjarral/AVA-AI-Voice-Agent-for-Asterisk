@@ -157,3 +157,23 @@ async def test_concurrent_reload_returns_conflict_without_releasing_owner_lock()
         assert engine._tool_reload_lock.locked()
     finally:
         engine._tool_reload_lock.release()
+
+
+@pytest.mark.asyncio
+async def test_policy_receipt_comes_from_published_generation():
+    from src.config.caller_verification import CallerVerificationConfig
+
+    raw = {"tools": {"lamp": "pin"}, "enabled": True}
+    old = ToolRuntimeGeneration.build(generation_id=1, config={})
+    new = ToolRuntimeGeneration.build(generation_id=2, config={"caller_verification": raw})
+    engine = _engine(old)
+    engine._build_tool_generation = lambda _: new
+    with patch("src.config.load_config", return_value=_config("new")), patch(
+        "src.engine.TransportOrchestrator", return_value=SimpleNamespace()
+    ):
+        response = await Engine._reload_handler(engine, SimpleNamespace())
+    revision = CallerVerificationConfig.model_validate(raw).revision()
+    assert json.loads(response.text)["caller_policy_revision"] == revision
+    engine._compute_config_state = lambda: {"disk_config_valid": True}
+    state = await Engine._config_state_handler(engine, None)
+    assert json.loads(state.text)["caller_policy_revision"] == revision

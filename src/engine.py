@@ -29751,6 +29751,9 @@ class Engine:
         # Pydantic validation); offload it so the health-server event loop is
         # never blocked.
         state = await asyncio.to_thread(self._compute_config_state)
+        rules = getattr(getattr(self, "_tool_generation", None), "caller_rules", None)
+        if rules is not None:
+            state["caller_policy_revision"] = rules.revision
         return web.json_response(state)
 
     async def _metrics_handler(self, request):
@@ -29916,6 +29919,7 @@ class Engine:
                 "note": "Changes apply to new calls. Active calls use their captured generation.",
                 "tool_generation": new_tool_generation.generation_id,
                 "tool_config_hash": new_tool_generation.config_hash,
+                "caller_policy_revision": getattr(getattr(new_tool_generation, "caller_rules", None), "revision", None),
                 "apply_required": False,
                 "restart_required": self._restart_required_after_reload,
                 "recommended_apply_method": (

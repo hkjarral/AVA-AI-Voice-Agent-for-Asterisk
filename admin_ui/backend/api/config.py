@@ -1904,13 +1904,13 @@ def _save_editor_config(content, *, preserve_agent_text=False, form_save=False, 
             restored = restore_config(incoming, current)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
+        # Both Raw Configuration and structured forms write the whole document.
+        # A stale draft must not remove a new restriction or resurrect a deleted one.
+        saved = current.get("caller_verification", {})
+        requested = restored.get("caller_verification", {})
+        if not _same(saved, requested) and not _same(saved, caller_policy_base):
+            raise HTTPException(409, "Caller verification changed. Reload settings before saving.")
         if form_save:
-            # A stale full-document form must not silently remove a newer restriction
-            # or resurrect one removed elsewhere. Only Tools submits a policy base.
-            saved = current.get("caller_verification", {})
-            requested = restored.get("caller_verification", {})
-            if not _same(saved, requested) and not _same(saved, caller_policy_base):
-                raise HTTPException(409, "Caller verification changed. Reload settings before saving.")
             restored = deepcopy(restored)
             _drop_stale_mcp_settings(restored, current, mcp_servers_switched_on, mcp_switched_on)
         if not _same(restored, incoming):

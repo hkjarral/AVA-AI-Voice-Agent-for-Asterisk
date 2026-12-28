@@ -196,6 +196,11 @@ def _stored_paths(config, *, inherited=None):
     embedded_by_id = {}
 
     def collect(path, value):
+        # These keys are arbitrary Agent/tool names. Exempt only known method
+        # literals, never unknown values, nested fields or credential aliases.
+        if (len(path) == 3 and path[0] == "caller_verification" and path[1] in ("agents", "tools")
+                and isinstance(value, str) and value in ("pin", "either", "external")):
+            return _MISSING
         policy = field_classification(path)
         private_field = policy == "credential" or _flag_value(config, path)
         if ((_is_tool_url(path, value) and value is not None) or path[:-1] in whole

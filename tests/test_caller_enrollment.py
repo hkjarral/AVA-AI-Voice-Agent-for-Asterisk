@@ -178,3 +178,24 @@ async def test_failed_private_cleanup_prevents_second_attempt():
     assert await port.run(owner) is Result.REFUSED
     port.confirm_private_entry.assert_awaited_once()
     port.create.assert_not_called()
+
+
+@pytest.mark.parametrize("complete", [False, True])
+async def test_first_enrollment_after_expired_challenge_or_grant(complete):
+    from src.core.caller_identity import AccessRequest, Requirement, VerificationPolicy, VerificationSession
+
+    owner, port = call(), Port()
+    access = owner.caller_access
+    now = 0
+    session = VerificationSession(access.scope, challenge_seconds=5, ttl_seconds=10, clock=lambda: now)
+    access.verification = session
+    person = CallerIdentity("org", "previous", Trust.PIN)
+    request = AccessRequest(access.scope, "lamp", "lamp", person)
+    policy = VerificationPolicy(True, tool=Requirement.PIN)
+    ticket = session.begin(request, policy, permitted=True)
+    if complete:
+        assert session.complete(ticket, request, person, policy, permitted=True)
+    assert await port.run(owner) is Result.REFUSED
+    now = 11
+    assert await port.run(owner) is Result.CREATED
+    port.find.assert_awaited_once()

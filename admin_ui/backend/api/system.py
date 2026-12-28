@@ -2721,6 +2721,22 @@ async def _poll_health(service_name: str, timeout_seconds: int = 30) -> str:
             await asyncio.sleep(poll_interval)
 
 
+def _caller_policy_matches(data: dict) -> bool:
+    """A successful legacy reload may have silently discarded this entire section."""
+    from src.config.caller_verification import CallerVerificationConfig
+
+    try:
+        current = _read_merged_config_dict_for_system()
+        actual = data.get("caller_policy_revision")
+        if actual is None and "caller_verification" not in current:
+            return True
+        expected = CallerVerificationConfig.model_validate(current.get("caller_verification", {}))
+        return actual == expected.revision()
+    except Exception:
+        # Never echo a failed YAML parse or invalid policy via the reload proxy.
+        return False
+
+
 @router.post("/containers/ai_engine/reload")
 async def reload_ai_engine():
     """
@@ -2781,6 +2797,8 @@ async def reload_ai_engine():
         
         if resp.status_code == 200:
             data = resp.json()
+            if not await asyncio.to_thread(_caller_policy_matches, data):
+                raise HTTPException(409, "Caller policy not confirmed. Check engine version and saved settings.")
             changes = data.get("changes", [])
             # Prefer the engine's shared classification. Keep marker detection
             # only as a compatibility fallback for older engine versions.
@@ -2839,6 +2857,8 @@ async def reload_ai_engine():
             status_code=503,
             detail="AI Engine is not running. Start it first."
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error reloading AI Engine: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -9171,6 +9191,11 @@ async def get_config_state():
             return _CONFIG_STATE_SAFE_FALLBACK
         data = resp.json()
         data["engine_reachable"] = True
+        if data.get("disk_config_valid") and not await asyncio.to_thread(_caller_policy_matches, data):
+            data["caller_policy_confirmed"] = False
+            data["apply_required"] = True
+            if not data.get("restart_required"):
+                data["recommended_apply_method"] = "hot_reload"
         return data
     except Exception as exc:
         logger.debug("Engine /config/state unreachable (%s: %s); using safe fallback", type(exc).__name__, exc)

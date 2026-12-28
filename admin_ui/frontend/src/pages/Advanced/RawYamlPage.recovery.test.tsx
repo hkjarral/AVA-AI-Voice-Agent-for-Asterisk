@@ -89,3 +89,18 @@ it('opens a deliberate override repair, keeps revision on save, and offers reloa
     fireEvent.click(screen.getByRole('button', {name: /reload/i}));
     await waitFor(() => expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(valid.content));
 });
+
+it('retains the policy baseline and requires reload after a conflicting raw save', async () => {
+    const policy = { tools: { token: 'pin' } };
+    read.mockResolvedValueOnce({content: 'caller_verification: {tools: {token: pin}}',
+        config: {caller_verification: policy}, yamlError: null});
+    vi.mocked(axios.post).mockRejectedValueOnce({response: {status: 409, data: {detail: 'Reload settings.'}}});
+    render(<RawYamlPage />);
+    const editor = await screen.findByRole('textbox', {name: 'YAML editor'});
+    fireEvent.change(editor, {target: {value: 'tools: {}'}});
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/config/yaml',
+        {content: 'tools: {}', caller_policy_base: policy}));
+    await screen.findByRole('button', {name: /Reload configuration/i});
+    expect(saveButton().disabled).toBe(true);
+});
