@@ -1,0 +1,25 @@
+# Example: ask about one Home Assistant test light by phone.
+# Read docs/home-assistant.md first: Home Assistant decides which devices these tools can reach.
+#
+# Merge into the engine YAML, then enable the tool for one test Agent under Agents > Tools.
+
+mcp:
+  enabled: true
+  servers:
+    home_assistant:
+      transport: streamable_http
+      # The Device control URL, not the main URL.
+      url: https://homeassistant.example.org/api/mcp/assist
+      headers:
+        Authorization: "Bearer ${HOME_ASSISTANT_MCP_TOKEN}"
+      defaults:
+        timeout_ms: 10000
+      # Keep this list. Without it, every tool Home Assistant offers is registered.
+      tools:
+        - name: homeassistant__GetLiveContext
+          expose_as: mcp_home_assistant_status
+        # Optional. These work on every suitable exposed device, and also lock and unlock exposed locks.
+        # - name: intent__HassTurnOn
+        #   expose_as: mcp_home_assistant_turn_on
+        # - name: intent__HassTurnOff
+        #   expose_as: mcp_home_assistant_turn_off
