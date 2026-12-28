@@ -134,8 +134,12 @@ class PrivateKeypadEntry:
         except asyncio.CancelledError:
             interrupted = True
         # Decided before the cleanup below: a task may absorb its cancellation and still return a result.
-        in_time = entry.done() and not entry.cancelled()
-        result, identity = entry.result() if in_time else (KeypadResult.TIMED_OUT, None)
+        if not entry.done():
+            result, identity = KeypadResult.TIMED_OUT, None
+        elif entry.cancelled():  # An adapter or the verifier cancelled itself.
+            result, identity = KeypadResult.REFUSED, None
+        else:
+            result, identity = entry.result()
         self._stop()
         entry.cancel()
         interrupted |= await self._settle(entry)

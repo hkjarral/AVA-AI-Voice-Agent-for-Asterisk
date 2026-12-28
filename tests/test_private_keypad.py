@@ -571,3 +571,17 @@ async def test_a_cancelled_restore_counts_as_failed():
     with pytest.raises(RuntimeError):
         await call.run()
     assert call.session.verified_identity is None and call.session._pending is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["isolate", "prompt", "verify"])
+async def test_an_adapter_that_cancels_itself_is_a_refusal_not_a_timeout(source):
+    async def stops(*args, **kwargs):
+        raise asyncio.CancelledError
+
+    call = Call("" if source == "prompt" else PIN + "#", verify=stops if source == "verify" else None)
+    if source != "verify":
+        setattr(call.media, source, stops)
+    assert await call.run() is KeypadResult.REFUSED
+    assert call.media.log[-1] == "restore" and call.media.state == call.media.before
+    assert call.session.verified_identity is None and call.session._pending is None
