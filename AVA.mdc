@@ -16,8 +16,8 @@ You do not need to understand the whole codebase or already know Git to get help
 Try: “Read AVA.mdc. I want to [understand / build / fix / investigate] ___. Help me
 through the relevant steps and explain unfamiliar terms.”
 
-> Reviewed for v8.0.3 preparation against source `d9c22e8c` on 2026-12-21.
-> Current documentation targets v8.0.3, with v7.7.7 as the required source for a major upgrade; release qualification is recorded in the [8.0 validation matrix](docs/baselines/golden/v8.0.3-validation-matrix.md).
+> Reviewed for v8.0.4 preparation against source `e36064de` on 2026-12-27.
+> Current documentation targets v8.0.4, with v7.7.7 as the required source for a major upgrade; release qualification is recorded in the [8.0 validation matrix](docs/baselines/golden/v8.0.4-validation-matrix.md).
 > Historical review: re-stamped for v7.7.7 (last 7.x release: first-hop, update-lock and Prepare for 8.0 fixes, Deepgram Think model default, contributed `agent setup` and transcript search fixes) against `release/7.7` `7309752c` on 2026-12-05.
 > Check the actual checkout and deployed revision before relying on any behavior.
 
@@ -164,6 +164,9 @@ every service. Host `./data/` mounts at `/app/data/`; defaults include
 - **State:** `SessionStore` owns shared call state. Playback managers emit audio;
   `ConversationCoordinator` and `AudioGatingManager` coordinate capture and barge-in.
   Extend the appropriate existing owner; do not add parallel call-state dictionaries.
+- **Caller identity:** The [Core contract](docs/contributing/references/ISSUE_977_CALLER_VERIFICATION_V1.md)
+  is synthetic-only. Keep verification, Agent permissions and consent separate.
+  It does not enforce access on live calls yet.
 - **Termination:** the engine owns farewell, caller-audio drain, hangup, and
   cleanup. `farewell_hangup_delay_sec` is deprecated/ignored. Keep Local AI's separate
   farewell policy compatible. `NoInputWatchdog` owns silence handling (30-second

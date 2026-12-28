@@ -73,7 +73,7 @@ it('omits an unused global prompt while preserving a greeting with live inherito
     expect(screen.queryByLabelText('System Prompt')).toBeNull();
     expect(await screen.findByRole('link',{name:'Front desk'})).toHaveProperty('pathname','/agents/desk/edit');
     fireEvent.click(save);
-    await waitFor(()=>expect(axios.post).toHaveBeenCalledWith('/api/config/yaml',{content:'llm:\n  initial_greeting: Hello from the front desk\n',preserve_agent_text:true}));
+    await waitFor(()=>expect(axios.post).toHaveBeenCalledWith('/api/config/yaml',{content:'llm:\n  initial_greeting: Hello from the front desk\n',form_save:true,preserve_agent_text:true}));
 });
 
 it('saves custom local chat formats and voice preambles to their original environment keys',async()=>{

@@ -1,6 +1,6 @@
 # Documentation Index
 
-For the current patch, see the [8.0.3 release notes](releases/v8.0.3.md), [validation matrix](baselines/golden/v8.0.3-validation-matrix.md) and [upgrade guide](UPGRADE_8.md). Commands require the published tag and artifacts.
+For the current patch, see the [8.0.4 release notes](releases/v8.0.4.md), [validation matrix](baselines/golden/v8.0.4-validation-matrix.md) and [upgrade guide](UPGRADE_8.md). Commands require the published tag and artifacts.
 
 ## User Documentation
 
@@ -23,7 +23,7 @@ For the current patch, see the [8.0.3 release notes](releases/v8.0.3.md), [valid
 - **[ARI Discovery](ARI-Endpoint-Discovery.md)** - Review/stage transfer destinations without changing calls
 
 - **[Quick Start Guide](../README.md#quick-start)** - Prerequisites and the primary setup path
-- **[Installation and Upgrade Guide](INSTALLATION.md)** - Fresh setup, v8.0.3 upgrade steps, the required v7.7.7 first hop, and older-installation updater recovery
+- **[Installation and Upgrade Guide](INSTALLATION.md)** - Fresh setup, v8.0.4 upgrade steps, the required v7.7.7 first hop, and older-installation updater recovery
 - **[Admin UI Guide](ADMIN_UI_GUIDE.md)** - Web interface for configuration and monitoring
 - **[FreePBX Integration Guide](FreePBX-Integration-Guide.md)** - Dialplan and queue configuration
 - **[Outbound Calling (Alpha)](OUTBOUND_CALLING.md)** - Scheduled outbound campaigns, voicemail drop, consent gate
@@ -60,6 +60,7 @@ For the current patch, see the [8.0.3 release notes](releases/v8.0.3.md), [valid
 - **[Tool Calling Guide](TOOL_CALLING_GUIDE.md)** - Using telephony and business tools
 - **[Calendly Booking](Calendly-calendar-tool.md)** - Connect one Calendly account, qualify appointments, and recover uncertain bookings
 - **[MCP Tool Integration](MCP_INTEGRATION.md)** - stdio and YAML-configured Streamable HTTP tools; Agent scope, restart and retry boundaries
+- **[Home Assistant by phone](home-assistant.md)** - Ask about one test light through Home Assistant's MCP server
 - **[Troubleshooting Guide](TROUBLESHOOTING_GUIDE.md)** - Common issues and solutions
 - **[Migration Guide](MIGRATION.md)** - Upgrading between major versions
 - **[Operator Migration Guide](OPERATOR_MIGRATION.md)** - Contexts → Agents import, recovery, and rollback boundaries for v7.4

@@ -29,6 +29,7 @@ export function useResourceConfig(kind: 'providers' | 'pipelines') {
         const response = await axios.post<SettingsResponse>('/api/config/yaml', {
             ...(options?.preserveAgentText && {preserve_agent_text:true}),
             content:yaml.dump(sanitizeConfigForSave(next, options)),
+            form_save:true,
         });
         const receipt = settingsSaveResult(response.data ?? {});
         store.invalidate(related);

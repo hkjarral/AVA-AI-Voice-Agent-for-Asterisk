@@ -928,3 +928,99 @@ async def test_modular_processing_survives_old_output_end_and_has_bounded_releas
         assert watchdog._states["overlap"].deadline is not None
     finally:
         await watchdog.stop("overlap")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("max_check_ins", [0, 1])
+@pytest.mark.parametrize("event", ["key", "speech"])
+async def test_activity_during_the_pause_lookup_cancels_the_expired_timer(max_check_ins, event):
+    announce, hangup, lookups = AsyncMock(return_value=True), AsyncMock(), []
+
+    async def should_pause(call_id):
+        lookups.append(call_id)
+        if len(lookups) == 1:  # the deadline has passed; the caller acts before the lookup returns
+            if event == "key":
+                await watchdog.note_activity(call_id, "pipeline:keypad")
+            else:
+                await watchdog.note_input_state(call_id, True, "asterisk:talk_detect")
+        await asyncio.sleep(0)
+        return False
+
+    watchdog = NoInputWatchdog(announce, hangup, should_pause=should_pause)
+    policy = NoInputPolicy(initial_timeout_sec=0.5, grace_timeout_sec=0.5, max_check_ins=max_check_ins)
+    await watchdog.register("call-late", policy, is_outbound=False)
+    await watchdog.mark_ready("call-late")
+    await _wait_until(lambda: lookups)
+    await asyncio.sleep(0.08)
+    announce.assert_not_awaited()
+    hangup.assert_not_awaited()
+    if event == "key":
+        await _wait_until(lambda: announce.await_count)  # the timer still runs again afterwards
+    await watchdog.stop("call-late")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event", ["key", "speech", None])
+async def test_activity_during_the_final_hangup_lookup_keeps_the_call(event):
+    engine = Engine.__new__(Engine)
+    engine.session_store = SessionStore()
+    engine.conversation_coordinator = None
+    engine.ari_client = SimpleNamespace(hangup_channel=AsyncMock(return_value=True))
+    session = CallSession(call_id="call-last", caller_channel_id="channel-last")
+    await engine.session_store.upsert_call(session)
+    lookups = []
+
+    async def last_lookup(call_id):
+        lookups.append(call_id)
+        if len(lookups) == 1 and event == "key":
+            await watchdog.note_activity(call_id, "pipeline:keypad")
+        elif len(lookups) == 1 and event == "speech":
+            await watchdog.note_input_state(call_id, True, "asterisk:talk_detect")
+        await asyncio.sleep(0)
+        return False
+
+    engine._no_input_should_pause = last_lookup
+    watchdog = NoInputWatchdog(AsyncMock(return_value=True), engine._hangup_for_no_input)
+    engine.no_input_watchdog = watchdog
+    policy = NoInputPolicy(initial_timeout_sec=0.3, grace_timeout_sec=0.3, max_check_ins=0)
+    await watchdog.register("call-last", policy, is_outbound=False)
+    try:
+        await watchdog.mark_ready("call-last")
+        await _wait_until(lambda: lookups)
+        await asyncio.sleep(0.05)
+        if event:
+            engine.ari_client.hangup_channel.assert_not_awaited()
+            assert "terminal_action_started" not in session.no_input_state
+            assert watchdog.snapshot("call-last")["phase"] == ("waiting" if event == "key" else "grace")
+            if event == "speech":
+                await watchdog.note_input_state("call-last", False, "asterisk:talk_detect")
+        await _wait_until(lambda: engine.ari_client.hangup_channel.await_count == 1)  # still ends a silent call
+        assert watchdog.snapshot("call-last")["phase"] == "hangup"
+    finally:
+        await watchdog.stop("call-last")
+
+
+@pytest.mark.asyncio
+async def test_a_transfer_during_the_final_lookup_keeps_the_timer_for_afterwards():
+    transferring, committed = [], []
+
+    async def should_pause(_call_id):
+        return bool(transferring)
+
+    async def hangup(call_id):
+        transferring.append(call_id)  # the engine sees the transfer and does not commit
+
+    watchdog = NoInputWatchdog(AsyncMock(return_value=True), hangup, should_pause=should_pause)
+    policy = NoInputPolicy(initial_timeout_sec=0.1, grace_timeout_sec=0.1, max_check_ins=0)
+    await watchdog.register("call-transfer", policy, is_outbound=False)
+    try:
+        await watchdog.mark_ready("call-transfer")
+        await _wait_until(lambda: transferring)
+        await asyncio.sleep(0.02)
+        assert watchdog.snapshot("call-transfer")["phase"] == "waiting" and not committed
+        watchdog._hangup = AsyncMock(side_effect=lambda call_id: committed.append(watchdog.commit_timeout(call_id)))
+        transferring.clear()  # the transfer was declined and the caller stays silent
+        await _wait_until(lambda: committed == [True])
+        assert watchdog.snapshot("call-transfer")["phase"] == "hangup"
+    finally:
+        await watchdog.stop("call-transfer")

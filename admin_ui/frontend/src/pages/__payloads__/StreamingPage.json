@@ -1,6 +1,7 @@
 {
   "endpoint": "/api/config/yaml",
   "body": {
-    "content": "streaming:\n  chunk_size_ms: 40\n"
+    "content": "streaming:\n  chunk_size_ms: 40\n",
+    "form_save": true
   }
 }
