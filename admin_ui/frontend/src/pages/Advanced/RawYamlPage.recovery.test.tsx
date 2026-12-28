@@ -94,7 +94,7 @@ it('retains the policy baseline and requires reload after a conflicting raw save
     const policy = { tools: { token: 'pin' } };
     read.mockResolvedValueOnce({content: 'caller_verification: {tools: {token: pin}}',
         config: {caller_verification: policy}, yamlError: null});
-    vi.mocked(axios.post).mockRejectedValueOnce({response: {status: 409, data: {detail: 'Reload settings.'}}});
+    vi.mocked(axios.post).mockRejectedValueOnce({response: {status: 409, data: {detail: 'Caller verification changed. Reload settings before saving.'}}});
     render(<RawYamlPage />);
     const editor = await screen.findByRole('textbox', {name: 'YAML editor'});
     fireEvent.change(editor, {target: {value: 'tools: {}'}});
@@ -103,4 +103,17 @@ it('retains the policy baseline and requires reload after a conflicting raw save
         {content: 'tools: {}', caller_policy_base: policy}));
     await screen.findByRole('button', {name: /Reload configuration/i});
     expect(saveButton().disabled).toBe(true);
+});
+
+it('allows fixing an unrelated validation conflict without discarding a damaged policy repair', async () => {
+    read.mockResolvedValueOnce({content: 'caller_verification: broken', config: {caller_verification: 'broken'}, yamlError: null});
+    vi.mocked(axios.post).mockRejectedValueOnce({response: {status: 409, data: {detail: 'Audio profile still in use.'}}});
+    render(<RawYamlPage />);
+    const editor = await screen.findByRole('textbox', {name: 'YAML editor'});
+    fireEvent.change(editor, {target: {value: 'tools: {}'}});
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/config/yaml',
+        {content: 'tools: {}', caller_policy_base: 'broken'}));
+    await waitFor(() => expect(saveButton().disabled).toBe(false));
+    expect(screen.queryByRole('button', {name: /Reload configuration/i})).toBeNull();
 });

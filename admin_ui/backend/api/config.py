@@ -822,7 +822,7 @@ class ConfigUpdate(BaseModel):
     content: str
     preserve_agent_text: bool = False
     form_save: bool = False
-    caller_policy_base: Optional[dict] = None
+    caller_policy_base: Any = None  # Also accept broken scalar/list baselines for repair.
     mcp_servers_switched_on: list[str] = []
     mcp_switched_on: bool = False
     repair_revision: Optional[str] = None
@@ -1091,13 +1091,6 @@ def _validate_ai_agent_config(content: str, *, provider_names: Optional[set[str]
             detail=f"Server misconfiguration: cannot import config schema (src.config). Error: {exc}",
         )
 
-    if "caller_verification" in parsed:
-        from src.config.caller_verification import CallerVerificationConfig
-        try:
-            CallerVerificationConfig.model_validate(parsed["caller_verification"])
-        except ValidationError:
-            raise HTTPException(400, "Invalid caller verification settings. Check methods, canonical names and time limits.") from None
-
     # Native tool config is also saved by the normal full-document Tools/YAML flow.
     # Reject invalid shapes without returning Pydantic input values (possible keys).
     from src.tools.business.calendly_client import validate_config as validate_calendly_config
@@ -1201,6 +1194,14 @@ def _validate_ai_agent_config(content: str, *, provider_names: Optional[set[str]
 
     try:
         with _temporary_dotenv(settings.ENV_PATH, defaults=env_required_defaults):
+            if "caller_verification" in parsed:
+                from src.config.caller_verification import CallerVerificationConfig
+                from src.config.loaders import _expand_env_vars_with_defaults
+                try:
+                    effective = _safe_load_no_duplicates(_expand_env_vars_with_defaults(content))
+                    CallerVerificationConfig.model_validate(effective["caller_verification"])
+                except Exception:
+                    raise HTTPException(400, "Invalid caller verification settings. Check methods, canonical names and time limits.") from None
             loaded = load_config(tmp_path)
             if provider_names is None:
                 baseline = previous_config if previous_config is not None else _read_merged_config_dict()
@@ -1208,8 +1209,12 @@ def _validate_ai_agent_config(content: str, *, provider_names: Optional[set[str]
             else:
                 affected = provider_names
             validate_provider_settings(loaded.providers, provider_names=affected)
+    except HTTPException:
+        raise
     except ValidationError as exc:
         errors = exc.errors(include_input=False, include_context=False)
+        if any(error["loc"][:1] == ("caller_verification",) for error in errors):
+            raise HTTPException(400, "Invalid caller verification settings. Check methods, canonical names and time limits.") from None
         problems = []
         for error in errors:
             location = ".".join(map(str, error["loc"]))
@@ -1233,7 +1238,10 @@ def _validate_ai_agent_config(content: str, *, provider_names: Optional[set[str]
     except Exception:
         pass
 
-    return {"warnings": warnings, "provider_settings_scope": sorted(affected)}
+    result = {"warnings": warnings, "provider_settings_scope": sorted(affected)}
+    if "caller_verification" in parsed:
+        result["caller_policy_revision"] = loaded.caller_verification.revision()
+    return result
 
 
 def persist_config_content(
@@ -1377,6 +1385,7 @@ def _persist_config_content_locked(
     return {
         "status": "success",
         "apply_required": decision.apply_required,
+        **({"caller_policy_revision": validation["caller_policy_revision"]} if "caller_policy_revision" in validation else {}),
         "restart_required": decision.restart_required,
         "recommended_apply_method": recommended_method,
         "apply_plan": apply_plan,
@@ -1886,7 +1895,10 @@ def _drop_stale_mcp_settings(submitted, current, switched_on=(), mcp_switched_on
             found[name] = keep_off(found[name], original if isinstance(original, dict) else {"enabled": False}, True)
 
 
-def _save_editor_config(content, *, preserve_agent_text=False, form_save=False, caller_policy_base=None,
+_POLICY_BASE_UNSET = object()
+
+
+def _save_editor_config(content, *, preserve_agent_text=False, form_save=False, caller_policy_base=_POLICY_BASE_UNSET,
                         mcp_servers_switched_on=(), mcp_switched_on=False):
     # Resolve references under the writer lock so a concurrent password rotation
     # cannot be reverted by an older form's unchanged marker.
@@ -1908,7 +1920,12 @@ def _save_editor_config(content, *, preserve_agent_text=False, form_save=False, 
         # A stale draft must not remove a new restriction or resurrect a deleted one.
         saved = current.get("caller_verification", {})
         requested = restored.get("caller_verification", {})
-        if not _same(saved, requested) and not _same(saved, caller_policy_base):
+        if not _same(saved, requested) and (
+            caller_policy_base is _POLICY_BASE_UNSET or (
+                not _same(saved, caller_policy_base)
+                and not _same(mask_config(current, raw=True).get("caller_verification", {}), caller_policy_base)
+            )
+        ):
             raise HTTPException(409, "Caller verification changed. Reload settings before saving.")
         if form_save:
             restored = deepcopy(restored)
@@ -1966,7 +1983,7 @@ async def update_yaml_config(update: ConfigUpdate):
                 options = {name: getattr(update, name) for name in
                            ("preserve_agent_text", "form_save", "mcp_servers_switched_on", "mcp_switched_on")
                            if getattr(update, name)}
-                if update.caller_policy_base is not None:
+                if "caller_policy_base" in update.model_fields_set:
                     options["caller_policy_base"] = update.caller_policy_base
                 result = await asyncio.to_thread(_save_editor_config, update.content, **options)
             else:

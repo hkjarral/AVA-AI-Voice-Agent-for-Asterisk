@@ -524,6 +524,11 @@ class ToolRuntimeGeneration:
 
     caller_rules: Optional[CallerRules] = field(default=None, repr=False)
 
+    @property
+    def caller_policy_revision(self) -> str:
+        from src.config.caller_verification import CallerVerificationConfig
+        return self.caller_rules.revision if self.caller_rules else CallerVerificationConfig().revision()
+
     @classmethod
     def build(
         cls,

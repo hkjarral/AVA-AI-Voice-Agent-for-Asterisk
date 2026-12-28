@@ -134,21 +134,41 @@ def _binding_required(generation):
     )
 
 
-def _without_verifier(session, rules):
+def _without_verifier(session, rules, allowed_tools):
     """Only public requests can proceed through existing Agent and resource checks."""
+    from src.tools.base import ToolPhase
+
+    owner_ref = weakref.ref(session)
+
     async def unavailable(_):
         return False
+
+    def resolve(name, _):
+        # The engine separately selects pre/post-call jobs. For in-call effects
+        # intersect the pinned Agent surface with any narrower provider list.
+        owner = owner_ref()
+        if owner is None:
+            raise AccessDenied
+        registry = owner.tool_runtime_registry
+        tool = registry.get(name)
+        permitted = True
+        if tool is not None and tool.definition.phase == ToolPhase.IN_CALL:
+            provider_tools = getattr(owner, "allowed_tools", None)
+            permitted = name in allowed_tools and (
+                provider_tools is None or registry.is_tool_allowed(name, provider_tools)
+            )
+        return ToolAccess(name, permitted, VerificationPolicy())
 
     # There is no tenant authority or candidate in this mode. Even a grant
     # supplied elsewhere cannot satisfy a protected request without a candidate.
     return CallerAccess(
-        session, tenant="unconnected", allowed_tools=frozenset(session.tool_runtime_registry.list_tools()),
-        resolve=lambda name, _: ToolAccess(name, True, VerificationPolicy()),
+        session, tenant="unconnected", allowed_tools=allowed_tools,
+        resolve=resolve,
         is_current=unavailable, ttl_seconds=rules.ttl_seconds, challenge_seconds=rules.challenge_seconds,
     )
 
 
-def bind_caller_access(session, generation):
+def bind_caller_access(session, generation, *, allowed_tools=frozenset()):
     """Bind the trusted generation once. A failed setup cannot silently become public."""
     if not _binding_required(generation):
         return
@@ -158,7 +178,7 @@ def bind_caller_access(session, generation):
         if session.tool_runtime_generation is not generation:
             raise AccessDenied
         if generation.caller_access_factory is None:
-            access = _without_verifier(session, generation.caller_rules)
+            access = _without_verifier(session, generation.caller_rules, allowed_tools)
         else:
             access = generation.caller_access_factory(session)
         if type(access) is not CallerAccess or access._owner() is not session:

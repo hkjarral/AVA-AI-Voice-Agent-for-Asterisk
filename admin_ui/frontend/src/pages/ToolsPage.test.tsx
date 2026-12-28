@@ -867,3 +867,26 @@ it('stops before apply when another editor changed caller verification', async (
     expect(sent?.[1]).toHaveProperty('caller_policy_base', base);
     expect(vi.mocked(axios.post).mock.calls.some(([url]) => String(url).includes('reload'))).toBe(false);
 });
+
+it('does not claim that an overwritten policy applied and excludes unsupported Agent names', async () => {
+    const longSlug = 'a'.repeat(65);
+    vi.mocked(axios.get).mockImplementation(async url => ({ data: url === '/api/agents' ? [{ slug: longSlug }] : { tools: [] } }));
+    vi.mocked(axios.post).mockImplementation(async url => ({ data: url === '/api/config/yaml'
+        ? { recommended_apply_method: 'hot_reload', caller_policy_revision: 'first' }
+        : { tool_generation: 9, caller_policy_revision: 'second' } }));
+    render(<ToolsPage />);
+    fireEvent.click(await screen.findByText('Caller verification'));
+    expect(await screen.findByRole('option', { name: longSlug + ' (unsupported identifier)' })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Global requirement'), { target: { value: 'pin' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await screen.findByText(/Caller verification is unconfirmed/);
+    expect(screen.queryByText(/Applied as tool generation/)).toBeNull();
+});
+
+it('checks engine confirmation after a restart even if general configuration hashes match', async () => {
+    Object.assign(mocks.state, { restartRequired: true, recommendedApplyMethod: 'restart' });
+    mocks.read.mockResolvedValueOnce({ ...knownConfigState, caller_policy_confirmed: false });
+    render(<ToolsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Restart AI Engine' }));
+    await screen.findByText(/Caller verification is unconfirmed/);
+});

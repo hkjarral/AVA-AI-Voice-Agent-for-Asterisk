@@ -109,3 +109,39 @@ async def test_reload_and_status_require_exact_policy_receipt(monkeypatch, versi
             await system.reload_ai_engine()
         assert error.value.status_code == 409
         assert state["apply_required"] and state["caller_policy_confirmed"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", ["broken", [], False, None])
+async def test_repair_invalid_raw_policy_baseline(monkeypatch, broken):
+    from api import config
+    monkeypatch.setattr(config, "_read_merged_config_dict", lambda: {"caller_verification": broken})
+    writes = []
+    monkeypatch.setattr(config, "persist_config_content", lambda content: writes.append(content) or {})
+    with pytest.raises(HTTPException) as error:
+        await config.update_yaml_config(config.ConfigUpdate(content="tools: {}"))
+    assert error.value.status_code == 409
+    await config.update_yaml_config(config.ConfigUpdate(content="tools: {}", caller_policy_base=broken))
+    assert writes == ["tools: {}"]
+
+
+def test_environment_rule_uses_effective_engine_value(tmp_path, monkeypatch):
+    from api import config, system
+    from src.config.caller_verification import CallerVerificationConfig
+    path = tmp_path / "ai-agent.yaml"
+    path.write_text("providers: {openai_realtime: {enabled: true}}\n"
+                    "caller_verification:\n  tools:\n    lamp: ${AVA_TEST_METHOD:-pin}\n")
+    monkeypatch.setattr(config.settings, "CONFIG_PATH", str(path))
+    monkeypatch.setattr(config.settings, "ENV_PATH", str(tmp_path / ".env"))
+    monkeypatch.delenv("AVA_TEST_METHOD", raising=False)
+    for method in ["pin", "external"]:
+        if method == "external":
+            (tmp_path / ".env").write_text("AVA_TEST_METHOD=external\n")
+        result = config._validate_ai_agent_config(path.read_text())
+        assert result["caller_policy_revision"] == CallerVerificationConfig(tools={"lamp": method}).revision()
+        assert system._caller_policy_matches(result)
+    (tmp_path / ".env").write_text("AVA_TEST_METHOD=PRIVATE\n")
+    with pytest.raises(HTTPException) as error:
+        config._validate_ai_agent_config(path.read_text())
+    assert "PRIVATE" not in error.value.detail
+    assert not system._caller_policy_matches(result)

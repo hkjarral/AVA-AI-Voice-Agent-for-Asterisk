@@ -651,7 +651,7 @@ async def test_operator_policy_without_live_verifier(call, enabled):
     generation = replace(owner.tool_runtime_generation, caller_access_factory=None, caller_rules=rules)
     owner.tool_runtime_generation = generation
     assert (await call.run())["status"] == "blocked"
-    bind_caller_access(owner, generation)
+    bind_caller_access(owner, generation, allowed_tools=frozenset({"lamp", "blind_transfer"}))
     assert (await call.run())["status"] == "blocked"
     call.manager.call_tool.assert_not_called()
     with pytest.raises(AccessDenied):
@@ -660,7 +660,7 @@ async def test_operator_policy_without_live_verifier(call, enabled):
     owner.caller_access = None
     generation = replace(generation, caller_rules=CallerRules.compile({"agents": {"other": "pin"}}))
     owner.tool_runtime_generation = generation
-    bind_caller_access(owner, generation)
+    bind_caller_access(owner, generation, allowed_tools=frozenset({"lamp", "blind_transfer"}))
     assert (await call.run())["status"] == "success"
     call.manager.call_tool.assert_awaited_once()
 
@@ -679,3 +679,24 @@ async def test_minimum_survives_trusted_resolver_and_proof(call):
     call.rule = replace(call.rule, policy=VerificationPolicy())
     assert (await call.run())["status"] == "blocked"
     call.manager.call_tool.assert_not_called()
+
+
+@pytest.mark.parametrize("agent,provider,expected", [
+    ([], ["lamp"], 0), (["lamp"], [], 0), (["lamp"], ["lamp"], 1),
+])
+async def test_unconnected_guard_intersects_agent_and_provider_before_direct_dispatch(call, agent, provider, expected):
+    from src.core.caller_policy import CallerRules
+    from src.engine import Engine
+
+    owner = call.owner
+    owner.caller_access = None
+    owner.allowed_tools = provider
+    owner.tool_runtime_generation = replace(
+        owner.tool_runtime_generation, caller_access_factory=None,
+        caller_rules=CallerRules.compile({"tools": {"other": "pin"}}),
+    )
+    Engine.__new__(Engine)._resolve_session_tool_runtime(owner, SimpleNamespace(tools=agent), final_agent=True)
+    call.context.tool_registry = owner.tool_runtime_registry
+    result = await call.run()
+    assert result["status"] == ("success" if expected else "blocked")
+    assert call.manager.call_tool.await_count == expected

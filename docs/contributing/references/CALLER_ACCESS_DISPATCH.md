@@ -6,8 +6,10 @@
 [#977](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/977).
 [Operator rules](../../Caller-Verification.md) narrow trusted policy. Without a
 factory, a generation with restrictions installs a guard with no candidates
-or proof source. Protected work stays blocked while public work still needs
-ordinary permissions. Existing installations gain no authentication by upgrading.
+or proof source. Protected work stays blocked. For in-call actions the guard
+checks the Agent's enabled tool list, including global opt-outs and platform
+limits, and any narrower provider list. Pre/post-call jobs retain their
+own phase-specific selectors. Existing installations gain no authentication by upgrading.
 
 ## How the call owner supplies policy
 

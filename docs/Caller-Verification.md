@@ -27,13 +27,19 @@ behind their existing access controls.
    Turning verification off leaves protected actions blocked. Removing a rule
    never overrides another restriction or grants Agent permissions.
 
-Use the Agent slug and canonical tool name. For example, use
+Use the Agent slug and canonical tool name. The engine recognizes Agent slugs
+of 1–64 lowercase letters, digits or underscores for this policy. The editor
+disables unsupported identifiers without truncating them. For example, use
 `blind_transfer` for provider requests named `transfer_call`. A rule for a
 missing name is retained, applies again if that name returns and does not
 follow a rename. Review rules before renaming or reusing an Agent or tool.
 When updating a policy through `POST /api/config/yaml`, include the last
 read policy in `caller_policy_base` (an empty object on first creation).
-A stale policy change returns HTTP 409. The catalog reflects the running engine. Check exact names in YAML for
+A stale policy change returns HTTP 409. An invalid saved section can be
+repaired in Raw Configuration using the original value as the baseline.
+Check that the saved and applied `caller_policy_revision` values match.
+Environment references must resolve consistently in Admin and the engine.
+The catalog reflects the running engine. Check exact names in YAML for
 Agent-local tools outside the catalog.
 
 ## Example for a test installation

@@ -2730,7 +2730,13 @@ def _caller_policy_matches(data: dict) -> bool:
         actual = data.get("caller_policy_revision")
         if actual is None and "caller_verification" not in current:
             return True
-        expected = CallerVerificationConfig.model_validate(current.get("caller_verification", {}))
+        policy = current.get("caller_verification", {})
+        if "$" in str(policy):
+            from .config import _temporary_dotenv, settings
+            from src.config.loaders import load_yaml_with_local_override
+            with _temporary_dotenv(settings.ENV_PATH):
+                policy = load_yaml_with_local_override(settings.CONFIG_PATH).get("caller_verification", {})
+        expected = CallerVerificationConfig.model_validate(policy)
         return actual == expected.revision()
     except Exception:
         # Never echo a failed YAML parse or invalid policy via the reload proxy.
@@ -2824,6 +2830,7 @@ async def reload_ai_engine():
             return {
                 "status": "success",
                 "message": data.get("message", "Configuration reloaded"),
+                "caller_policy_revision": data.get("caller_policy_revision"),
                 "changes": changes,
                 "restart_required": False,
                 "apply_required": False,

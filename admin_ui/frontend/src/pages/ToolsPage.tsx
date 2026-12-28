@@ -221,6 +221,13 @@ const ToolsConfiguration = () => {
         };
     }, [config]);
 
+    const expectedRevision = useRef<string | null | undefined>(undefined);
+    const rememberRevision = (hasPolicy: boolean, revision: unknown) => {
+        expectedRevision.current = !hasPolicy ? undefined : typeof revision === 'string' && revision ? revision : null;
+    };
+    const unconfirmed = (revision: unknown) => expectedRevision.current !== undefined &&
+        (!expectedRevision.current || revision !== expectedRevision.current);
+    const mismatch = 'Caller verification is unconfirmed. Check the engine version and reload the latest settings before relying on these rules.';
     const policyBase = (next: unknown) => {
         const previous = settingsForm.savedValue?.caller_verification;
         return equalSettings(next, previous) ? {} : { caller_policy_base: previous ?? {} };
@@ -235,7 +242,7 @@ const ToolsConfiguration = () => {
         setSaving(true);
         try {
             const sanitized = sanitizeConfigForSave(nextConfig);
-            await axios.post(
+            const saved = await axios.post(
                 '/api/config/yaml',
                 { content: yaml.dump(sanitized), form_save: true, ...policyBase(sanitized.caller_verification) },
                 {
@@ -244,6 +251,7 @@ const ToolsConfiguration = () => {
                 }
             );
             if (!ownsView()) throw new Error(UNKNOWN_SAVE_STATUS);
+            rememberRevision(sanitized.caller_verification !== undefined, saved.data?.caller_policy_revision);
             const latest = configRef.current;
             settingsForm.begin(nextConfig);
             if (!equalSettings(latest, nextConfig)) settingsForm.setValue(latest);
@@ -284,7 +292,7 @@ const ToolsConfiguration = () => {
                 throw new Error('Current configuration status unavailable');
             }
             let message: string;
-            if (data.caller_policy_confirmed === false) message = 'Caller verification is unconfirmed. Check the engine version and apply the saved settings before relying on these rules.';
+            if (data.caller_policy_confirmed === false || unconfirmed(data.caller_policy_revision)) message = mismatch;
             else if (data.restart_required) message = 'Current saved configuration requires an AI Engine restart.';
             else if (data.apply_required) message = 'Current saved configuration still needs Apply.';
             else if (data.running_config_hash === data.disk_config_hash) {
@@ -331,6 +339,7 @@ const ToolsConfiguration = () => {
             );
             configSaved = true;
             if (!ownsView()) throw new Error(UNKNOWN_SAVE_STATUS);
+            rememberRevision(sanitized.caller_verification !== undefined, saved.data?.caller_policy_revision);
             acceptedDraft.current = snapshot;
             receipt = settingsSaveResult(saved.data ?? {});
             if (!receipt.applyPlan) {
@@ -358,7 +367,10 @@ const ToolsConfiguration = () => {
                     }
                 );
                 if (!ownsView()) throw new Error(UNKNOWN_SAVE_STATUS);
-                if (applied.data?.restart_required) {
+                if (unconfirmed(applied.data?.caller_policy_revision)) {
+                    setApplyStatus(mismatch);
+                    toast.warning(mismatch);
+                } else if (applied.data?.restart_required) {
                     setApplyStatus(
                         'Saved and partially applied. Restart the AI Engine to finish applying changes.'
                     );
@@ -437,8 +449,8 @@ const ToolsConfiguration = () => {
                 return;
             }
 
-            await refetch();
-            if (ownsView()) toast.success('AI Engine restarted! Changes are now active.');
+            setApplyStatus('AI Engine restarted. Checking the active configuration.');
+            await refreshApplyStatus();
         } catch (error: any) {
             if (ownsView()) {
                 if (error.response?.status === 409) {
@@ -472,7 +484,10 @@ const ToolsConfiguration = () => {
                 timeout: 30000,
             });
             if (!ownsView()) return;
-            if (response.data?.restart_required) {
+            if (unconfirmed(response.data?.caller_policy_revision)) {
+                setApplyStatus(mismatch);
+                toast.warning(mismatch);
+            } else if (response.data?.restart_required) {
                 setApplyStatus('Hot reload applied partially. Restart the AI Engine to finish applying changes.');
                 toast.warning('Restart still required', { description: response.data?.message });
             } else {

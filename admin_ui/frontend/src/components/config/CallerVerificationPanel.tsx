@@ -31,6 +31,7 @@ function RuleEditor({ kind, names, rules, change }: {
     kind: 'Agent' | 'Tool'; names: string[]; rules: Rules; change: (next: Rules) => void;
 }) {
     const [target, setTarget] = useState('');
+    const supported = (name: string) => kind === 'Agent' ? /^[a-z0-9_]{1,64}$/.test(name) : /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/.test(name);
     const available = new Set(names);
     const value = target && Object.prototype.hasOwnProperty.call(rules, target) ? rules[target] : '';
     function update(name: string, method: string) {
@@ -45,7 +46,9 @@ function RuleEditor({ kind, names, rules, change }: {
                 <Select className={field} value={target} onChange={event => setTarget(event.target.value)}>
                     <option value="">Choose {kind === 'Agent' ? 'an Agent' : 'a tool'}</option>
                     {[...new Set([...names, ...Object.keys(rules), target])].filter(Boolean).sort().map(name =>
-                        <option key={name} value={name}>{name}{!available.has(name) && ' (not listed)'}</option>)}
+                        <option key={name} value={name} disabled={!supported(name)}>
+                            {name}{!supported(name) ? ' (unsupported identifier)' : !available.has(name) ? ' (not listed)' : ''}
+                        </option>)}
                 </Select>
             </label>
             <HelpTooltip content="Select a registered name. Unlisted rules remain saved and will apply if the same name returns." />
@@ -59,6 +62,9 @@ function RuleEditor({ kind, names, rules, change }: {
             </label>
             <HelpTooltip content="Choose a method to add a restriction. Inherit removes only this restriction." />
         </div>
+        {names.some(name => !supported(name)) && <p className="text-muted-foreground">
+            {kind === 'Agent' ? 'Agent slugs must use 1–64 lowercase letters, digits or underscores.' : 'Some names are outside the supported tool format.'}
+        </p>}
         <ul>{Object.entries(rules).map(([name, method]) =>
             <li className="flex items-center justify-between gap-2 border-b py-2" key={name}>
                 <span className="break-all">{name}{!available.has(name) && ' (not listed)'} · {method}</span>

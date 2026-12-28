@@ -174,6 +174,12 @@ async def test_policy_receipt_comes_from_published_generation():
         response = await Engine._reload_handler(engine, SimpleNamespace())
     revision = CallerVerificationConfig.model_validate(raw).revision()
     assert json.loads(response.text)["caller_policy_revision"] == revision
-    engine._compute_config_state = lambda: {"disk_config_valid": True}
-    state = await Engine._config_state_handler(engine, None)
-    assert json.loads(state.text)["caller_policy_revision"] == revision
+    def race():
+        engine._tool_generation = old
+        return engine.config
+
+    with patch("src.engine.load_config", side_effect=race):
+        state = json.loads((await Engine._config_state_handler(engine, None)).text)
+    assert state["caller_policy_revision"] == revision
+    assert state["tool_generation"] == new.generation_id
+    assert state["tool_config_hash"] == new.config_hash

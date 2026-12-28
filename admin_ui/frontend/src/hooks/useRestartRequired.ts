@@ -7,6 +7,7 @@ export interface ConfigState {
     restart_required: boolean;
     apply_required?: boolean;
     caller_policy_confirmed?: boolean;
+    caller_policy_revision?: string;
     recommended_apply_method?: 'none' | 'hot_reload' | 'restart';
     disk_config_valid: boolean;
     engine_reachable: boolean;
