@@ -77,13 +77,14 @@ class CallerAccess:
             raise AccessDenied
         return rule
 
-    def require_owner(self, owner, *, public_cancel=False):
+    def require_owner(self, owner, *, public_cancel=False, retired_message=False):
         if owner is not self._owner() or owner.caller_access is not self:
             raise AccessDenied
         if (owner.tool_runtime_generation is not self._runtime
                 or owner.call_id != self.scope.call_id or self._agent != (owner.agent_slug, owner.context_name)
-                or owner.cleanup_in_progress or owner.cleanup_completed
-                or owner.resamplers is None):
+                or (not retired_message and (
+                    owner.cleanup_in_progress or owner.cleanup_completed or owner.resamplers is None
+                ))):
             self.close()
             raise AccessDenied
         if (owner.handoff_action_id or getattr(owner, "transfer_active", False)
@@ -95,9 +96,12 @@ class CallerAccess:
         generation = self.verification.generation
         # No automatic retries, including when the authority is unavailable.
         try:
-            async with asyncio.timeout(2):
-                if await self._is_current(candidate) is True:
-                    return
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 2
+            async with asyncio.timeout_at(deadline) as budget:
+                current = await self._is_current(candidate)
+            if current is True and not budget.expired() and loop.time() < deadline:
+                return
         except Exception:
             pass
         if generation == self.verification.generation:
@@ -176,10 +180,26 @@ class _Invocation:
     def _snapshot(self):
         return json.dumps(self.arguments, allow_nan=False, sort_keys=True, separators=(",", ":"))
 
-    def check(self):
+    def check_public_route(self, name, args):
+        self.check()
         try:
+            if name not in self.access.allowed_tools:
+                raise AccessDenied
+            selected = self.access.resolve(name, args)
+            if not selected.permitted or selected.policy.accepted_methods() is not None:
+                raise AccessDenied
+        except Exception:
+            raise AccessDenied from None
+
+    def check(self, *, retired_message=False):
+        try:
+            if retired_message and (self.protected or self.name in {
+                    "blind_transfer", "live_agent_transfer", "attended_transfer", "leave_voicemail",
+                    "cancel_transfer", "hangup_call"}):
+                raise AccessDenied
             self.access.require_owner(
                 self.owner, public_cancel=self.name == "cancel_transfer" and not self.protected,
+                retired_message=retired_message,
             )
             if (self.finished or self.owner.tool_runtime_registry is not self.registry
                     or self.name not in self.access.allowed_tools
@@ -207,15 +227,31 @@ class _Invocation:
             self.check()
 
 
+async def dispatch_retired_message(tool, parameters, context, name):
+    """Only the engine's admitted one-shot save, after ruling out a replacement owner."""
+    owner = context.expected_session
+    try:
+        if owner is None or not context.owner_pinned:
+            raise AccessDenied
+        access = _binding(owner)
+        if access is not None:
+            parameters = copy.deepcopy(parameters)
+            action = _Invocation(access, owner, context, tool, name, parameters)
+            action.check(retired_message=True)
+    except Exception:
+        return blocked_result()
+    # No await between the engine's ownership fence, public policy and dispatch.
+    return await tool.execute(parameters, context)
+
+
 async def dispatch(tool, parameters, context, name):
     """Run the original path for unconfigured calls. Fail closed on invalid bindings."""
     owner = getattr(context, "expected_session", None)
     try:
-        # Standalone adapters may have no session lookup. A real store must
-        # resolve the owner and cannot lend its binding to an unpinned context.
-        store = getattr(context, "session_store", None)
-        if owner is None and callable(getattr(store, "get_by_call_id", None)):
+        if owner is None:
             owner = await context.get_session()
+        if owner is None:
+            raise AccessDenied
         access = _binding(owner)
     except Exception:
         return blocked_result()
@@ -239,10 +275,7 @@ async def dispatch(tool, parameters, context, name):
     # destination via the live-agent wrapper.
     if action.name in {"blind_transfer", "live_agent_transfer", "attended_transfer", "leave_voicemail"}:
         if action.name == "live_agent_transfer":
-            try:
-                require_public(owner, "blind_transfer")
-            except AccessDenied:
-                return blocked_result()
+            isolated.check_public_route = action.check_public_route
         access.verification.revoke()
     if action.protected:
         isolated.check_access = action.check
@@ -256,7 +289,9 @@ async def dispatch(tool, parameters, context, name):
         return blocked_result()
     except Exception:
         if action.protected:
-            return blocked_result()
+            # Preserve the engine's stop-on-uncertain-outcome behavior without
+            # exposing transport diagnostics to adapters or the next turn.
+            raise RuntimeError("Protected tool outcome unknown") from None
         raise
     finally:
         action.finished = True

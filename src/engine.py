@@ -8692,7 +8692,7 @@ class Engine:
                     session.oneshot_tools = frozen_oneshot["agent_tools"]
                     session.oneshot_tool_configs = frozen_oneshot["agent_tool_configs"]
                     session.oneshot_hangup_policy = frozen_oneshot["agent_hangup_policy"]
-                self._resolve_session_tool_runtime(session, final_agent=False)
+                self._resolve_session_tool_runtime(session)
                 session.is_outbound = bool(is_outbound)
                 from .core.oneshot_admission import text_overrides as oneshot_text
                 if oneshot:
@@ -11427,7 +11427,11 @@ class Engine:
         tool_ctx.tool_call_id = tool_call_id
         tool_started = time.time()
         try:
-            result = await execute_in_call_tool(tool, args, tool_ctx, tool_name)
+            if current is None or latest.cleanup_in_progress or latest.cleanup_completed:
+                from src.tools.caller_access import dispatch_retired_message
+                result = await dispatch_retired_message(tool, args, tool_ctx, tool_name)
+            else:
+                result = await execute_in_call_tool(tool, args, tool_ctx, tool_name)
         except Exception:
             logger.warning("Recovered message tool raised", call_id=call_id, tool=tool_name, exc_info=True)
             result = {"status": "error", "message": "tool raised"}
@@ -23962,7 +23966,9 @@ class Engine:
                 except ValueError as exc:
                     raise ToolConfigPolicyError("Invalid knowledge folder grant") from exc
                 knowledge_folders = await folders_for_call(requested)
-            Engine._resolve_session_tool_runtime(self, session, no_input_context, knowledge_folders=knowledge_folders)
+            Engine._resolve_session_tool_runtime(
+                self, session, no_input_context, knowledge_folders=knowledge_folders, final_agent=True,
+            )
         except ToolConfigPolicyError as exc:
             message = (
                 f"context_resolution_failed: {resolved_context}: invalid Agent tool policy: "
@@ -24621,7 +24627,7 @@ class Engine:
         self,
         session: CallSession,
         context_config: Optional[Any] = None,
-        *, knowledge_folders=(), final_agent: bool = True,
+        *, knowledge_folders=(), final_agent: bool = False,
     ) -> None:
         """Pin the runtime early, then bind caller access only after Agent selection."""
         if getattr(session, "routing_method", None) == "system_phone":

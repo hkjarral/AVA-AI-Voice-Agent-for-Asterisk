@@ -92,6 +92,7 @@ class ToolExecutionContext:
     recovery_input_fence: Optional[Dict[str, int]] = field(default=None, repr=False)
     turn_check: Optional[Callable[[], bool]] = field(default=None, repr=False)
 
+    check_public_route: Optional[Callable[[str, Dict[str, Any]], None]] = field(default=None, repr=False)
     refresh_access: Optional[Callable] = field(default=None, repr=False)
     check_access: Optional[Callable[[], None]] = field(default=None, repr=False)
     owner_pinned: bool = field(init=False, repr=False)

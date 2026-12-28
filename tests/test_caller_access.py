@@ -56,7 +56,7 @@ class Call:
         generation = ToolRuntimeGeneration(1, {}, self.registry, "test", "now", lambda owner: CallerAccess(
             owner, tenant="synthetic", resolve=self.resolve, is_current=self.fresh,
             ttl_seconds=30, challenge_seconds=5,
-            allowed_tools=frozenset({"lamp", "lookup", "update_call_metadata", "blind_transfer", "cancel_transfer"}),
+            allowed_tools=frozenset({"lamp", "lookup", "update_call_metadata", "blind_transfer", "cancel_transfer", "live_agent_transfer"}),
         ))
         self.owner.tool_runtime_generation = generation
         bind_caller_access(self.owner, generation)
@@ -282,8 +282,10 @@ async def test_streamable_rechecks_after_discovery(monkeypatch):
 async def test_failed_or_concurrent_invocation_cannot_be_replayed(call):
     call.verify()
     call.manager.call_tool.side_effect = TimeoutError("lost response")
-    first, second = await asyncio.gather(call.run(), call.run())
-    assert first["status"] == second["status"] == "blocked"
+    results = await asyncio.gather(call.run(), call.run(), return_exceptions=True)
+    error, = [r for r in results if isinstance(r, RuntimeError)]
+    assert str(error) == "Protected tool outcome unknown"
+    assert [r["status"] for r in results if isinstance(r, dict)] == ["blocked"]
     call.manager.call_tool.assert_awaited_once()
     assert (await call.run())["status"] == "blocked"
     call.manager.call_tool.assert_awaited_once()
@@ -371,7 +373,7 @@ async def test_engine_only_binds_a_trusted_factory_per_call():
         generation_id=1, config={"caller_access_factory": "untrusted", "tools": {}},
     )
     original = CallSession("old", "old", agent_slug="operator")
-    engine._resolve_session_tool_runtime(original)
+    engine._resolve_session_tool_runtime(original, final_agent=True)
     assert original.caller_access is None
 
     def factory(owner):
@@ -387,12 +389,12 @@ async def test_engine_only_binds_a_trusted_factory_per_call():
     first = CallSession("one", "one", agent_slug="operator")
     second = CallSession("two", "two", agent_slug="operator")
     first.agent_slug = None
-    engine._resolve_session_tool_runtime(first, final_agent=False)
+    engine._resolve_session_tool_runtime(first)
     assert first.caller_access is None
     first.agent_slug = "operator"
-    engine._resolve_session_tool_runtime(first)
+    engine._resolve_session_tool_runtime(first, final_agent=True)
     assert first.caller_access.scope.agent == "operator"
-    engine._resolve_session_tool_runtime(second)
+    engine._resolve_session_tool_runtime(second, final_agent=True)
     assert first.caller_access.scope.call_id == "one"
     assert second.caller_access.scope.call_id == "two"
     assert first.caller_access.verification is not second.caller_access.verification
@@ -510,3 +512,104 @@ async def test_unguarded_stdio_preserves_original_response_timeout():
         await asyncio.sleep(0.04)
     assert await task == {"ok": True}
     assert not client._pending
+
+
+@pytest.mark.parametrize("store", [None, object(), SimpleNamespace(get_by_call_id=AsyncMock(return_value=None))])
+async def test_missing_owner_never_dispatches_even_with_allowed_tool(call, store):
+    call.verify()
+    ctx = ToolExecutionContext(call_id="sample", session_store=store, tool_call_id="event-b")
+    result = await execute_in_call_tool(call.tool, {}, ctx, "lamp")
+    assert result["status"] == "blocked"
+    call.manager.call_tool.assert_not_called()
+
+
+async def test_suppressed_timeout_cannot_approve_a_protected_request(call):
+    call.verify()
+
+    async def suppressed(_):
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            return True
+
+    call.fresh.side_effect = suppressed
+    assert (await asyncio.wait_for(call.run(), 4))["status"] == "blocked"
+    call.manager.call_tool.assert_not_called()
+    assert call.session.verified_identity is None
+
+
+async def test_private_http_read_error_omits_bytes(call, monkeypatch, caplog):
+    call.tool = InCallHTTPTool(InCallHTTPConfig(name="lookup", url="https://example.invalid/status"))
+    call.registry.register_instance(call.tool)
+    call.verify()
+
+    async def chunks(size):
+        yield b"{}"
+        raise ValueError("PRIVATE-BYTES")
+
+    cm = AsyncMock()
+    cm.__aenter__.return_value = SimpleNamespace(
+        status=200, headers={}, charset="utf-8", content=SimpleNamespace(iter_chunked=chunks),
+    )
+    monkeypatch.setattr("aiohttp.ClientSession.request", Mock(return_value=cm))
+    result = await call.run()
+    assert result["status"] == "error"
+    assert "PRIVATE-BYTES" not in caplog.text + repr(result)
+
+
+@pytest.mark.parametrize("route", ["override", "fallback", "internal", "public"])
+async def test_live_agent_authorizes_only_the_selected_route(call, monkeypatch, route):
+    from src.tools.telephony.live_agent_transfer import LiveAgentTransferTool, UnifiedTransferTool
+
+    call.tool = LiveAgentTransferTool()
+    call.registry.register_instance(call.tool)
+    delegated = AsyncMock(return_value={"status": "success"})
+    direct = AsyncMock(return_value={"status": "success"})
+    monkeypatch.setattr(UnifiedTransferTool, "execute", delegated)
+    monkeypatch.setattr(UnifiedTransferTool, "prepare_or_execute_extension_transfer", direct)
+    transfer = {"destinations": {"sales": {"type": "queue", "target": "600", "live_agent": True}}}
+    if route == "override":
+        transfer["live_agent_destination_key"] = "sales"
+    call.context.config = {"tools": {"transfer": transfer, "extensions": {"internal": {"201": {"name": "Sales"}}}}}
+    targets = []
+
+    def resolve(name, args):
+        if name == "blind_transfer":
+            targets.append(args)
+            if route != "public":
+                return ToolAccess("sales", True, PIN, PERSON)
+        return ToolAccess("public", True, VerificationPolicy())
+
+    call.access._resolve = resolve
+    result = await call.run({"target": "201"} if route == "internal" else {})
+    assert result["status"] == ("success" if route in ("internal", "public") else "blocked")
+    assert targets == ([] if route == "internal" else [{"destination": "sales"}])
+    assert delegated.await_count == int(route == "public")
+    assert direct.await_count == int(route == "internal")
+
+
+@pytest.mark.parametrize("policy", ["public", "protected", "disallowed", "replaced"])
+async def test_only_admitted_public_message_can_finish_after_hangup(policy):
+    from tests.test_pipeline_message_recovery import ARGS, TOOL, _call, _engine, _recover
+    from tests.test_pipeline_transfer_recovery import _Recovering, _session, _Store
+
+    owner = _session(agent_slug="operator")
+    engine = _engine(owner)
+    engine.tool.definition = SimpleNamespace(name=TOOL)
+    registry = engine._tool_registry_for_session(owner)
+    owner.tool_runtime_registry = registry
+    rule = ToolAccess("inbox", policy != "disallowed", PIN if policy == "protected" else VerificationPolicy())
+    owner.tool_runtime_generation = generation = ToolRuntimeGeneration(
+        1, {}, registry, "test", "now", lambda session: CallerAccess(
+            session, tenant="synthetic", resolve=lambda name, args: rule,
+            is_current=AsyncMock(return_value=True), ttl_seconds=30, challenge_seconds=5,
+            allowed_tools=frozenset({TOOL}),
+        ),
+    )
+    bind_caller_access(owner, generation)
+    owner.retire_caller_access()
+    owner.cleanup_completed = True
+    engine.session_store = _Store(_session() if policy == "replaced" else None)
+    await _recover(engine, owner, _Recovering([_call()]))
+    assert engine.tool.calls == ([ARGS] if policy == "public" else [])
+    assert engine.notes == []

@@ -441,7 +441,7 @@ class InCallHTTPTool(Tool):
                         body_text = body_bytes.decode(charset, errors="replace")
                         data = json.loads(body_text) if body_text.strip() else {}
                     except json.JSONDecodeError as e:
-                        logger.warning(f"Failed to parse JSON response: {self.config.name} error={e}")
+                        logger.warning("Failed to parse JSON response: %s error=%s", self.config.name, type(e).__name__ if guarded else e)
                         if not guarded and debug_enabled(logger):
                             elapsed_ms = round((time.monotonic() - started) * 1000, 2)
                             logger.debug(
@@ -459,7 +459,7 @@ class InCallHTTPTool(Tool):
                             "message": self.config.error_message,
                         }
                     except Exception as e:
-                        logger.warning(f"Failed to read response: {self.config.name} error={e}")
+                        logger.warning("Failed to read response: %s error=%s", self.config.name, type(e).__name__ if guarded else e)
                         if not guarded and debug_enabled(logger):
                             elapsed_ms = round((time.monotonic() - started) * 1000, 2)
                             logger.debug(

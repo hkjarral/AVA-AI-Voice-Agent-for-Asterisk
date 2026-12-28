@@ -303,6 +303,8 @@ class LiveAgentTransferTool(Tool):
                 )
                 entry=(transfer_cfg.get('destinations') or {}).get(destination_key) or {}
                 await selected(entry.get('target') if entry.get('type')=='extension' else None, entry)
+                if getattr(context, "check_public_route", None):
+                    context.check_public_route("blind_transfer", {"destination": destination_key})
                 return await unified.execute({"destination": destination_key}, context)
             logger.warning(
                 "Live agent destination override misconfigured; falling back to Live Agents",
@@ -330,6 +332,8 @@ class LiveAgentTransferTool(Tool):
                     resolution_source=ext_source,
                 )
                 await selected(extension, ext_entry)
+                if getattr(context, "check_public_route", None):
+                    context.check_public_route("live_agent_transfer", {"target": extension})
                 return await unified.prepare_or_execute_extension_transfer(
                     context,
                     extension,
@@ -394,6 +398,8 @@ class LiveAgentTransferTool(Tool):
                 resolution_source=ext_source,
             )
             await selected(extension, ext_entry)
+            if getattr(context, "check_public_route", None):
+                context.check_public_route("live_agent_transfer", {"target": extension})
             return await unified.prepare_or_execute_extension_transfer(
                 context,
                 extension,
@@ -429,6 +435,8 @@ class LiveAgentTransferTool(Tool):
             )
             entry=(transfer_cfg.get('destinations') or {}).get(destination_key) or {}
             await selected(entry.get('target') if entry.get('type')=='extension' else None, entry)
+            if getattr(context, "check_public_route", None):
+                context.check_public_route("blind_transfer", {"destination": destination_key})
             return await unified.execute({"destination": destination_key}, context)
 
         if request is not None and isinstance(extensions_cfg,dict) and isinstance(transfer_cfg,dict) and isinstance(transfer_cfg.get('destinations',{}),dict) and not configured_key and source in {'no_destinations','unconfigured'} and ext_source in {'extensions.internal.empty','extensions.internal.unconfigured'}:

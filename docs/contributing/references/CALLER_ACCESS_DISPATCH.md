@@ -55,6 +55,18 @@ new ID or replace a durable application-specific journal.
 On a bound call, history omits arguments, targets and messages for protected
 invocations and all failures, including cancellation before authorization.
 
+The engine's one-shot message recovery can finish an already admitted public
+save after hangup. It uses the original call, Agent, receiver and arguments
+and rejects a replacement owner. It cannot use a grant or dispatch a transfer.
+Ordinary in-call requests without a resolvable owner are refused. An exception
+from a protected tool reports an unknown outcome without transport diagnostics,
+so modular follow-up execution can stop before the next action.
+
+A public Live Agent handoff rechecks the selected extension against
+`live_agent_transfer`. When delegating to a named destination it also requires
+`blind_transfer` on the Agent allowlist and a public rule for that destination.
+A direct extension does not need a blind-transfer default.
+
 Other native tools remain available under their existing public permissions.
 A protected tool without an explicit effect check is refused. Before opting a
 new tool in, add checks after preparation and at each commit point, cover
