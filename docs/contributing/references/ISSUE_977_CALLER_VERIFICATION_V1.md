@@ -68,6 +68,22 @@ default public policy.
    routes. Keep subject and action data out of logs and receipts. Suppressing
    object representations does not make serialization safe.
 
+## Private keypad entry
+
+[`PrivateKeypadEntry`](../../../src/core/private_keypad.py) collects one six-digit PIN for one ticket. It is tested
+with [synthetic media and a synthetic verifier](../../../tests/test_private_keypad.py). **No live path uses it.**
+
+1. It stops recording, transcription and upstream audio through `KeypadMedia.isolate` before the first prompt. If
+   that is not confirmed, or stops being true later, it refuses and discards the input.
+2. While it is active, `digit` consumes every key, so none reaches ordinary keypad turns.
+3. An entry that is not exactly six digits is cleared and the whole PIN is asked for again, on the same ticket and
+   the original deadline. The number of prompts is bounded. A submitted wrong PIN consumes the ticket.
+4. `cancel` on transfer, handoff or hangup discards the input. The saved media state is put back in every case.
+
+Still needed before live use: a `KeypadMedia` for each transport and provider, including recordings started by the
+dialplan, routing of key events, the protected verifier with profile limits, and enforcement. An adapter that cannot
+confirm a recording has stopped must return False.
+
 ## Integration boundaries and credit
 
 Thanks to [Oliver Maller](https://github.com/olliemaller) for the shared
@@ -84,6 +100,6 @@ Please claim one piece on #977 and confirm ownership before starting.
   Propagate identity loss and preserve memory's separate consent and teardown rules.
   No second verifier belongs in memory.
 
-Run `python -m pytest -q tests/test_caller_identity.py` for deterministic examples.
+Run `python -m pytest -q tests/test_caller_identity.py tests/test_private_keypad.py` for deterministic examples.
 Live verification, recording isolation and full dispatch enforcement still need
 separate implementation and qualification.
