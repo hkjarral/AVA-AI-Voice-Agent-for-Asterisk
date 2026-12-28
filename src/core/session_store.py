@@ -678,12 +678,14 @@ class SessionStore:
             session.human_request=request
             return request
 
-    async def finish_human_request(self, session, request, phase, target=None):
+    async def finish_human_request(self, session, request, phase, target=None, *, authorize=None):
         import re
         if phase not in {'selected','no_destination_configured'}:return False
         if target is not None and (not isinstance(target,tuple) or len(target)!=2 or target[0] not in {'PJSIP','SIP'} or not isinstance(target[1],str) or not re.fullmatch('[0-9]{1,6}',target[1])):return False
         async with self._lock:
             if self._sessions_by_call_id.get(session.call_id) is not session or session.human_request is not request or session.cleanup_in_progress or session.cleanup_completed:return False
+            if authorize is not None:
+                authorize()  # Synchronous route check before publishing the PBX observation.
             session.human_request={**request,'phase':phase,'target':target}
             return True
 

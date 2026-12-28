@@ -279,6 +279,13 @@ class MCPStreamableHTTPClient:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            if check_access is not None and not tool_post_attempted:
+                # SDK task groups wrap either pre-send check on context exit.
+                from src.tools.caller_access import AccessDenied
+                if isinstance(exc, AccessDenied) or (
+                    isinstance(exc, BaseExceptionGroup) and exc.subgroup(AccessDenied) is not None
+                ):
+                    raise AccessDenied from None
             logger.warning(
                 "MCP HTTP operation failed",
                 server=self.server_id,

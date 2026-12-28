@@ -561,6 +561,7 @@ async def test_private_http_read_error_omits_bytes(call, monkeypatch, caplog):
 async def test_live_agent_authorizes_only_the_selected_route(call, monkeypatch, route):
     from src.tools.telephony.live_agent_transfer import LiveAgentTransferTool, UnifiedTransferTool
 
+    call.context.caller_channel_id = call.owner.caller_channel_id
     call.tool = LiveAgentTransferTool()
     call.registry.register_instance(call.tool)
     delegated = AsyncMock(return_value={"status": "success"})
@@ -586,6 +587,7 @@ async def test_live_agent_authorizes_only_the_selected_route(call, monkeypatch, 
     assert targets == ([] if route == "internal" else [{"destination": "sales"}])
     assert delegated.await_count == int(route == "public")
     assert direct.await_count == int(route == "internal")
+    assert call.owner.human_request["phase"] == ("selected" if route in ("internal", "public") else "unknown")
 
 
 @pytest.mark.parametrize("policy", ["public", "protected", "disallowed", "replaced"])
@@ -613,3 +615,28 @@ async def test_only_admitted_public_message_can_finish_after_hangup(policy):
     await _recover(engine, owner, _Recovering([_call()]))
     assert engine.tool.calls == ([ARGS] if policy == "public" else [])
     assert engine.notes == []
+
+
+@pytest.mark.parametrize("error", [TimeoutError, ConnectionError])
+async def test_http_failure_after_protected_send_preserves_uncertainty(call, error, monkeypatch):
+    call.tool = InCallHTTPTool(InCallHTTPConfig(name="lookup", method="POST", url="https://example.invalid"))
+    call.registry.register_instance(call.tool)
+    call.verify()
+    send = Mock(side_effect=error("PRIVATE"))
+    monkeypatch.setattr("aiohttp.ClientSession.request", send)
+    with pytest.raises(RuntimeError, match="^Protected tool outcome unknown$"):
+        await call.run()
+    assert (await call.run())["status"] == "blocked"
+    send.assert_called_once()
+
+
+async def test_public_pending_callback_keeps_safe_history_status(call):
+    from src.tools.execution_history import record_in_call_tool_result
+
+    record = await record_in_call_tool_result(
+        session_store=call.store, call_id="sample", expected_session=call.owner,
+        tool_call_id="event-a", tool_name="record_callback_request",
+        parameters={"query": "private input"}, result={"status": "pending", "message": "private text"},
+    )
+    assert record["status"] == "success" and record["result"] == "pending"
+    assert "private" not in repr(record)

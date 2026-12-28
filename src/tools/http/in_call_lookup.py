@@ -224,6 +224,11 @@ class InCallHTTPTool(Tool):
             result = {"status": "error", "message": self.config.error_message, "error_code": "preparation_failed", "delivery_status": "uncertain" if delivery_started else "skipped", **delivery}
         finally:
             _http_delivery_state.reset(delivery_token)
+        if (isinstance(context, ToolExecutionContext) and context.check_access is not None
+                and delivery.get("delivery_status") == "uncertain"):
+            # Stop the continuation batch if transmission started but no
+            # acknowledgement arrived. Do not expose transport details.
+            raise RuntimeError("Protected HTTP outcome unknown")
         return {**result, **diagnostics}
 
     async def _execute_request(
@@ -535,7 +540,7 @@ class InCallHTTPTool(Tool):
             return {**delivery, "status": "timeout", "message": self.config.error_message}
         except aiohttp.ClientError as e:
             if guarded:
-                raise AccessDenied from None
+                raise RuntimeError("Protected HTTP request failed") from None
             logger.warning(f"In-call HTTP tool request failed: {self.config.name} error={e}")
             return {
                 **delivery,
@@ -544,7 +549,7 @@ class InCallHTTPTool(Tool):
             }
         except Exception as e:
             if guarded:
-                raise AccessDenied from None
+                raise RuntimeError("Protected HTTP request failed") from None
             logger.error(f"In-call HTTP tool unexpected error: {self.config.name} error={e}", exc_info=True)
             return {
                 **delivery,

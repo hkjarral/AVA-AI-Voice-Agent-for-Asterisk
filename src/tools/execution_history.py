@@ -574,7 +574,10 @@ async def record_in_call_tool_result(
         if private or denied:
             # Keep the terminal fact without storing arguments, targets or private responses.
             parameters = {}
-            result = {"status": normalize_tool_terminal_status(result, tool_name)}
+            status = normalize_tool_terminal_status(result, tool_name)
+            if isinstance(result, dict) and result.get("status") in ("pending", "confirmation_required"):
+                status = result["status"]  # Preserve queued callback and stage semantics.
+            result = {"status": status}
         record = build_in_call_tool_record(
             call_id=call_id,
             tool_call_id=tool_call_id,
