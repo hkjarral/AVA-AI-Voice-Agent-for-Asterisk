@@ -166,7 +166,8 @@ every service. Host `./data/` mounts at `/app/data/`; defaults include
   Extend the appropriate existing owner; do not add parallel call-state dictionaries.
 - **Caller identity:** The [Core contract](docs/contributing/references/ISSUE_977_CALLER_VERIFICATION_V1.md)
   is synthetic-only. Keep verification, Agent permissions and consent separate.
-  It does not enforce access on live calls yet.
+  It does not enforce access on live calls yet. Admin owns the unused
+  [PIN store](docs/contributing/references/ISSUE_977_CALLER_PIN_STORE_V1.md).
 - **Termination:** the engine owns farewell, caller-audio drain, hangup, and
   cleanup. `farewell_hangup_delay_sec` is deprecated/ignored. Keep Local AI's separate
   farewell policy compatible. `NoInputWatchdog` owns silence handling (30-second

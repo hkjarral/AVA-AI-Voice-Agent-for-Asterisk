@@ -233,6 +233,8 @@ _PATH_HELPER_CALLS = {
         ("services/backup_import.py", "_create_file", "path"),
         ("assistant/gate.py", "record", "path"),
         ("services/login_throttle.py", "remember_login_origin", "path"),
+        ("services/caller_pins.py", "_rebuild", "self._db"),
+        ("services/caller_pins.py", "_rebuild", "self._vault"),
     },
     # Only fixed updater leases and this validated job record may enter these
     # private helpers. Their low-level write operations are separately reviewed.
