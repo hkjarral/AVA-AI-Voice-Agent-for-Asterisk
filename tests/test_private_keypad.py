@@ -585,3 +585,25 @@ async def test_an_adapter_that_cancels_itself_is_a_refusal_not_a_timeout(source)
     assert await call.run() is KeypadResult.REFUSED
     assert call.media.log[-1] == "restore" and call.media.state == call.media.before
     assert call.session.verified_identity is None and call.session._pending is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("requirement", [Requirement.EXTERNAL, Requirement.EITHER])
+@pytest.mark.parametrize("trust", [Trust.EXTERNAL, None])
+@pytest.mark.parametrize("granted", [False, True], ids=["challenge", "grant"])
+async def test_only_a_pin_candidate_starts_an_entry(requirement, trust, granted):
+    call = Call(PIN + "#")
+    current = AccessRequest(call.request.scope, "lookup", "resource-b", IDENTITY)
+    ticket = call.session.begin(current, POLICY, permitted=True)
+    if granted:
+        assert call.session.complete(ticket, current, IDENTITY, POLICY, permitted=True)
+    candidate = trust and CallerIdentity(IDENTITY.tenant, IDENTITY.subject, trust)
+    call.entry._request = AccessRequest(call.request.scope, "lookup", "resource-a", candidate)
+    call.policy = VerificationPolicy(enabled=True, tool=requirement)
+    assert await call.run() is KeypadResult.REFUSED
+    assert call.media.log == [] and call.media.prompts == [] and call.submitted == []
+    assert call.entry.digit("1") is False
+    if granted:
+        assert call.session.verified_identity == IDENTITY
+    else:
+        assert call.session.complete(ticket, current, IDENTITY, POLICY, permitted=True)

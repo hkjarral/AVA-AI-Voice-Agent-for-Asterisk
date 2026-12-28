@@ -5,7 +5,7 @@ import math
 from enum import Enum
 from typing import Awaitable, Callable, Protocol
 
-from src.core.caller_identity import AccessRequest, CallerIdentity, VerificationPolicy, VerificationSession
+from src.core.caller_identity import AccessRequest, CallerIdentity, Trust, VerificationPolicy, VerificationSession
 
 PIN_LENGTH = 6
 
@@ -122,6 +122,9 @@ class PrivateKeypadEntry:
         self._used = True
         if self._cancelled:
             return KeypadResult.CANCELLED
+        candidate = self._request.candidate
+        if candidate is None or candidate.trust is not Trust.PIN:
+            return KeypadResult.REFUSED  # Before ``begin``, which would replace the current challenge or grant.
         policy, permitted = self._access()
         ticket = self._session.begin(self._request, policy, permitted=permitted)
         if ticket is None:

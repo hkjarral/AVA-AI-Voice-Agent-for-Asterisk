@@ -72,6 +72,7 @@ default public policy.
 
 [`PrivateKeypadEntry`](../../../src/core/private_keypad.py) collects one six-digit PIN for one ticket. It is tested
 with [synthetic media and a synthetic verifier](../../../tests/test_private_keypad.py). **No live path uses it.**
+Without a PIN candidate it refuses before the challenge starts, also when the policy accepts EITHER.
 
 1. It stops recording, transcription and upstream audio through `KeypadMedia.isolate` before the first prompt. If
    that is not confirmed, or stops being true later, it refuses and discards the input.
