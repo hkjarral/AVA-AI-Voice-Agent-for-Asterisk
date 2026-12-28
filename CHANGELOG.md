@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Updated Core and Admin interoperability tests to MCP 2.4.1, Admin to FastAPI 0.168.5 and AVA Bot to Engine.IO 4.16.0. Refreshed Admin frontend dependencies and the ESLint semver lock. Thanks to Dependabot (#1081, #1089, #1092).
 - Added [Core dispatch checks](docs/contributing/references/CALLER_ACCESS_DISPATCH.md) for call-scoped verification, including native, HTTP, MCP and recovered requests. Disabled by default. Thanks to @olliemaller and @ishaanxgupta for the keypad and memory work coordinated on [#977](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/977).
 
 ### Added
