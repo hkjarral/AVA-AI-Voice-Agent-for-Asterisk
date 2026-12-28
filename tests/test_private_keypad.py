@@ -101,6 +101,8 @@ class Call:
         assert self.entry.digit("1") is False
         assert not self.entry._digits
         assert (self.session.verified_identity == IDENTITY) is verified
+        assert self.session._pending is None, "the ticket is consumed"
+        assert asyncio.all_tasks() == {asyncio.current_task()}, "nothing is left running"
 
 
 async def until(condition):
@@ -266,11 +268,11 @@ async def test_transfer_or_hangup_discards_the_input(stage, ending):
 
 
 @pytest.mark.asyncio
-async def test_cancel_while_restoring_revokes_the_grant():
+async def test_cancel_while_restoring_grants_nothing():
     call = Call(PIN + "#")
 
     async def restoring():
-        assert call.session.verified_identity == IDENTITY
+        assert call.session.verified_identity is None, "granted only once the media is back"
         assert call.entry.digit("9") is True, "a late key is still private"
         call.entry.cancel()
 
@@ -298,11 +300,12 @@ async def test_cancelled_owner_task_still_restores_the_media():
 
 
 @pytest.mark.asyncio
-async def test_failed_restore_is_reported_and_revokes_the_grant():
+async def test_failed_restore_is_reported_and_grants_nothing():
     call = Call(PIN + "#")
     call.media.restore_error = OSError("media gone")
-    with pytest.raises(OSError):
+    with pytest.raises(RuntimeError) as raised:
         await call.run()
+    assert isinstance(raised.value.__cause__, OSError)
     assert call.session.verified_identity is None
     assert call.entry.digit("1") is False
 
@@ -317,7 +320,7 @@ async def test_failures_refuse_without_exposing_the_input(failure, capfd, caplog
     call.media.prompt_result = False
     assert await call.run() is KeypadResult.REFUSED
     call.assert_ended()
-    output = "".join(capfd.readouterr()) + caplog.text + repr(call.entry)
+    output = "".join(capfd.readouterr()) + caplog.text + repr(vars(call.entry))
     assert PIN not in output
 
 
@@ -351,3 +354,168 @@ async def test_invalid_limits_are_rejected(options):
             PrivateKeypadEntry(call.session, call.request, call.media, call.verify, lambda: (POLICY, True), **options)
         else:
             Call(**options)
+
+
+async def absorb_cancellation(result):
+    """A bounded adapter whose reply lands together with the cancellation, as asyncio.wait_for can do."""
+    try:
+        await asyncio.Event().wait()
+    except asyncio.CancelledError:
+        return result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["cancel", "deadline"])
+@pytest.mark.parametrize("stage", ["isolate", "verify"])
+async def test_a_reply_that_lands_with_the_cancellation_is_too_late(stage, ending):
+    waiting = asyncio.Event()
+
+    async def verify(request, pin):
+        waiting.set()
+        return await absorb_cancellation(IDENTITY)
+
+    call = Call(PIN + "#", verify=verify, timeout=0.1 if ending == "deadline" else 5.0)
+    call.session._timeout = 60
+    if stage == "isolate":
+        isolate = call.media.isolate
+
+        async def late():
+            await isolate()
+            waiting.set()
+            return await absorb_cancellation(True)
+
+        call.media.isolate = late
+    task = asyncio.create_task(call.run())
+    await waiting.wait()
+    if ending == "cancel":
+        call.entry.cancel()
+    assert await task is (KeypadResult.CANCELLED if ending == "cancel" else KeypadResult.TIMED_OUT)
+    assert len(call.media.prompts) == (stage == "verify")
+    call.assert_ended()
+
+
+@pytest.mark.asyncio
+async def test_cancel_before_the_start_wins():
+    call = Call(PIN + "#")
+    task = asyncio.create_task(call.entry.run())
+    call.entry.cancel()
+    assert await task is KeypadResult.CANCELLED
+    assert call.media.log == [] and call.session._pending is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["cancel", "restore error"])
+async def test_cleanup_after_a_correct_pin_leaves_a_newer_challenge_alone(ending):
+    call = Call(PIN + "#")
+    newer = []
+
+    async def restoring():
+        newer.append(call.session.begin(call.request, POLICY, permitted=True))
+        if ending == "cancel":
+            call.entry.cancel()
+        else:
+            raise OSError("media gone")
+
+    call.media.restoring = restoring
+    if ending == "cancel":
+        assert await call.run() is KeypadResult.CANCELLED
+    else:
+        with pytest.raises(RuntimeError):
+            await call.run()
+    assert call.session.complete(newer[0], call.request, IDENTITY, POLICY, permitted=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [RuntimeError("no state"), None, 1])
+async def test_an_unclear_privacy_answer_counts_as_lost(answer):
+    call = Call("024")
+    task = asyncio.create_task(call.run())
+    await until(lambda: call.entry._digits)
+    private = call.media.private
+
+    def unclear():
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    call.media.private = unclear
+    assert call.entry.digit("6") is True and not call.entry._digits
+    call.media.private = private
+    assert await task is KeypadResult.REFUSED
+    call.assert_ended()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restore_error", [None, OSError("media gone")])
+async def test_owner_task_cancelled_while_restoring_grants_nothing(restore_error):
+    call = Call(PIN + "#")
+    call.media.restore_error = restore_error
+    restoring, release = asyncio.Event(), asyncio.Event()
+
+    async def hold():
+        restoring.set()
+        await release.wait()
+
+    call.media.restoring = hold
+    task = asyncio.create_task(call.entry.run())
+    await restoring.wait()
+    task.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(asyncio.CancelledError) as raised:
+        await task
+    assert raised.value.__cause__ is restore_error
+    assert call.session.verified_identity is None and call.session._pending is None
+
+
+@pytest.mark.asyncio
+async def test_playback_has_stopped_before_the_media_is_restored():
+    call = Call()
+    stopping, release = asyncio.Event(), asyncio.Event()
+
+    async def prompt(*, retry):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopping.set()
+            await release.wait()
+            call.media.log.append("stopped")
+
+    call.media.prompt = prompt
+    task = asyncio.create_task(call.run())
+    await until(lambda: call.entry._collecting)
+    await asyncio.sleep(0)
+    call.entry.cancel()
+    await stopping.wait()
+    call.entry.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    assert await task is KeypadResult.CANCELLED
+    assert call.media.log == ["isolate", "stopped", "restore"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [False, None, 1])
+async def test_an_unconfirmed_prompt_refuses(answer):
+    call = Call("")
+    call.media.prompt_result = answer
+    assert await call.run() is KeypadResult.REFUSED
+    call.assert_ended()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["policy", "permission", "error"])
+async def test_access_is_checked_again_after_the_restore(change):
+    call = Call(PIN + "#")
+
+    async def restoring():
+        if change == "policy":
+            call.policy = VerificationPolicy()
+        elif change == "permission":
+            call.permitted = False
+        else:
+            call.entry._access = lambda: 1 / 0
+
+    call.media.restoring = restoring
+    assert await call.run() is KeypadResult.REJECTED
+    call.assert_ended()

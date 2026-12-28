@@ -78,11 +78,15 @@ with [synthetic media and a synthetic verifier](../../../tests/test_private_keyp
 2. While it is active, `digit` consumes every key, so none reaches ordinary keypad turns.
 3. An entry that is not exactly six digits is cleared and the whole PIN is asked for again, on the same ticket and
    the original deadline. The number of prompts is bounded. A submitted wrong PIN consumes the ticket.
-4. `cancel` on transfer, handoff or hangup discards the input. The saved media state is put back in every case.
+4. `cancel` on transfer, handoff or hangup discards the input and grants nothing.
+5. Once isolation has started, restore is attempted once. Media with a new owner is left alone. A failed restore is
+   raised and grants nothing. Identity is recorded only after a successful restore.
 
 Still needed before live use: a `KeypadMedia` for each transport and provider, including recordings started by the
 dialplan, routing of key events, the protected verifier with profile limits, and enforcement. An adapter that cannot
-confirm a recording has stopped must return False.
+confirm a recording has stopped must return False. It must also call `cancel` as soon as isolation ends, because
+privacy is only sampled between steps and on key presses. Keys typed after a timeout or cancellation are ordinary
+keys again once the media is restored, so the event router must drop the rest of an unfinished PIN.
 
 ## Integration boundaries and credit
 

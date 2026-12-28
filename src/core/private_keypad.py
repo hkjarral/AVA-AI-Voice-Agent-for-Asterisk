@@ -11,7 +11,7 @@ PIN_LENGTH = 6
 
 
 class KeypadMedia(Protocol):
-    """The owning call's media. Every method must be bounded and keep digits out of logs."""
+    """The owning call's media. Every method must be bounded, stop when cancelled and keep digits out of logs."""
 
     async def isolate(self) -> bool:
         """Save the current state, then stop recording, transcription and upstream audio.
@@ -20,10 +20,13 @@ class KeypadMedia(Protocol):
         """
 
     def private(self) -> bool:
-        """True while the isolation holds and this call and Agent still own the media."""
+        """True while the isolation holds and this call and Agent still own the media.
+
+        It is only sampled. Once lost it must stay False, and the adapter must also call ``cancel``.
+        """
 
     async def prompt(self, *, retry: bool) -> bool:
-        """Play a local prompt. Return True when it finished. Cancelling it stops the playback."""
+        """Play a local prompt. Return True when it finished. When cancelled, stop the playback before returning."""
 
     async def restore(self) -> None:
         """Put back the saved state, also after a partial ``isolate``. Leave media this call no longer owns alone."""
@@ -57,7 +60,10 @@ class PrivateKeypadEntry:
         key_gap: float = 5.0,
         max_prompts: int = 3,
     ) -> None:
-        """``access`` returns the current policy and permission. ``verify`` owns the profile limits."""
+        """``timeout`` must match the session's challenge time. ``access`` returns the current policy and permission.
+
+        ``verify`` owns the profile limits. It must be bounded and stop when cancelled.
+        """
         for duration in (timeout, key_gap):
             if type(duration) not in (int, float) or not 0 < duration < math.inf:
                 raise ValueError("Expected positive finite timeouts")
@@ -76,7 +82,8 @@ class PrivateKeypadEntry:
         self._collecting = False
         self._cancelled = False
         self._invalid = False
-        self._lost = False
+        self._stopped = False
+        self._isolating = False
         self._digits = bytearray()
         self._key = asyncio.Event()
         self._entry: asyncio.Task | None = None
@@ -87,7 +94,7 @@ class PrivateKeypadEntry:
             return False
         if self._collecting:
             if not self._private():
-                self._stop_collecting()
+                self._stop()
             elif key == "#":
                 self._collecting = False
             elif isinstance(key, str) and len(key) == 1 and key in "0123456789" and len(self._digits) < PIN_LENGTH:
@@ -98,93 +105,116 @@ class PrivateKeypadEntry:
         return True
 
     def cancel(self) -> None:
-        """Stop and discard the input. ``run`` still restores the media and then returns CANCELLED."""
-        if self._active:
-            self._cancelled = True
-            self._stop_collecting()
-            if self._entry is not None:
-                self._entry.cancel()
+        """Stop and discard the input. ``run`` still restores the media, grants nothing and returns CANCELLED."""
+        self._cancelled = True
+        self._stop()
+        if self._entry is not None:
+            self._entry.cancel()
 
     async def run(self) -> KeypadResult:
-        """Run the challenge. If ``restore`` fails its error is raised, any grant is revoked and the call must end."""
+        """Run the challenge. Identity is granted last, once the media is back.
+
+        If ``restore`` fails, nothing is granted, its error is raised and the call must end.
+        """
         if self._used:
             raise RuntimeError("Private keypad entry can only run once")
         self._used = True
+        if self._cancelled:
+            return KeypadResult.CANCELLED
         policy, permitted = self._access()
         ticket = self._session.begin(self._request, policy, permitted=permitted)
         if ticket is None:
             return KeypadResult.REFUSED
         self._active = True
+        self._entry = entry = asyncio.create_task(self._collect_and_verify())
         interrupted = False
-        self._entry = asyncio.create_task(self._collect_and_verify(ticket))
         try:
-            await asyncio.wait({self._entry}, timeout=self._timeout)
+            await asyncio.wait({entry}, timeout=self._timeout)
         except asyncio.CancelledError:
             interrupted = True
-        self._stop_collecting()
-        self._entry.cancel()
-        interrupted |= await self._finish(self._entry)
-        if self._entry.cancelled():
-            result = KeypadResult.TIMED_OUT
-        elif self._entry.exception() is not None:
-            # The error could quote the input, so it is neither logged nor raised.
-            result = KeypadResult.REFUSED
-        else:
-            result = self._entry.result()
-        # Consumes this ticket if it is still pending. A newer challenge has another ticket and is not affected.
-        self._session.complete(ticket, self._request, None, policy, permitted=False)
+        # Decided before the cleanup below: a task may absorb its cancellation and still return a result.
+        in_time = entry.done() and not entry.cancelled()
+        result, identity = entry.result() if in_time else (KeypadResult.TIMED_OUT, None)
+        self._stop()
+        entry.cancel()
+        interrupted |= await self._settle(entry)
+        self._entry = None
 
-        restore = asyncio.create_task(self._media.restore())
-        interrupted |= await self._finish(restore)
+        restore_error = None
+        if self._isolating:
+            restore = asyncio.create_task(self._media.restore())
+            interrupted |= await self._settle(restore)
+            restore_error = asyncio.CancelledError() if restore.cancelled() else restore.exception()
         self._active = False
-        failed = restore.cancelled() or restore.exception() is not None
-        if result is KeypadResult.VERIFIED and (failed or interrupted or self._cancelled):
-            self._session.revoke()
+        if interrupted or self._cancelled or restore_error is not None:
+            identity = None
+        if identity is not None:
+            try:
+                policy, permitted = self._access()
+            except Exception:
+                identity = None
+        # Always consumes this ticket. A newer challenge has another ticket and is not affected.
+        granted = self._session.complete(ticket, self._request, identity, policy, permitted=permitted)
         if interrupted:
-            raise asyncio.CancelledError
-        restore.result()
-        return KeypadResult.CANCELLED if self._cancelled else result
+            raise asyncio.CancelledError from restore_error
+        if restore_error is not None:
+            raise RuntimeError("Call media could not be restored") from restore_error
+        if self._cancelled:
+            return KeypadResult.CANCELLED
+        if result is KeypadResult.VERIFIED and not granted:
+            return KeypadResult.REJECTED
+        return result
 
     @staticmethod
-    async def _finish(task: asyncio.Task) -> bool:
-        """Wait for cleanup even if the caller's task is cancelled meanwhile. True if it was."""
+    async def _settle(*tasks: asyncio.Task) -> bool:
+        """Wait until the tasks end, even if the waiting task is cancelled meanwhile. True if it was."""
         interrupted = False
-        while not task.done():
+        while any(not task.done() for task in tasks):
             try:
-                await asyncio.wait({task})
+                await asyncio.wait(tasks)
             except asyncio.CancelledError:
                 interrupted = True
+        for task in tasks:
+            if not task.cancelled():
+                task.exception()  # Retrieved, so asyncio never logs it.
         return interrupted
 
     def _private(self) -> bool:
-        """Privacy lost once ends the entry, even if the media reports private again."""
-        if self._media.private() is not True:
-            self._lost = True
-        return not self._lost
+        """Anything but a clear True ends the entry, even if the media reports private again."""
+        try:
+            private = self._media.private() is True
+        except Exception:
+            private = False
+        self._stopped = self._stopped or not private
+        return not self._stopped
 
-    def _stop_collecting(self) -> None:
+    def _stop(self) -> None:
+        self._stopped = True
         self._collecting = False
         self._digits.clear()
 
-    async def _collect_and_verify(self, ticket: object) -> KeypadResult:
-        if await self._media.isolate() is not True or not self._private():
-            return KeypadResult.REFUSED
-        for attempt in range(self._max_prompts):
-            if not await self._collect(retry=attempt > 0) or not self._private():
-                return KeypadResult.REFUSED
-            if len(self._digits) == PIN_LENGTH and not self._invalid:
-                break
-        else:
-            return KeypadResult.INCOMPLETE
-        pin = self._digits.decode("ascii")
-        self._digits.clear()
-        identity = await self._verify(self._request, pin)
-        del pin
-        if not self._private():
-            return KeypadResult.REFUSED
-        policy, permitted = self._access()
-        verified = self._session.complete(ticket, self._request, identity, policy, permitted=permitted)
-        return KeypadResult.VERIFIED if verified else KeypadResult.REJECTED
+    async def _collect_and_verify(self) -> tuple[KeypadResult, CallerIdentity | None]:
+        refused = KeypadResult.REFUSED, None
+        try:
+            self._isolating = True
+            if await self._media.isolate() is not True:
+                return refused
+            for attempt in range(self._max_prompts):
+                if not self._private() or not await self._collect(retry=attempt > 0) or not self._private():
+                    return refused
+                if len(self._digits) == PIN_LENGTH and not self._invalid:
+                    break
+            else:
+                return KeypadResult.INCOMPLETE, None
+            pin = self._digits.decode("ascii")
+            self._digits.clear()
+            identity = await self._verify(self._request, pin)
+            if not self._private():
+                return refused
+            return (KeypadResult.REJECTED if identity is None else KeypadResult.VERIFIED), identity
+        except Exception:
+            # The error could quote the input, so it is not logged, raised or kept on the task.
+            return refused
 
     async def _collect(self, *, retry: bool) -> bool:
         """Prompt and gather keys until # or a pause. A key during the prompt stops it. False if it can't be played."""
@@ -201,7 +231,8 @@ class PrivateKeypadEntry:
         finally:
             prompt.cancel()
             pressed.cancel()
-            await asyncio.gather(prompt, pressed, return_exceptions=True)
+            if await self._settle(prompt, pressed):
+                raise asyncio.CancelledError
         while self._collecting:
             self._key.clear()
             try:
