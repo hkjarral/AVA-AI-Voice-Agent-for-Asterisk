@@ -9,6 +9,7 @@ import os
 import re
 import time
 import threading
+from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -1234,6 +1235,8 @@ class ToneSTTBackend:
 
 # Faster-Whisper keeps at most max_length // 2 - 1 (448 // 2 - 1) tokens of initial_prompt or hotwords.
 FASTER_WHISPER_PROMPT_TOKEN_LIMIT = 223
+# Faster-Whisper retries unclear audio at up to five higher temperatures by default. A caller waits for all of them.
+FASTER_WHISPER_LIVE_TEMPERATURES = (0.0, 0.4)
 
 
 def _hub_proxy_errors() -> tuple[type[Exception], ...]:
@@ -1558,15 +1561,15 @@ class FasterWhisperSTTBackend:
         """Release the shared GPU before queuing this segment for a CPU retry."""
         if not self._initialized or not pcm16_audio:
             return ""
+        primary = partial(self._primary, temperature=FASTER_WHISPER_LIVE_TEMPERATURES)
         try:
             return await self._run_decode(
-                primary_slot, self._decode_pcm16, pcm16_audio, None, self._primary, current=current,
+                primary_slot, self._decode_pcm16, pcm16_audio, None, primary, current=current,
             )
         except RuntimeError as exc:
             if not self._can_retry(exc):
                 raise
-            from functools import partial
-            retry = partial(self._retry_cpu, exc)
+            retry = partial(self._retry_cpu, exc, temperature=FASTER_WHISPER_LIVE_TEMPERATURES)
         return await self._run_decode(
             self._live_cpu_slot, self._decode_pcm16, pcm16_audio, None, retry, current=current,
         )
