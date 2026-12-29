@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Google Live Agents can now [hint which languages callers speak](docs/Provider-Google-Setup.md#caller-transcription-language-hints) on the Developer API. Automatic detection remains the default. Thanks to @gudge25 for the report, design and Ukrainian call test ([#1095](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/1095)).
 - Added [caller verification rules](docs/Caller-Verification.md) in Tools and a synthetic preference enrollment flow for #977. Protected actions stay blocked without a verifier. Thanks to @olliemaller for the verification design and keypad work and @ishaanxgupta for the memory contract.
 - Added a provider-neutral caller memory contract and synthetic tests for consent, identity, tenant isolation and concurrent calls. No live integration or settings. Thanks to @ishaanxgupta ([#1050](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/1050)).
 - Added a [Home Assistant guide](docs/home-assistant.md) and example that let a test Agent ask about one light through the existing Streamable HTTP MCP client. No Core changes.

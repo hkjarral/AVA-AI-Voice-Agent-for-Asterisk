@@ -20,6 +20,7 @@ export interface AgentToolState {
     disableGlobalInCall: string[];    // extra.disable_global_in_call_tools
     disableGlobalPostCall: string[];  // extra.disable_global_post_call_tools
     backgroundMusic: string;          // extra.background_music
+    inputLanguageCodes: string;       // editable comma-separated draft
     connectionAudio: string;          // extra.connection_audio (Asterisk media URI)
     noInput: Record<string, unknown>; // extra.no_input per-agent policy overrides
     completionDefault?: string;
@@ -120,6 +121,16 @@ export interface AgentLike {
     hangup_policy_json?: string | null;
 }
 
+// Keep the exact stored JSON in extraPassthrough until an operator edits this field.
+// An invalid restored element like "en,ru" must never become two active hints.
+function callerLanguageDraft(raw: unknown): string {
+    if (raw == null) return '';
+    if (Array.isArray(raw) && raw.every(code => typeof code === 'string' && code.trim() && !code.includes(','))) {
+        return raw.join(', ');
+    }
+    return JSON.stringify(raw);
+}
+
 export function parseAgentConfig(agent: AgentLike | null | undefined): AgentToolState {
     const storedJson: AgentToolState['storedJson'] = {};
     for (const column of ['tools_json', 'tool_configs_json', 'hangup_policy_json'] as const) {
@@ -184,6 +195,7 @@ export function parseAgentConfig(agent: AgentLike | null | undefined): AgentTool
         disableGlobalPostCall: asStrArray(extra['disable_global_post_call_tools']),
         backgroundMusic: asString(extra['background_music']),
         connectionAudio: asString(extra['connection_audio']),
+        inputLanguageCodes: callerLanguageDraft(extra['input_language_codes']),
         noInput: asObject(extra['no_input']),
         completionDefault: asString(asObject(toolConfigs['hangup_call'])['default_next_step']),
         completionSelected: Object.prototype.hasOwnProperty.call(asObject(toolConfigs['hangup_call']), 'destination_keys'),
@@ -223,6 +235,15 @@ export interface SerializedAgentConfig {
     hangup_policy_json: string | null;
 }
 
+// Validate edits separately so a malformed restored value can still be compared and repaired.
+export function validCallerLanguages(value: string): boolean {
+    // Match the supported language[-Script][-REGION] subset in Core.
+    if (!value.trim()) return true;
+    const tags = value.split(',').map(code => code.trim());
+    return new Set(tags.map(code => code.toLowerCase())).size <= 250 &&
+        tags.every(code => /^[a-z]{2,3}(?:-[a-z]{4})?(?:-(?:[a-z]{2}|[0-9]{3}))?$/i.test(code));
+}
+
 export function serializeAgentConfig(state: AgentToolState): SerializedAgentConfig {
     const extra: Record<string, unknown> = { ...state.extraPassthrough };
 
@@ -232,6 +253,15 @@ export function serializeAgentConfig(state: AgentToolState): SerializedAgentConf
     setStr('pipeline', state.pipeline);
     setStr('background_music', state.backgroundMusic);
     setStr('connection_audio', state.connectionAudio);
+    if (state.inputLanguageCodes !== callerLanguageDraft(extra['input_language_codes'])) {
+        const languages = state.inputLanguageCodes.trim() ? state.inputLanguageCodes.split(',').map(code => code.trim()) : [];
+        const seen = new Set<string>();
+        setArr('input_language_codes', languages.filter(code => {
+            if (seen.has(code.toLowerCase())) return false;
+            seen.add(code.toLowerCase());
+            return true;
+        }));
+    }
     setArr('pre_call_tools', state.preCallTools);
     setArr('post_call_tools', state.postCallTools);
     if (!state.inCallHttpToolsIsObject) setArr('in_call_http_tools', state.inCallHttpTools);

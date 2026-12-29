@@ -10,7 +10,7 @@ import unicodedata
 from typing import Annotated, Literal
 
 from dotenv import dotenv_values
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
 
 import settings
 from agents_store import slugify
@@ -31,6 +31,7 @@ from services.yaml_secrets import (
 from src import __version__
 from src.core.agent_json import decode, INVALID
 from src.core.agent_text_markers import owns_text
+from src.core.transcription_languages import normalize_input_language_codes
 from src.config.provider_instances import (
     is_full_agent_provider,
     is_modular_provider_key,
@@ -82,6 +83,7 @@ class Advanced(Strict):
     avatar_preset: Literal["male", "female"] | None = None
     background_music: Name | None = None
     connection_audio: Name | None = None
+    input_language_codes: list[str] | None = None
     pre_call_tools: Names | None = None
     post_call_tools: Names | None = None
     in_call_http_tools: Names | None = None
@@ -91,6 +93,11 @@ class Advanced(Strict):
     no_input: dict[str, JsonValue] | None = None
     tool_configs: dict[str, JsonValue] | None = None
     hangup_policy: dict[str, JsonValue] | None = None
+
+    @field_validator("input_language_codes")
+    @classmethod
+    def valid_languages(cls, codes):
+        return normalize_input_language_codes(codes) if codes is not None else None
 
 
 class PortableAgent(Strict):
@@ -164,6 +171,7 @@ _PHASES = ("pre_call_tools", "post_call_tools", "in_call_http_tools")
 _EXTRAS = (
     "background_music",
     "connection_audio",
+    "input_language_codes",
     "disable_global_pre_call_tools",
     "disable_global_post_call_tools",
     "disable_global_in_call_tools",
@@ -462,6 +470,12 @@ def export_agent(slug, *, administrator=True):
         if "email_enabled" in advanced:
             advanced["email_enabled"] = bool(advanced["email_enabled"])
         advanced.update({key: extra[key] for key in _EXTRAS if key in extra})
+        if "input_language_codes" in advanced:
+            # Normalize before sanitizing. Never silently drop an oversized restored list.
+            try:
+                advanced["input_language_codes"] = normalize_input_language_codes(advanced["input_language_codes"])
+            except ValueError:
+                raise FileError("Repair Caller languages before exporting this Agent.") from None
         for name, column in (
             ("tool_configs", "tool_configs_json"),
             ("hangup_policy", "hangup_policy_json"),

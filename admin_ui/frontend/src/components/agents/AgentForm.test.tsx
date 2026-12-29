@@ -34,6 +34,42 @@ beforeEach(() => {
 });
 
 describe('Agent settings', () => {
+    it('keeps a restored non-Google repair field mounted through clearing and typing a region', async () => {
+        const restored = {...agent, extra_json: '{"input_language_codes":["uk_UA"]}'};
+        const saved = vi.fn();
+        render(<AgentForm isOpen agent={restored} onClose={vi.fn()} onSaved={saved} />);
+        const input = await screen.findByDisplayValue('uk_UA');
+        await userEvent.clear(input);
+        await userEvent.type(input, 'uk-UA');
+        expect(input).toHaveValue('uk-UA');
+        await userEvent.click(screen.getByRole('button', {name: 'Save Changes'}));
+        await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+        const patch = vi.mocked(axios.patch).mock.calls[0][1] as { extra_json: string };
+        expect(JSON.parse(patch.extra_json)).toEqual({input_language_codes: ['uk-UA']});
+    });
+
+    it('saves caller languages for a named Google instance, preserving unrelated extras', async () => {
+        const originalGet = vi.mocked(axios.get).getMockImplementation()!;
+        vi.mocked(axios.get).mockImplementation((url, config) => String(url).endsWith('/yaml')
+            ? Promise.resolve({data: {content: 'providers:\n  desk:\n    type: google_live\n    enabled: true\n'}})
+            : originalGet(url, config));
+        const saved = vi.fn();
+        render(<AgentForm isOpen agent={{...agent, provider: 'desk'}} onClose={vi.fn()} onSaved={saved} />);
+        const languages = await screen.findByRole('textbox', {name: /Caller languages/});
+        await userEvent.type(languages, 'uk_UA');
+        await userEvent.click(screen.getByRole('button', {name: 'Save Changes'}));
+        await waitFor(() => expect(latestError()).toMatch(/caller languages/));
+        expect(axios.patch).not.toHaveBeenCalled();
+        await userEvent.clear(languages);
+        await userEvent.type(languages, 'uk-UA, ru-RU');
+        await userEvent.click(screen.getByRole('button', {name: 'Save Changes'}));
+        await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+        const patch = vi.mocked(axios.patch).mock.calls[0][1] as { extra_json: string };
+        expect(JSON.parse(patch.extra_json)).toEqual({
+            ...JSON.parse(agent.extra_json!), input_language_codes: ['uk-UA', 'ru-RU'],
+        });
+    });
+
     it.each(['deleted', 'disabled'])('allows unrelated saves when the fallback is %s', async unavailable => {
         const originalGet = vi.mocked(axios.get).getMockImplementation()!;
         vi.mocked(axios.get).mockImplementation((url, config) => String(url).endsWith('/yaml')
@@ -137,6 +173,7 @@ describe('Agent settings', () => {
         const saved = vi.fn();
         render(<StrictMode><AgentForm isOpen agent={agent} onClose={vi.fn()} onSaved={saved} /></StrictMode>);
         await screen.findByDisplayValue('Sales');
+        expect(screen.queryByLabelText(/Caller languages/)).not.toBeInTheDocument();
         await userEvent.click(screen.getByRole('button', { name: 'Female' }));
         await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await waitFor(() => expect(saved).toHaveBeenCalledOnce());

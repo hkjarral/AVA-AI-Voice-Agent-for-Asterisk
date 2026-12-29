@@ -37,13 +37,14 @@ def test_new_release_guides_have_resolvable_local_links(relative):
 def test_new_contributors_have_matching_profile_badges_and_credit():
     readme = (ROOT / "README.md").read_text()
     credits = (ROOT / "CONTRIBUTORS.md").read_text()
-    for login in ("pcbeingused33", "nemesistms", "mohamed-younis-eg", "Anandb71", "phloya", "olliemaller", "lucamancusodev", "abaichuan1017", "Andrew-Engelbrecht", "jjaroztegi", "ibewackofreak", "lucivan212", "comedianhhh", "LauraGPT"):
+    for login in ("gudge25", "pcbeingused33", "nemesistms", "mohamed-younis-eg", "Anandb71", "phloya", "olliemaller", "lucamancusodev", "abaichuan1017", "Andrew-Engelbrecht", "jjaroztegi", "ibewackofreak", "lucivan212", "comedianhhh", "LauraGPT"):
         assert f'href="https://github.com/{login}"' in readme
         assert f'src="https://github.com/{login}.png"' in readme
         assert f"(https://github.com/{login})" in credits
     for login, refs in {
         "Anandb71": ("pull/1005", "pull/1040"),
         "phloya": ("issues/979",),
+        "gudge25": ("issues/1095",),
         "olliemaller": ("pull/1029", "pull/1038", "pull/1047", "pull/1048", "pull/1051",
                         "pull/1054", "pull/1055", "pull/1056", "pull/1070", "pull/976", "pull/1075"),
         "pcbeingused33": ("pull/1039", "pull/1060", "pull/1061", "pull/1064"),
