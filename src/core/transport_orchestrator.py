@@ -109,6 +109,7 @@ class ContextConfig:
     legacy_context_name: Optional[str] = None
     greeting_owned_at: Optional[str] = None
     prompt_owned_at: Optional[str] = None
+    input_language_codes: Optional[List[str]] = None
 
 
 def agent_selector(variables, store):
@@ -347,6 +348,7 @@ class TransportOrchestrator:
                     email_from=context_dict.get('email_from'),
                     email_enabled=_coerce_optional_bool(context_dict.get('email_enabled')),
                     no_input=context_dict.get('no_input'),
+                    input_language_codes=context_dict.get('input_language_codes'),
                 )
                 logger.debug(
                     "Loaded legacy Context for migration diagnostics",

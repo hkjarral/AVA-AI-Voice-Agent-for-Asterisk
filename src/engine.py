@@ -26454,6 +26454,10 @@ class Engine:
                             call_id=call_id,
                             context_provider_kind=self._get_provider_kind(getattr(context_config, "provider", None)),
                         )
+                        if isinstance(provider, GoogleLiveProvider):
+                            hints = getattr(context_config, "input_language_codes", None)
+                            if hints:
+                                provider_context["input_language_codes"] = hints
                         session.session_voice = provider_context.get("voice")
                         session.voice_source = voice_source
             except Exception as e:

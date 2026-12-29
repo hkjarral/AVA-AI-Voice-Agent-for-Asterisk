@@ -558,3 +558,72 @@ async def test_fast_live_greeting_is_requested_once_and_complete_audio_is_delive
     assert b"".join(event["data"] for event in received if event["type"] == "AgentAudio") == pcm
     assert [event["type"] for event in received].count("AgentAudioDone") == 1
     assert not any(event["type"] == "HangupReady" for event in received)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("vertex,enabled,hints,expected", [
+    (False, True, ["uk-UA"], {"languageCodes": ["uk-UA"]}),
+    (False, True, [" uk-UA ", "UK-ua", "ru-RU"], {"languageCodes": ["uk-UA", "ru-RU"]}),
+    (False, True, ["zh-Hant-TW", "es-419", "en"], {"languageCodes": ["zh-Hant-TW", "es-419", "en"]}),
+    (False, True, [], {}),
+    (False, True, "uk-UA", {}),
+    (False, True, ["uk-UA", None], {}),
+    (False, True, ["uk_UA"], {}),
+    (True, True, ["uk-UA"], {}),
+    ("fallback", True, ["uk-UA"], {}),
+    (False, False, ["uk-UA"], None),
+])
+async def test_caller_language_hints_only_affect_developer_input(monkeypatch, vertex, enabled, hints, expected):
+    provider = GoogleLiveProvider(config=GoogleProviderConfig(
+        llm_model="gemini-3.8-live", use_vertex_ai=bool(vertex), vertex_project="test-project",
+        enable_input_transcription=enabled, enable_output_transcription=True,
+    ), on_event=lambda event: None)
+    if vertex == "fallback":
+        provider._vertex_active = False
+    send = AsyncMock(return_value=True)
+    monkeypatch.setattr(provider, "_send_message", send)
+    for context, transcription in [
+        ({"input_language_codes": hints}, expected),
+        ({}, {} if enabled else None),
+    ]:
+        await provider._send_setup(context)
+        setup = send.await_args.args[0]["setup"]
+        if transcription is None:
+            assert "inputAudioTranscription" not in setup
+        else:
+            assert setup["inputAudioTranscription"] == transcription
+        assert setup["outputAudioTranscription"] == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("google", [True, False])
+async def test_engine_forwards_agent_hints_only_to_google(google):
+    from src.core.transport_orchestrator import ContextConfig
+    from tests.test_engine_provider_failure_v701 import _make_engine, _register_session, _NoGreetingProvider
+
+    engine = _make_engine("leave_open")
+    session = await _register_session(engine)
+    session.context_name = "desk"
+    session.provider_name = "named"
+    provider = (GoogleLiveProvider(config=GoogleProviderConfig(llm_model="gemini-3.8-live"),
+                                   on_event=lambda event: None)
+                if google else _NoGreetingProvider())
+    provider.start_session = AsyncMock()
+    provider.play_initial_greeting = AsyncMock()
+    engine.provider_factories["named"] = lambda: provider
+    engine.providers["named"] = provider
+    engine._get_provider_kind = lambda _: "google_live" if google else "local"
+    engine.transport_orchestrator.get_context_config.return_value = ContextConfig(
+        provider="named", prompt="Welcome", tools=[], input_language_codes=["uk-UA"],
+    )
+    await engine._start_provider_session(session.call_id)
+    context = provider.start_session.await_args.kwargs["context"]
+    if google:
+        assert context["input_language_codes"] == ["uk-UA"]
+        provider._send_message = AsyncMock(return_value=True)
+        await provider._send_setup(context)
+        assert provider._send_message.await_args.args[0]["setup"]["inputAudioTranscription"] == {
+            "languageCodes": ["uk-UA"],
+        }
+    else:
+        assert "input_language_codes" not in context

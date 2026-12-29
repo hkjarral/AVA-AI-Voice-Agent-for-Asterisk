@@ -120,3 +120,19 @@ def test_deleted_or_inactive_agent_returns_none(tmp_path):
     store = EngineAgentStore(db_path=db)
     assert store.resolve("nonexistent") is None
     assert store.resolve("gone") is None
+
+
+def test_agent_caller_language_hints_from_db_and_legacy_context(tmp_path):
+    from src.core.transport_orchestrator import TransportOrchestrator
+
+    db = str(tmp_path / "agents.db")
+    _seed(db, [("desk", "Desk", "hi", 1, 1)])
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE agents SET extra_json = ?", ('{"input_language_codes":["uk-UA","ru-RU"]}',))
+    store = EngineAgentStore(db_path=db)
+    assert store.resolve("desk").input_language_codes == ["uk-UA", "ru-RU"]
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE agents SET extra_json = NULL")
+    assert store.resolve("desk").input_language_codes is None
+    router = TransportOrchestrator({"contexts": {"desk": {"input_language_codes": ["en"]}}})
+    assert router.contexts["desk"].input_language_codes == ["en"]

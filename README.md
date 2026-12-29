@@ -314,6 +314,7 @@ context. All contributions still require appropriate testing and review.
 <tr>
 <td align="center"><a href="https://github.com/nemesistms"><img src="https://github.com/nemesistms.png" width="60" alt="nemesistms"><br><sub><b>nemesistms</b></sub></a><br>Pipeline Readiness</td>
 <td align="center"><a href="https://github.com/ishaanxgupta"><img src="https://github.com/ishaanxgupta.png" width="60" alt="ishaanxgupta"><br><sub><b>ishaanxgupta</b></sub></a><br>Caller Memory, Identity and Privacy</td>
+<td align="center"><a href="https://github.com/gudge25"><img src="https://github.com/gudge25.png" width="60" alt="gudge25"><br><sub><b>gudge25</b></sub></a><br>Google Live Transcription Hints</td>
 </tr>
 </table>
 

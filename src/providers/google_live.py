@@ -57,6 +57,7 @@ from ..audio import (
     resolve_output_resampler_policy,
 )
 from ..config import GoogleProviderConfig
+from ..core.transcription_languages import normalize_input_language_codes
 from src.tools.telephony.hangup_policy import normalize_hangup_policy, text_contains_marker_word
 from src.tools.adapters.sanitize import sanitize_tool_result_for_json_string
 
@@ -1243,15 +1244,23 @@ class GoogleLiveProvider(AIProviderInterface):
             # (causes 1007 "Unknown name toolConfig" error)
             # Tool calling mode must be controlled via system prompt instead
         
-        # Enable transcriptions for conversation history tracking (configurable)
-        # This allows us to populate email summaries and transcripts
-        # Note: Using camelCase per Google Live API format
-        # Use empty object {} to enable with default settings (no "model" field - API doesn't support it)
-        # CRITICAL: languageCode is NOT supported by transcription config (API rejects it with code 1007)
-        # Language must be controlled via system prompt instead
+        # Developer API AudioTranscriptionConfig accepts plural languageCodes.
+        # Vertex and empty hints keep automatic detection. Never set languageCode.
         if self.config.enable_input_transcription:
-            setup_msg["setup"]["inputAudioTranscription"] = {}
-        
+            transcription = {}
+            # A Vertex instance may temporarily fall back to an API key.
+            # Keep its inactive Agent hints inactive across that retry.
+            if not use_vertex and not self.config.use_vertex_ai:
+                try:
+                    codes = normalize_input_language_codes((context or {}).get("input_language_codes"))
+                except ValueError:
+                    # A legacy YAML or restored row must not break call setup.
+                    logger.warning("Invalid caller language hints, using automatic detection")
+                else:
+                    if codes:
+                        transcription["languageCodes"] = codes
+            setup_msg["setup"]["inputAudioTranscription"] = transcription
+
         if self.config.enable_output_transcription:
             setup_msg["setup"]["outputAudioTranscription"] = {}
 
