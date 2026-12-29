@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added the [Core caller identity contract](docs/contributing/references/ISSUE_977_CALLER_VERIFICATION_V1.md) and synthetic tests for permissions, expiry and isolation. Live calls are unchanged. Thanks to @olliemaller for the verification proposal ([#977](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/977)) and @ishaanxgupta for the identity and privacy design ([#1050](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/1050)).
 - Added private keypad PIN entry for that contract, with synthetic tests for dropped keys, interruption, timeout, transfer, hangup and restoring media. Live calls are unchanged ([#977](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/977)).
 
+### Fixed
+
+- A pipeline reply that starts while the previous reply is still playing now plays after it. Before, the caller never heard the second reply, although the history recorded it as spoken. Tools still run without waiting.
+
 ## [8.0.4] - 2026-12-27
 
 ### Security

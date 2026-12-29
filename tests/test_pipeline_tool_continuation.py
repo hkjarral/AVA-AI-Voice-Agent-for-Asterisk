@@ -862,7 +862,7 @@ async def test_hidden_stream_retry_owns_audio_and_history(monkeypatch, guardrail
         assert len(llm.requests) == 1 + int(guardrail)
         if guardrail:
             assert llm.requests[-1]["options"]["tools"] == []
-        assert engine.streaming_playback_manager.test_reuse == [True, False]
+        assert engine.streaming_playback_manager.test_reuse == [False, False]
         assert engine.spoken == ([] if interrupted else [b"\x7f" * 160])
         assert _assistant(session) == ([] if interrupted else ["Hello."])
         assert "private" not in str(session.conversation_history)

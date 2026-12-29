@@ -202,6 +202,105 @@ class _PipelinePlaybackInterrupted(RuntimeError):
     """The caller interrupted a pipeline stream while its producer was backpressured."""
 
 
+@contextlib.asynccontextmanager
+async def _pipeline_stream_turn(call_id: str, owner_check: Optional[Callable[[], bool]]):
+    """Wait for this speech's turn to open a stream. Speech whose owner has moved on leaves the queue at once."""
+    lock = _pipeline_stream_locks.setdefault(call_id, asyncio.Lock())
+    acquiring = asyncio.ensure_future(lock.acquire())
+    try:
+        while not acquiring.done():
+            if owner_check is not None and not owner_check():
+                raise _PipelinePlaybackInterrupted("The caller turn changed while waiting to speak")
+            await asyncio.wait([acquiring], timeout=0.05)
+        yield
+    finally:
+        if acquiring.done() and not acquiring.cancelled():
+            lock.release()
+        else:
+            acquiring.cancel()
+
+
+class _PipelineReplyStream:
+    """One reply's own playback stream.
+
+    While earlier speech is still playing, only the audio waits. The turn itself
+    goes on, so its tools and history are never held up. A barge-in or the end of
+    the call retires a reply that is still waiting.
+    """
+
+    def __init__(self, engine, call_id: str, session, queue: asyncio.Queue, encoding: str, sample_rate: int):
+        self.engine, self.call_id, self.session, self.queue = engine, call_id, session, queue
+        self.stream_id: Optional[str] = None
+        self.interruptions = int(getattr(session, "barge_in_count", 0) or 0)
+        lock = _pipeline_stream_locks.get(call_id)
+        self.waits = bool(lock and lock.locked()) or engine.streaming_playback_manager.is_stream_active(call_id)
+        self.opening = asyncio.create_task(self._open(encoding, sample_rate))
+        self.opening.add_done_callback(lambda task: task.cancelled() or task.exception())
+
+    def _current(self) -> bool:
+        return (
+            int(getattr(self.session, "barge_in_count", 0) or 0) == self.interruptions
+            and self.engine._pipeline_output_allowed(self.call_id, self.session, stage="reply-stream")
+        )
+
+    async def _open(self, encoding: str, sample_rate: int) -> str:
+        async with _pipeline_stream_turn(self.call_id, self._current):
+            stream_id = await self.engine.streaming_playback_manager.start_streaming_playback(
+                self.call_id, self.queue, playback_type="pipeline-tts",
+                source_encoding=encoding, source_sample_rate=sample_rate,
+                reuse_existing=False, source_owner_check=self._current,
+            )
+        if stream_id:
+            self.stream_id = stream_id
+            return stream_id
+        if not self._current():
+            raise _PipelinePlaybackInterrupted("The caller turn changed before the reply started")
+        raise RuntimeError("start_streaming_playback returned no stream_id")
+
+    async def opened(self) -> str:
+        try:
+            return self.stream_id or await asyncio.shield(self.opening)
+        except asyncio.CancelledError:
+            if self.opening.cancelled() and not asyncio.current_task().cancelling():
+                raise _PipelinePlaybackInterrupted("The reply was withdrawn before it started") from None
+            raise
+
+    async def started(self) -> None:
+        """Wait until this reply has opened or been retired."""
+        with contextlib.suppress(RuntimeError):
+            await self.opened()
+
+    async def put(self, chunk: Optional[bytes]) -> None:
+        if not self.opening.done():
+            try:
+                self.queue.put_nowait(chunk)
+                return
+            except asyncio.QueueFull:
+                pass
+        await self.engine._put_pipeline_stream_chunk(self.call_id, await self.opened(), self.queue, chunk)
+
+    def completion(self) -> asyncio.Future:
+        """True once this reply has played in full. Call before its end-of-segment sentinel."""
+        manager = self.engine.streaming_playback_manager
+        if self.stream_id:
+            return manager.stream_completion(self.call_id, self.stream_id)
+
+        async def finished() -> bool:
+            try:
+                return await manager.stream_completion(self.call_id, await self.opened())
+            except RuntimeError:
+                return False
+
+        return asyncio.create_task(finished())
+
+    async def stop(self) -> None:
+        """Stop this reply only. Never another reply that is playing."""
+        manager = self.engine.streaming_playback_manager
+        self.opening.cancel()
+        if self.stream_id and manager.is_stream_active(self.call_id, self.stream_id):
+            await manager.stop_streaming_playback(self.call_id)
+
+
 class _PipelineAudioFrame(NamedTuple):
     audio: bytes
     speech_generation: Optional[int]
@@ -489,6 +588,8 @@ _call_start_times = {}  # call_id -> timestamp
 
 # In-memory set to prevent duplicate cleanup (race condition guard)
 _cleanup_in_progress: set = set()  # call_ids currently being cleaned up
+# Pipeline speech opens its playback stream in the order it was requested, one per call at a time.
+_pipeline_stream_locks: WeakValueDictionary = WeakValueDictionary()
 # Event-driven live-status pushes wait this long so a burst of call events
 # collapses into one publish; the timer loop remains the heartbeat.
 _LIVE_STATUS_EVENT_DEBOUNCE_SECONDS = 0.25
@@ -10777,15 +10878,16 @@ class Engine:
         """
         stream_queue: asyncio.Queue = asyncio.Queue(maxsize=256)
         source_encoding, source_rate = self._pipeline_tts_source_format(pipeline)
-        stream_id = await self.streaming_playback_manager.start_streaming_playback(
-            call_id,
-            stream_queue,
-            playback_type=playback_type,
-            source_encoding=source_encoding,
-            source_sample_rate=source_rate,
-            reuse_existing=False,
-            source_owner_check=owner_check,
-        )
+        async with _pipeline_stream_turn(call_id, owner_check):
+            stream_id = await self.streaming_playback_manager.start_streaming_playback(
+                call_id,
+                stream_queue,
+                playback_type=playback_type,
+                source_encoding=source_encoding,
+                source_sample_rate=source_rate,
+                reuse_existing=False,
+                source_owner_check=owner_check,
+            )
         if not stream_id:
             if owner_check is not None and not owner_check():
                 raise _PipelinePlaybackInterrupted("The caller turn changed during stream startup")
@@ -21392,6 +21494,21 @@ class Engine:
                 caller_transcripts = 0  # every caller transcript taken from the queue; tells a turn it was superseded
                 flush_task: Optional[asyncio.Task] = None
                 running_flush_turns: set[asyncio.Task] = set()
+                reply_openings: set[asyncio.Task] = set()  # replies waiting for earlier speech to finish
+
+                def withdraw_waiting_replies() -> None:
+                    """The call is being transferred: drop the speech that has not started."""
+                    for opening in list(reply_openings):
+                        opening.cancel()
+
+                async def open_reply_stream(queue: asyncio.Queue, encoding: str, sample_rate: int) -> _PipelineReplyStream:
+                    reply = _PipelineReplyStream(self, call_id, session, queue, encoding, sample_rate)
+                    reply_openings.add(reply.opening)
+                    reply.opening.add_done_callback(reply_openings.discard)
+                    if not reply.waits:
+                        await reply.opened()
+                    return reply
+
                 accumulation_timeout = float(
                     (pipeline.llm_options or {}).get("aggregation_timeout_sec", 2.0)
                 )
@@ -21481,6 +21598,7 @@ class Engine:
                     tool_calls = []
                     reply_audio_started = False
                     reply_stream_completion = None
+                    reply_stream: Optional[_PipelineReplyStream] = None
                     _streaming_handled = False  # Set True when streaming overlap played audio + recorded history
                     _stream_retry = False
                     attempted_tool_call = False
@@ -21667,15 +21785,7 @@ class Engine:
                             except Exception:
                                 tts_rate = 8000
 
-                            stream_id = await self.streaming_playback_manager.start_streaming_playback(
-                                call_id,
-                                stream_q,
-                                playback_type="pipeline-tts",
-                                source_encoding=tts_encoding,
-                                source_sample_rate=tts_rate,
-                            )
-                            if not stream_id:
-                                raise RuntimeError("start_streaming_playback returned no stream_id")
+                            reply_stream = await open_reply_stream(stream_q, tts_encoding, tts_rate)
 
                             async def _deliver_tts_chunk(tts_chunk) -> None:
                                 """Hand one synthesized chunk to the playback stream."""
@@ -21693,9 +21803,7 @@ class Engine:
                                             )
                                     except Exception:
                                         pass
-                                await self._put_pipeline_stream_chunk(
-                                    call_id, stream_id, stream_q, tts_chunk
-                                )
+                                await reply_stream.put(tts_chunk)
 
                             # Adapters that hold a provider session open for the whole turn
                             # take the text as it is produced, so token consumption never
@@ -21776,11 +21884,12 @@ class Engine:
 
                             # Observe this stream before its sentinel can trigger cleanup.
                             if first_tts_ts is not None and may_hangup:
-                                reply_stream_completion = self.streaming_playback_manager.stream_completion(call_id, stream_id)
-                            # End-of-segment sentinel
-                            await self._put_pipeline_stream_chunk(
-                                call_id, stream_id, stream_q, None
-                            )
+                                reply_stream_completion = reply_stream.completion()
+                            if not spoken_text.strip() and not reply_stream.opening.done():
+                                await reply_stream.stop()  # nothing to say: do not hold up the speech behind it
+                            else:
+                                # End-of-segment sentinel
+                                await reply_stream.put(None)
                             try:
                                 if t_start is not None:
                                     _TURN_RESPONSE_SECONDS.labels(pipeline_label, provider_label).observe(
@@ -21793,12 +21902,11 @@ class Engine:
                             logger.info(
                                 "Pipeline streaming turn interrupted; discarding remaining TTS",
                                 call_id=call_id,
-                                stream_id=stream_id,
+                                stream_id=getattr(reply_stream, "stream_id", None),
                             )
-                            try:
-                                await self.streaming_playback_manager.stop_streaming_playback(call_id)
-                            except Exception:
-                                pass
+                            if reply_stream is not None:
+                                with contextlib.suppress(Exception):
+                                    await reply_stream.stop()
                             return
                         except Exception:
                             logger.error(
@@ -21806,10 +21914,9 @@ class Engine:
                                 call_id=call_id,
                                 exc_info=True,
                             )
-                            try:
-                                await self.streaming_playback_manager.stop_streaming_playback(call_id)
-                            except Exception:
-                                pass
+                            if reply_stream is not None:
+                                with contextlib.suppress(Exception):
+                                    await reply_stream.stop()
                             # Don't return — fall through to serial path below
                             streamed_chars = 0
                         finally:
@@ -21910,9 +22017,12 @@ class Engine:
                                 if recovery and (recovery.get("tool_call") or recovery.get("clarify")):
                                     # Both dispatch and clarification must wait for
                                     # the actual promise stream, not a text estimate.
-                                    done_by = time.monotonic() + len(response_text) * 0.08 + 3.0
                                     playback = self.streaming_playback_manager
-                                    playing = playback.is_stream_active(call_id, stream_id)
+                                    stream_id = None
+                                    with contextlib.suppress(RuntimeError):
+                                        stream_id = await reply_stream.opened()
+                                    done_by = time.monotonic() + len(response_text) * 0.08 + 3.0
+                                    playing = bool(stream_id) and playback.is_stream_active(call_id, stream_id)
                                     while playing and time.monotonic() < done_by:
                                         if newer_input():
                                             return
@@ -21965,6 +22075,7 @@ class Engine:
                                         call_id=call_id,
                                         pipeline=pipeline_label,
                                     )
+                                    await reply_stream.started()
                                     await self._terminate_call_after_audio(
                                         call_id,
                                         reason="pipeline_farewell_without_tool",
@@ -22308,7 +22419,6 @@ class Engine:
                             use_streaming_playback = self.config.downstream_mode != "file"
                         if use_streaming_playback:
                             stream_q: asyncio.Queue = asyncio.Queue(maxsize=256)
-                            stream_id: Optional[str] = None
                             old_provider_name = getattr(session, "provider_name", None)
                             try:
                                 # Provide a stable provider label for adaptive streaming + metrics
@@ -22328,16 +22438,8 @@ class Engine:
                                 except Exception:
                                     tts_rate = 8000
 
-                                stream_id = await self.streaming_playback_manager.start_streaming_playback(
-                                    call_id,
-                                    stream_q,
-                                    playback_type="pipeline-tts",
-                                    source_encoding=tts_encoding,
-                                    source_sample_rate=tts_rate,
-                                )
-                                if not stream_id:
-                                    raise RuntimeError("start_streaming_playback returned no stream_id")
-                                playback_id = stream_id
+                                reply_stream = await open_reply_stream(stream_q, tts_encoding, tts_rate)
+                                playback_id = reply_stream.stream_id or call_id  # only its truth is used while the stream waits
                                 first_tts_ts: Optional[float] = None
 
                                 async for tts_chunk in pipeline.tts_adapter.synthesize(call_id, response_text, pipeline.tts_options):
@@ -22352,17 +22454,13 @@ class Engine:
                                                 _TURN_STT_TO_TTS.labels(pipeline_label, provider_label).observe(max(0.0, first_tts_ts - t_start))
                                         except Exception:
                                             pass
-                                    await self._put_pipeline_stream_chunk(
-                                        call_id, stream_id, stream_q, tts_chunk
-                                    )
+                                    await reply_stream.put(tts_chunk)
 
                                 # Observe this stream before its sentinel can trigger cleanup.
                                 if first_tts_ts is not None and may_hangup:
-                                    reply_stream_completion = self.streaming_playback_manager.stream_completion(call_id, stream_id)
+                                    reply_stream_completion = reply_stream.completion()
                                 # End-of-segment sentinel
-                                await self._put_pipeline_stream_chunk(
-                                    call_id, stream_id, stream_q, None
-                                )
+                                await reply_stream.put(None)
                                 reply_audio_started = first_tts_ts is not None
                                 try:
                                     if playback_id and t_start is not None:
@@ -22373,15 +22471,16 @@ class Engine:
                                 logger.info(
                                     "Pipeline streaming turn interrupted; discarding remaining TTS",
                                     call_id=call_id,
-                                    stream_id=stream_id,
+                                    stream_id=getattr(reply_stream, "stream_id", None),
                                 )
-                                try:
-                                    await self.streaming_playback_manager.stop_streaming_playback(call_id)
-                                except Exception:
-                                    pass
+                                if reply_stream is not None:
+                                    with contextlib.suppress(Exception):
+                                        await reply_stream.stop()
                                 return
                             except Exception:
                                 logger.error("Pipeline streaming playback failed; falling back to file playback", call_id=call_id, exc_info=True)
+                                if reply_stream is not None:
+                                    reply_stream.opening.cancel()  # its words are played from a file instead
                                 try:
                                     await self.streaming_playback_manager.stop_streaming_playback(call_id)
                                 except Exception:
@@ -22490,6 +22589,8 @@ class Engine:
                                 call_id=call_id,
                                 pipeline=pipeline_label,
                             )
+                            if reply_stream is not None:
+                                await reply_stream.started()
                             await self._terminate_call_after_audio(
                                 call_id,
                                 reason="pipeline_farewell_without_tool",
@@ -22564,6 +22665,8 @@ class Engine:
                             return ""
 
                         async def finish_pipeline_hangup(result, canonical, reason, played_text, default=None, completion=None):
+                            if reply_stream is not None:
+                                await reply_stream.started()  # a waiting goodbye plays before the call ends
                             # A model may return both a spoken closing and a different tool farewell.
                             # Only reuse this response for a confirmed ordinary disconnect. A routed
                             # completion still needs its instructions and PBX PlaybackFinished proof.
@@ -22984,6 +23087,7 @@ class Engine:
                                     except Exception:
                                         next_deferred_action = None
                                     if next_deferred_action:
+                                        withdraw_waiting_replies()
                                         transfer_message = str(next_result.get("message") or "").strip()
                                         if transfer_message:
                                             try:
@@ -23012,6 +23116,7 @@ class Engine:
                                     if next_canonical_name in ("blind_transfer", "live_agent_transfer") and next_result.get("status") == "success":
                                         # Same terminal handling as a transfer from the caller's turn.
                                         logger.info("Follow-up transfer successful, ending turn loop", tool=next_name, call_id=call_id)
+                                        withdraw_waiting_replies()
                                         return True
                                     entry = (next_name, next_args, next_function_call_id, next_result)
                                     if tool_speech(next_name, next_result):
@@ -23158,6 +23263,7 @@ class Engine:
                                             call_id, session, deferred_action, fence=tool_ctx.recovery_input_fence
                                         ):
                                             return
+                                        withdraw_waiting_replies()
                                         transfer_message = str(result.get("message") or "").strip()
                                         if transfer_message:
                                             async def record_handoff_started():
@@ -23206,6 +23312,7 @@ class Engine:
                                     # Handle terminal transfers (blind + live-agent handoff).
                                     if canonical_tool in ("blind_transfer", "live_agent_transfer") and result.get("status") == "success":
                                         logger.info("Transfer successful, ending turn loop", tool=name, canonical_tool=canonical_tool)
+                                        withdraw_waiting_replies()
                                         return
                                     if recovered and canonical_tool == "blind_transfer":
                                         await speak_recovery_text(self.TRANSFER_RECOVERY_FAILED)
@@ -23429,7 +23536,7 @@ class Engine:
                     # A fired timer releases its slot so newer input can have
                     # its own timer. Retain ownership of its running turn until
                     # it exits, and drain it before the runner releases adapters.
-                    turns = list(running_flush_turns)
+                    turns = [*running_flush_turns, *reply_openings]
                     for task in turns:
                         task.cancel()
                     if turns:
