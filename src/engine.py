@@ -231,6 +231,7 @@ class _PipelineReplyStream:
     def __init__(self, engine, call_id: str, session, queue: asyncio.Queue, encoding: str, sample_rate: int):
         self.engine, self.call_id, self.session, self.queue = engine, call_id, session, queue
         self.stream_id: Optional[str] = None
+        self.withdrawn = False
         self.interruptions = int(getattr(session, "barge_in_count", 0) or 0)
         lock = _pipeline_stream_locks.get(call_id)
         self.waits = bool(lock and lock.locked()) or engine.streaming_playback_manager.is_stream_active(call_id)
@@ -239,17 +240,28 @@ class _PipelineReplyStream:
 
     def _current(self) -> bool:
         return (
-            int(getattr(self.session, "barge_in_count", 0) or 0) == self.interruptions
+            not self.withdrawn
+            and int(getattr(self.session, "barge_in_count", 0) or 0) == self.interruptions
             and self.engine._pipeline_output_allowed(self.call_id, self.session, stage="reply-stream")
         )
 
     async def _open(self, encoding: str, sample_rate: int) -> str:
         async with _pipeline_stream_turn(self.call_id, self._current):
-            stream_id = await self.engine.streaming_playback_manager.start_streaming_playback(
+            starting = asyncio.ensure_future(self.engine.streaming_playback_manager.start_streaming_playback(
                 self.call_id, self.queue, playback_type="pipeline-tts",
                 source_encoding=encoding, source_sample_rate=sample_rate,
                 reuse_existing=False, source_owner_check=self._current,
-            )
+            ))
+            # A start cut off halfway would leave the caller muted, so let it finish and then stop the stream.
+            try:
+                stream_id = await asyncio.shield(starting)
+            except asyncio.CancelledError:
+                self.withdrawn = True
+                await self._stop_stream(await starting)
+                raise
+            if stream_id and not self._current():
+                await self._stop_stream(stream_id)
+                stream_id = None
         if stream_id:
             self.stream_id = stream_id
             return stream_id
@@ -295,9 +307,12 @@ class _PipelineReplyStream:
 
     async def stop(self) -> None:
         """Stop this reply only. Never another reply that is playing."""
-        manager = self.engine.streaming_playback_manager
         self.opening.cancel()
-        if self.stream_id and manager.is_stream_active(self.call_id, self.stream_id):
+        await self._stop_stream(self.stream_id)
+
+    async def _stop_stream(self, stream_id: Optional[str]) -> None:
+        manager = self.engine.streaming_playback_manager
+        if stream_id and manager.is_stream_active(self.call_id, stream_id):
             await manager.stop_streaming_playback(self.call_id)
 
 
@@ -22676,7 +22691,9 @@ class Engine:
                                      and is_spoken_farewell(played_text, farewell, hangup_policy))
                             if reuse and completion is not None:
                                 # The duration estimate is not evidence of successful output.
-                                done, _ = await asyncio.wait([completion], timeout=3.0)
+                                # A goodbye that had to wait has only just started, so give it time to play.
+                                waited = reply_stream is not None and reply_stream.waits
+                                done, _ = await asyncio.wait([completion], timeout=30.0 if waited else 3.0)
                                 reuse = bool(done and not completion.cancelled() and completion.result())
                             if reuse:
                                 # Wait for quiet, but only a dedicated PlaybackFinished

@@ -12,7 +12,7 @@ import pytest
 
 from src.config import AppConfig
 from src.core.models import CallSession
-from src.engine import Engine
+from src.engine import Engine, _PipelineReplyStream
 from src.pipelines.base import LLMComponent, LLMResponse
 from src.tools.registry import ToolRegistry
 from src.tools.telephony import deferred_transfer
@@ -20,8 +20,11 @@ from tests.test_pipeline_runner_lifecycle import _ResultStreamingStubSTT, _StubR
 from tests.test_pipeline_tool_continuation import _call, _isolate_cleanup_dedupe, _Tool  # noqa: F401
 
 CALL = "call-overlap"
-LEVELS = {"Dinner is at seven.": 3000, "Sam is coming.": 9000, "Saved.": 20000, "Putting you through.": 14000}
-FIRST, SECOND, SAVED = 1, 2, 3
+LEVELS = {"Dinner is at seven.": 3000, "Sam is coming.": 9000, "Saved.": 20000, "Putting you through.": 14000,
+          "Goodbye.": 5500, "Soup, then fish, then cake.": 3000}
+SECONDS = {"Dinner is at seven.": 1, "Soup, then fish, then cake.": 4.5, "Goodbye.": 4}  # the rest last half a second
+FIRST, SECOND, SAVED, GOODBYE = 1, 2, 3, 5
+FIRST_FRAMES = 48  # of 50: the whole first reply
 
 
 class _LLM(LLMComponent):
@@ -40,6 +43,10 @@ class _LLM(LLMComponent):
             await asyncio.sleep(0.1)
         if transcript == "yes" or "who is coming" in transcript:
             return LLMResponse(text="Sam is coming.")
+        if "whole menu" in transcript:
+            return LLMResponse(text="Soup, then fish, then cake.")
+        if "all for today" in transcript:
+            return LLMResponse(text="Goodbye.", tool_calls=[_call("hangup_call", "hangup")])
         if "put me through" in transcript:
             return LLMResponse(text="Sam is coming.", tool_calls=[_call("blind_transfer", "transfer")])
         wanted = 2 if "another" in transcript else 1
@@ -57,11 +64,11 @@ class _LLM(LLMComponent):
 
 
 class _TTS:
-    """Tone per reply, each at its own level. The first lasts four and a half seconds, the rest half a second."""
+    """Tone per reply, each at its own level."""
 
     async def synthesize(self, call_id, text, options):
         level = LEVELS[text]
-        yield audioop.lin2ulaw(struct.pack("<hh", level, -level) * (18000 if level == 3000 else 2000), 2)
+        yield audioop.lin2ulaw(struct.pack("<hh", level, -level) * int(4000 * SECONDS.get(text, 0.5)), 2)
 
 
 class _Call:
@@ -74,19 +81,19 @@ class _Call:
     def heard(self):
         """Reply numbers in the order heard, with how many 20 ms frames of each."""
         order = []
-        for level in self.levels:
+        for level, frames in self.levels:
             number = next((n for n, x in enumerate(LEVELS.values(), 1) if abs(level - x) < x * 0.1), None)
             if number and (not order or order[-1][0] != number):
                 order.append([number, 0])
             if number:
-                order[-1][1] += 1
+                order[-1][1] += frames
         return order
 
     def in_history(self, text):
         return any(text in str(m.get("content")) for m in self.session.conversation_history)
 
-    async def start_first_reply(self):
-        self.say("what time is dinner tonight please")
+    async def start_first_reply(self, words="what time is dinner tonight please"):
+        self.say(words)
         await self.until(self.heard)
 
     async def until(self, condition):
@@ -115,7 +122,8 @@ async def call(monkeypatch, request):
     resolution.llm_options = {"aggregation_timeout_sec": 0.05}
     monkeypatch.setattr(engine.pipeline_orchestrator, "get_pipeline", lambda *_a, **_k: resolution)
     monkeypatch.setattr(engine.transport_orchestrator, "get_context_config", lambda *_a, **_k: SimpleNamespace(
-        prompt="P", greeting=None, tools=["take_message", "blind_transfer"], in_call_http_tools={}, disable_global_in_call_tools=[],
+        prompt="P", greeting=None, tools=["take_message", "blind_transfer", "hangup_call"], in_call_http_tools={},
+        disable_global_in_call_tools=[],
     ))
     engine.ari_client.set_channel_var = AsyncMock(return_value=True)
     engine.ari_client.hangup_channel = AsyncMock(return_value=True)
@@ -128,10 +136,14 @@ async def call(monkeypatch, request):
     live.tool, live.transfer = tool, _Tool("blind_transfer", {"status": "success"})
     session.tool_runtime_registry.register_instance(tool)
     session.tool_runtime_registry.register_instance(live.transfer)
+    session.tool_runtime_registry.register_instance(
+        _Tool("hangup_call", {"status": "success", "next_step": "hangup", "will_hangup": True, "message": "Goodbye."}))
 
     async def write(frame):
         pcm = audioop.ulaw2lin(frame.payload, 2) if len(frame.payload) == 160 else frame.payload
-        live.levels.append(audioop.rms(pcm, 2))
+        # A busy machine can pad a frame with silence, so count its loud samples rather than whole frames.
+        loud = sum(1 for (sample,) in struct.iter_unpack("<h", pcm) if abs(sample) > 500)
+        live.levels.append((audioop.max(pcm, 2), loud / 160))
         return True
 
     playback = engine.streaming_playback_manager
@@ -151,7 +163,7 @@ async def test_reply_to_words_said_during_a_reply_is_heard_after_it(call):
     await call.until(lambda: len(call.heard()) == 2 and call.heard()[1][1] >= 20)
     (first, first_frames), (second, _) = call.heard()
     assert (first, second) == (FIRST, SECOND)
-    assert first_frames >= 40  # the first reply was not cut short
+    assert first_frames >= FIRST_FRAMES
 
 
 @pytest.mark.asyncio
@@ -169,7 +181,7 @@ async def test_waiting_reply_does_not_hold_up_the_turns_tool(call):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ending", ["", " too"], ids=["tool-only", "with-words"])
 async def test_two_saves_and_a_question_during_a_reply_all_get_done(call, ending):
-    await call.start_first_reply()
+    await call.start_first_reply("what is the whole menu tonight please")
     call.say("please save a message for Sam" + ending)
     await call.until(lambda: len(call.tool.calls) == 1)
     call.say("please save another message for Sam" + ending)
@@ -236,7 +248,51 @@ async def test_transfer_withdraws_the_replies_still_waiting(call, monkeypatch, d
     call.say("yes")  # its turn runs beside the next one, so two replies are waiting
     await asyncio.sleep(0.1)
     call.say("please put me through to Sam")
-    await call.until(lambda: done)
-    await asyncio.sleep(1.5)
+    await call.until(lambda: done and call.heard()[0][1] >= FIRST_FRAMES)
+    await asyncio.sleep(1.5)  # long enough for a waiting reply to start
     assert len(done) == 1
     assert [number for number, _ in call.heard()] == [FIRST]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ended_by", ["barge-in", "withdrawal"])
+async def test_reply_retired_while_its_stream_starts_leaves_nothing_behind(call, monkeypatch, ended_by):
+    engine, coordinator = call.engine, call.engine.streaming_playback_manager.conversation_coordinator
+    muted, release, on_tts_start = asyncio.Event(), asyncio.Event(), coordinator.on_tts_start
+
+    async def slow_start(*args):
+        result = await on_tts_start(*args)
+        muted.set()
+        await release.wait()
+        return result
+
+    monkeypatch.setattr(coordinator, "on_tts_start", slow_start)
+    queue = asyncio.Queue(maxsize=256)
+    reply = _PipelineReplyStream(engine, CALL, call.session, queue, "mulaw", 8000)
+    await reply.put(await _TTS().synthesize(CALL, "Sam is coming.", {}).__anext__())
+    await asyncio.wait_for(muted.wait(), 2)
+    if ended_by == "barge-in":
+        await engine._apply_barge_in_action(CALL, source="test", reason="test")
+    else:
+        await reply.stop()
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.wait([reply.opening], timeout=5)
+    await asyncio.sleep(0.3)
+    assert reply.opening.done() and not call.heard()
+    assert not engine.streaming_playback_manager.is_stream_active(CALL)
+    session = await engine.session_store.get_by_call_id(CALL)
+    assert not session.tts_tokens and session.audio_capture_enabled  # the caller is not left muted
+
+
+@pytest.mark.asyncio
+async def test_goodbye_that_waited_is_played_once_and_in_full(call, monkeypatch):
+    again, ended = AsyncMock(return_value=True), AsyncMock(return_value=True)
+    monkeypatch.setattr(call.engine, "_play_pipeline_completion_farewell", again)
+    monkeypatch.setattr(call.engine, "_terminate_call_after_audio", ended)
+    await call.start_first_reply()
+    call.say("no thank you that is all for today")
+    await call.until(lambda: call.heard()[-1][0] == GOODBYE)
+    await call.until(lambda: ended.await_count)
+    assert call.heard()[0][1] >= FIRST_FRAMES and call.heard()[1][1] >= 190
+    again.assert_not_awaited()
