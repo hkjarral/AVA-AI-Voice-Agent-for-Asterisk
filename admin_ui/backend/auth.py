@@ -74,6 +74,11 @@ class User(BaseModel):
     disabled: Optional[bool] = None
     must_change_password: Optional[bool] = False
 
+
+class SessionInfo(User):
+    api_docs_enabled: bool
+
+
 class UserInDB(User):
     previous_sessions_revoked: bool = False
     hashed_password: str
@@ -421,7 +426,11 @@ async def change_password(
     
     return {"status": "success", "message": "Password updated successfully"}
 
-@router.get("/me", response_model=User)
+
+@router.get("/me", response_model=SessionInfo)
 @policy(AUTHENTICATED)
-async def read_users_me(current_user: User = Depends(get_current_user)):
-    return current_user
+async def read_users_me(request: Request, current_user: User = Depends(get_current_user)):
+    return SessionInfo(
+        **current_user.model_dump(include=set(User.model_fields)),
+        api_docs_enabled=current_user.role == "admin" and getattr(request.app.state, "api_docs_enabled", False),
+    )

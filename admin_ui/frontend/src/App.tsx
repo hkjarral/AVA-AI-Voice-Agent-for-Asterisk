@@ -45,6 +45,7 @@ const UsersPage = lazy(() => import('./pages/System/UsersPage'));
 const EnvPage = lazy(() => import('./pages/System/EnvPage'));
 const DockerPage = lazy(() => import('./pages/System/DockerPage'));
 const HelpPage = lazy(() => import('./pages/HelpPage'));
+const ApiDocsPage = lazy(() => import('./pages/ApiDocsPage'));
 const Wizard = lazy(() => import('./pages/Wizard'));
 const RawYamlPage = lazy(() => import('./pages/Advanced/RawYamlPage'));
 const LogsPage = lazy(() => import('./pages/System/LogsPage'));
@@ -172,7 +173,7 @@ function AccessFrame({ children }: { children: React.ReactNode }) {
 }
 
 export function ApplicationRoutes() {
-    const { isAdmin, capabilities, user } = useAuth();
+    const { isAdmin, capabilities, user, apiDocsEnabled } = useAuth();
     return (
         <QuerySessionBoundary><SettingsNavigationGuard/><Routes>
             <Route path="/login" element={<Suspense fallback={<PageLoader />}><LoginPage /></Suspense>} />
@@ -233,6 +234,7 @@ export function ApplicationRoutes() {
 
                                 {/* Help */}
                                 <Route path="/help" element={<HelpPage />} />
+                                {isAdmin && apiDocsEnabled && <Route path="/reference/api" element={<ApiDocsPage />} />}
 
                                 {/* Fallback */}
                                 <Route path="*" element={<Navigate to="/" replace />} />

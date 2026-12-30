@@ -51,7 +51,7 @@ function fixtures(values:Record<string,unknown>) {
 const reads = () => vi.mocked(axios.get).mock.calls.map(([url]) => url).sort();
 
 
-it.each(['/yaml', '/agents/new', '/users', '/logs', '/wizard'])(
+it.each(['/yaml', '/agents/new', '/users', '/logs', '/wizard', '/reference/api'])(
     'refuses %s before a page or setup probe loads',
     async path => {
         fixtures(noticeReads);

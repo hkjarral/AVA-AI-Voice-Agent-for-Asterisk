@@ -76,6 +76,7 @@ export default defineConfig({
     },
     server: {
         proxy: {
+            '^/openapi\\.json$': 'http://localhost:8000',
             '^/api/agents/(?:[^/]+/)?test/audio$': {
                 target: 'http://localhost:8000',
                 ws: true,
