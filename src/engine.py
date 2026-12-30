@@ -22129,6 +22129,8 @@ class Engine:
                                         pipeline=pipeline_label,
                                     )
                                     await reply_stream.started()
+                                    if not continuation_current("implicit-farewell"):
+                                        return
                                     await self._terminate_call_after_audio(
                                         call_id,
                                         reason="pipeline_farewell_without_tool",
@@ -22666,6 +22668,8 @@ class Engine:
                             )
                             if reply_stream is not None:
                                 await reply_stream.started()
+                                if not continuation_current("implicit-farewell"):
+                                    return
                             await self._terminate_call_after_audio(
                                 call_id,
                                 reason="pipeline_farewell_without_tool",

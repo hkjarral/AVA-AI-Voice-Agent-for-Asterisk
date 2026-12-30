@@ -45,6 +45,8 @@ class _LLM(LLMComponent):
             return LLMResponse(text="Sam is coming.")
         if "whole menu" in transcript:
             return LLMResponse(text="Soup, then fish, then cake.")
+        if transcript == "goodbye":
+            return LLMResponse(text="Goodbye.")
         if "all for today" in transcript:
             return LLMResponse(text="Goodbye.", tool_calls=[_call("hangup_call", "hangup")])
         if "put me through" in transcript:
@@ -323,6 +325,35 @@ async def test_reply_retired_during_startup_does_not_cut_off_the_next_one(call, 
     assert len(producers) == 1
     assert await asyncio.wait_for(done, 6)
     assert call.heard()[-1][0] == FIRST and call.heard()[-1][1] >= FIRST_FRAMES
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupt", [True, False])
+async def test_implicit_goodbye_requires_current_turn_after_queue_wait(call, monkeypatch, interrupt):
+    ended = AsyncMock(return_value=True)
+    monkeypatch.setattr(call.engine, "_terminate_call_after_audio", ended)
+    waiting = asyncio.Event()
+    original = _PipelineReplyStream.started
+
+    async def observe_wait(reply):
+        if reply.waits:
+            waiting.set()
+        await original(reply)
+
+    monkeypatch.setattr(_PipelineReplyStream, "started", observe_wait)
+    await call.start_first_reply("please tell me the whole menu")
+    call.say("goodbye")
+    await asyncio.wait_for(waiting.wait(), 3)
+    if interrupt:
+        await call.engine._apply_barge_in_action(CALL, source="test", reason="test")
+        call.say("who is coming to dinner tonight please")
+        await call.until(lambda: call.heard()[-1][0] == SECOND)
+        ended.assert_not_awaited()
+        assert GOODBYE not in [number for number, _ in call.heard()]
+    else:
+        await call.until(lambda: ended.await_count)
+        ended.assert_awaited_once()
+        assert ended.await_args.kwargs["reason"] == "pipeline_farewell_without_tool"
 
 
 @pytest.mark.asyncio
