@@ -7,9 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [8.0.5] - 2026-12-30
+
 ### Changed
 
-- Updated Core and Admin interoperability tests to MCP 2.4.1, Admin to FastAPI 0.168.5 and AVA Bot to Engine.IO 4.16.0. Refreshed Admin frontend dependencies and the ESLint semver lock. Thanks to Dependabot (#1081, #1089, #1092).
+- Updated Core and Admin interoperability tests to MCP 2.4.1, Admin to FastAPI 0.168.5 and AVA Bot to Engine.IO 4.16.0. Refreshed Admin frontend dependencies and the ESLint semver lock, including Radix Alert Dialog 1.2.7 (#1098). Thanks to Dependabot (#1081, #1089, #1092).
 - Added [Core dispatch checks](docs/contributing/references/CALLER_ACCESS_DISPATCH.md) for call-scoped verification, including native, HTTP, MCP and recovered requests. Disabled by default. Thanks to @olliemaller and @ishaanxgupta for the keypad and memory work coordinated on [#977](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/977).
 
 ### Added
@@ -17,15 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Google Live Agents can now [hint which languages callers speak](docs/Provider-Google-Setup.md#caller-transcription-language-hints) on the Developer API. Automatic detection remains the default. Thanks to @gudge25 for the report, design and Ukrainian call test ([#1095](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/1095)).
 - Added [caller verification rules](docs/Caller-Verification.md) in Tools and a synthetic preference enrollment flow for #977. Protected actions stay blocked without a verifier. Thanks to @olliemaller for the verification design and keypad work and @ishaanxgupta for the memory contract.
 - Added a provider-neutral caller memory contract and synthetic tests for consent, identity, tenant isolation and concurrent calls. No live integration or settings. Thanks to @ishaanxgupta ([#1050](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/1050)).
-- Added a [Home Assistant guide](docs/home-assistant.md) and example that let a test Agent ask about one light through the existing Streamable HTTP MCP client. No Core changes.
+- Added a [Home Assistant guide](docs/home-assistant.md) and example that let a test Agent ask about one light through the existing Streamable HTTP MCP client. Thanks to @olliemaller ([#1085](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/1085)).
 - Added the [Core caller identity contract](docs/contributing/references/ISSUE_977_CALLER_VERIFICATION_V1.md) and synthetic tests for permissions, expiry and isolation. Live calls are unchanged. Thanks to @olliemaller for the verification proposal ([#977](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/977)) and @ishaanxgupta for the identity and privacy design ([#1050](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/1050)).
-- Added private keypad PIN entry for that contract, with synthetic tests for dropped keys, interruption, timeout, transfer, hangup and restoring media. Live calls are unchanged ([#977](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/977)).
+- Added private keypad PIN entry for that contract, with synthetic tests for dropped keys, interruption, timeout, transfer, hangup and restoring media. Thanks to @olliemaller ([#1086](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/1086), [#977](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/977)).
 
 ### Fixed
 
-- Queue overlapping pipeline replies behind the active speaker and discard waiting speech on interruption or transfer. Roll back failed audio setup and avoid replaying a slow goodbye. Thanks to @olliemaller for the fix and overlap tests ([#1100](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/1100)).
+- Queue overlapping pipeline replies behind the active speaker and discard waiting speech on interruption or transfer. Roll back failed audio setup and avoid replaying a slow goodbye. Thanks to @olliemaller for the fix and overlap tests ([#1100](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/1100), integrated in [#1103](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/1103)).
 - Admin UI shows API Docs only to administrators when the server enables documentation. The sidebar and command palette now open a searchable, read-only reference using the current session.
-- On live calls Faster-Whisper now retries an unclear utterance once. Its default is up to five retries, which could delay a reply by many seconds. One-shot transcription is unchanged. Thanks to @olliemaller for the patch and measurements ([#1099](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/1099)).
+- Live Faster-Whisper now retries an unclear utterance at most once. The previous default allowed up to five retries, which could delay a reply by many seconds. One-shot transcription is unchanged. Thanks to @olliemaller for the patch and measurements ([#1099](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/1099)).
 
 ## [8.0.4] - 2026-12-27
 
@@ -4611,7 +4613,8 @@ Version 4.1 introduces **unified tool calling architecture** enabling AI agents 
 - **v4.0.0** (2025-10-29) - Modular pipeline architecture, production monitoring, golden baselines
 - **v3.0.0** (2025-09-16) - Modular pipeline architecture, file based playback
 
-[Unreleased]: https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/compare/v8.0.4...HEAD
+[Unreleased]: https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/compare/v8.0.5...HEAD
+[8.0.5]: https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/compare/v8.0.4...v8.0.5
 [8.0.4]: https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/compare/v8.0.3...v8.0.4
 [8.0.3]: https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/compare/v8.0.2...v8.0.3
 [8.0.2]: https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/compare/v8.0.1...v8.0.2

@@ -128,7 +128,7 @@ For end-user and operator documentation, see the parent [/docs](../) directory:
 
 ## 📅 Project Status
 
-- **Latest Stable Version:** 8.0.4 (after publication, otherwise 8.0.3)
+- **Latest Stable Version:** 8.0.5 (after publication, otherwise 8.0.4)
 - **Maintenance branch:** `release/7.7` for 7.7.x fixes (see the [roadmap](../ROADMAP.md))
 - **Active Branch:** `main` (feature branches → PR to `main`)
 - **Roadmap:** See [/docs/ROADMAP.md](../ROADMAP.md)
