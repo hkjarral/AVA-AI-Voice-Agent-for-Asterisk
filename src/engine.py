@@ -257,7 +257,12 @@ class _PipelineReplyStream:
                 stream_id = await asyncio.shield(starting)
             except asyncio.CancelledError:
                 self.withdrawn = True
-                await self._stop_stream(await starting)
+                undoing = asyncio.ensure_future(self._stop_when_started(starting))
+                give_up = asyncio.get_running_loop().time() + 5.0  # the end of the call waits for this
+                while not undoing.done() and (left := give_up - asyncio.get_running_loop().time()) > 0:
+                    with contextlib.suppress(asyncio.CancelledError):  # cancelled again: still stop the stream
+                        await asyncio.wait([undoing], timeout=left)
+                undoing.cancel()
                 raise
             if stream_id and not self._current():
                 await self._stop_stream(stream_id)
@@ -309,6 +314,9 @@ class _PipelineReplyStream:
         """Stop this reply only. Never another reply that is playing."""
         self.opening.cancel()
         await self._stop_stream(self.stream_id)
+
+    async def _stop_when_started(self, starting: asyncio.Future) -> None:
+        await self._stop_stream(await starting)
 
     async def _stop_stream(self, stream_id: Optional[str]) -> None:
         manager = self.engine.streaming_playback_manager

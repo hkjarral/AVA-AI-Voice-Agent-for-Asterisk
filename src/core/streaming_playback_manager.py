@@ -1012,6 +1012,8 @@ class StreamingPlaybackManager:
                 try:
                     # Wait for audio chunk with timeout
                     chunk = await asyncio.wait_for(audio_chunks.get(), timeout=fallback_timeout)
+                    if asyncio.current_task().cancelling():
+                        raise asyncio.CancelledError  # wait_for can swallow a stop that arrives with a chunk
 
                     if isinstance(chunk, _TransportBoundary):
                         await jitter_buffer.put(chunk)

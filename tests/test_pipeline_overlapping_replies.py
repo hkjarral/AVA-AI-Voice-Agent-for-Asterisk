@@ -286,6 +286,45 @@ async def test_reply_retired_while_its_stream_starts_leaves_nothing_behind(call,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("ticks", range(4))
+@pytest.mark.parametrize("ended_by", ["barge-in", "withdrawal"])
+async def test_reply_retired_during_startup_does_not_cut_off_the_next_one(call, ended_by, ticks):
+    engine, manager = call.engine, call.engine.streaming_playback_manager
+    release = asyncio.Event()
+    on_tts_start = manager.conversation_coordinator.on_tts_start
+
+    async def slow_start(*args):
+        result = await on_tts_start(*args)
+        await release.wait()
+        return result
+
+    async def reply(text):
+        stream = _PipelineReplyStream(engine, CALL, call.session, asyncio.Queue(maxsize=256), "mulaw", 8000)
+        await stream.put(await _TTS().synthesize(CALL, text, {}).__anext__())
+        return stream
+
+    manager.conversation_coordinator.on_tts_start = slow_start
+    retired = await reply("Sam is coming.")
+    await asyncio.sleep(0.05)
+    release.set()
+    for _ in range(ticks):
+        await asyncio.sleep(0)
+    if ended_by == "barge-in":
+        await engine._apply_barge_in_action(CALL, source="test", reason="test")
+    else:
+        await retired.stop()
+    following = await reply("Dinner is at seven.")
+    done = following.completion()
+    await following.put(None)
+    await following.opened()
+    # A producer left over from the retired reply would end this one when it times out.
+    producers = [task for task in asyncio.all_tasks() if task.get_coro().__name__ == "_stream_audio_loop"]
+    assert len(producers) == 1
+    assert await asyncio.wait_for(done, 6)
+    assert call.heard()[-1][0] == FIRST and call.heard()[-1][1] >= FIRST_FRAMES
+
+
+@pytest.mark.asyncio
 async def test_goodbye_that_waited_is_played_once_and_in_full(call, monkeypatch):
     again, ended = AsyncMock(return_value=True), AsyncMock(return_value=True)
     monkeypatch.setattr(call.engine, "_play_pipeline_completion_farewell", again)
