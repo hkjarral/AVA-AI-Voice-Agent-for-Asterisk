@@ -203,18 +203,21 @@ class _PipelinePlaybackInterrupted(RuntimeError):
 
 
 @contextlib.asynccontextmanager
-async def _pipeline_stream_turn(call_id: str, owner_check: Optional[Callable[[], bool]]):
+async def _pipeline_stream_turn(engine, call_id: str, owner_check: Optional[Callable[[], bool]]):
     """Wait for this speech's turn to open a stream. Speech whose owner has moved on leaves the queue at once."""
-    lock = _pipeline_stream_locks.setdefault(call_id, asyncio.Lock())
+    # One lock per live call: an entry goes once nobody holds or waits for it.
+    locks = engine.__dict__.setdefault("_pipeline_stream_locks", WeakValueDictionary())
+    lock = locks.setdefault(call_id, asyncio.Lock())
     acquiring = asyncio.ensure_future(lock.acquire())
     try:
         while not acquiring.done():
             if owner_check is not None and not owner_check():
                 raise _PipelinePlaybackInterrupted("The caller turn changed while waiting to speak")
             await asyncio.wait([acquiring], timeout=0.05)
+        acquiring.result()
         yield
     finally:
-        if acquiring.done() and not acquiring.cancelled():
+        if acquiring.done() and not acquiring.cancelled() and acquiring.exception() is None:
             lock.release()
         else:
             acquiring.cancel()
@@ -233,7 +236,7 @@ class _PipelineReplyStream:
         self.stream_id: Optional[str] = None
         self.withdrawn = False
         self.interruptions = int(getattr(session, "barge_in_count", 0) or 0)
-        lock = _pipeline_stream_locks.get(call_id)
+        lock = engine.__dict__.get("_pipeline_stream_locks", {}).get(call_id)
         self.waits = bool(lock and lock.locked()) or engine.streaming_playback_manager.is_stream_active(call_id)
         self.opening = asyncio.create_task(self._open(encoding, sample_rate))
         self.opening.add_done_callback(lambda task: task.cancelled() or task.exception())
@@ -246,7 +249,7 @@ class _PipelineReplyStream:
         )
 
     async def _open(self, encoding: str, sample_rate: int) -> str:
-        async with _pipeline_stream_turn(self.call_id, self._current):
+        async with _pipeline_stream_turn(self.engine, self.call_id, self._current):
             starting = asyncio.ensure_future(self.engine.streaming_playback_manager.start_streaming_playback(
                 self.call_id, self.queue, playback_type="pipeline-tts",
                 source_encoding=encoding, source_sample_rate=sample_rate,
@@ -611,8 +614,6 @@ _call_start_times = {}  # call_id -> timestamp
 
 # In-memory set to prevent duplicate cleanup (race condition guard)
 _cleanup_in_progress: set = set()  # call_ids currently being cleaned up
-# Pipeline speech opens its playback stream in the order it was requested, one per call at a time.
-_pipeline_stream_locks: WeakValueDictionary = WeakValueDictionary()
 # Event-driven live-status pushes wait this long so a burst of call events
 # collapses into one publish; the timer loop remains the heartbeat.
 _LIVE_STATUS_EVENT_DEBOUNCE_SECONDS = 0.25
@@ -10901,7 +10902,7 @@ class Engine:
         """
         stream_queue: asyncio.Queue = asyncio.Queue(maxsize=256)
         source_encoding, source_rate = self._pipeline_tts_source_format(pipeline)
-        async with _pipeline_stream_turn(call_id, owner_check):
+        async with _pipeline_stream_turn(self, call_id, owner_check):
             stream_id = await self.streaming_playback_manager.start_streaming_playback(
                 call_id,
                 stream_queue,
