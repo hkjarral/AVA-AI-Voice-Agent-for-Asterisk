@@ -106,3 +106,22 @@ it('retains a replacement session when an earlier identity lookup rejects before
     act(() => window.dispatchEvent(new StorageEvent('storage', {key:'token', newValue:'replacement-session'})));
     await screen.findByText('calls.read');
 });
+
+it.each([true, false, undefined, 'true'])('requires an explicit API Docs flag on the active session (%s)', async flag => {
+    function DocsAccess() {
+        const { apiDocsEnabled, isAuthenticated, logout } = useAuth();
+        return <button onClick={logout}>{isAuthenticated ? String(apiDocsEnabled) : 'signed out'}</button>;
+    }
+    localStorage.setItem('token', 'synthetic-session');
+    const me = vi.spyOn(axios, 'get').mockResolvedValue({
+        data: { username: 'admin', role: 'admin', capabilities: [], api_docs_enabled: flag },
+    });
+    try {
+        render(<AuthProvider><DocsAccess /></AuthProvider>);
+        fireEvent.click(await screen.findByText(String(flag === true)));
+        expect(screen.getByText('signed out')).toBeDefined();
+    } finally {
+        me.mockRestore();
+        localStorage.clear();
+    }
+});

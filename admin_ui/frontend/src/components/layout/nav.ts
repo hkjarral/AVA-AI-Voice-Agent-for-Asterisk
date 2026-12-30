@@ -7,7 +7,6 @@ import {
     Code,
     Coffee,
     Container,
-    ExternalLink,
     FileText,
     Globe,
     HardDrive,
@@ -27,12 +26,12 @@ import {
 } from 'lucide-react';
 import { KOFI_URL, SPONSORS_URL } from '../../config/donation';
 
-export type NavAccess = { isAdmin: boolean; capabilities: readonly string[] };
+export type NavAccess = { isAdmin: boolean; capabilities: readonly string[]; apiDocsEnabled?: boolean };
 export interface NavItem {
     label: string;
     path: string;
     icon: ComponentType<{className?: string; size?: number | string; 'aria-hidden'?: boolean | 'true' | 'false'}>;
-    required: 'admin' | 'public' | 'calls.read' | 'config.read';
+    required: 'admin' | 'public' | 'calls.read' | 'config.read' | 'apiDocs';
     external?: boolean;
     ariaLabel?: string;
     keywords?: string[];
@@ -86,13 +85,14 @@ export const NAV: NavGroup[] = [
  ]},
  {title:'Support',collapsible:false,items:[
   {label:'Help',path:'/help',icon:HelpCircle,required:'admin',keywords:['docs','faq']},
-  {label:'API Docs',path:'/docs',icon:ExternalLink,required:'public',external:true},
+  {label:'API Docs',path:'/reference/api',icon:Code,required:'apiDocs',keywords:['openapi','swagger']},
   {label:'Support on Ko-fi',path:KOFI_URL,icon:Coffee,required:'public',external:true,ariaLabel:'Support AVA on Ko-fi'},
   {label:'Sponsor',path:SPONSORS_URL,icon:Heart,required:'public',external:true,ariaLabel:'Sponsor AVA on GitHub'},
  ]},
 ];
 
 export function visibleItem(item: NavItem, access: NavAccess) {
+    if (item.required === 'apiDocs') return access.isAdmin && access.apiDocsEnabled === true;
     if (item.required === 'admin') return access.isAdmin;
     return access.isAdmin || item.required === 'public' || access.capabilities.includes(item.required);
 }
