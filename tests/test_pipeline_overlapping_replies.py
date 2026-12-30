@@ -398,3 +398,50 @@ async def test_long_queued_farewell_budget_uses_audio_and_is_bounded(call):
         assert reply.farewell_timeout() == 120
     finally:
         await reply.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call", [True], indirect=True)
+async def test_barge_in_during_queued_synthesis_keeps_only_caller_words(call, monkeypatch):
+    original = _TTS.synthesize
+    pending, release = asyncio.Event(), asyncio.Event()
+
+    async def hold_second(self, call_id, text, options):
+        if text == "Sam is coming.":
+            pending.set()
+            await release.wait()
+        async for chunk in original(self, call_id, text, options):
+            yield chunk
+
+    monkeypatch.setattr(_TTS, "synthesize", hold_second)
+    await call.start_first_reply()
+    words = "please save a message for Sam too"
+    call.say(words)
+    await asyncio.wait_for(pending.wait(), 2)
+    call.session.conversation_history.append({"role": "assistant", "content": "Concurrent announcement"})
+    await call.engine._apply_barge_in_action(CALL, source="test", reason="test")
+    release.set()
+    await call.until(lambda: call.in_history(words))
+    assert sum(m.get("content") == words for m in call.session.conversation_history) == 1
+    assert call.in_history("Concurrent announcement")
+    assert not call.in_history("Sam is coming.")
+    assert not call.tool.calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call", [True], indirect=True)
+async def test_simultaneous_openings_wait_even_before_lock_acquisition(call):
+    pending = set()
+    first, second = [
+        _PipelineReplyStream(call.engine, CALL, call.session, asyncio.Queue(), "mulaw", 8000,
+                             openings=pending)
+        for _ in range(2)
+    ]
+    try:
+        assert not first.waits and second.waits
+        assert pending == {first.opening, second.opening}
+    finally:
+        await first.stop()
+        await second.stop()
+        await asyncio.gather(first.opening, second.opening, return_exceptions=True)
+    assert not pending

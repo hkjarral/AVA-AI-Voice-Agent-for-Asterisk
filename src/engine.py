@@ -231,7 +231,8 @@ class _PipelineReplyStream:
     the call retires a reply that is still waiting.
     """
 
-    def __init__(self, engine, call_id: str, session, queue: asyncio.Queue, encoding: str, sample_rate: int):
+    def __init__(self, engine, call_id: str, session, queue: asyncio.Queue, encoding: str, sample_rate: int,
+                 *, openings: Optional[set[asyncio.Task]] = None):
         self.engine, self.call_id, self.session, self.queue = engine, call_id, session, queue
         self.stream_id: Optional[str] = None
         self.audio_bytes = 0
@@ -240,8 +241,15 @@ class _PipelineReplyStream:
         self.withdrawn = False
         self.interruptions = int(getattr(session, "barge_in_count", 0) or 0)
         lock = engine.__dict__.get("_pipeline_stream_locks", {}).get(call_id)
-        self.waits = bool(lock and lock.locked()) or engine.streaming_playback_manager.is_stream_active(call_id)
+        # Register before yielding. A sibling created in this same event-loop
+        # tick has not necessarily reached lock.acquire() yet.
+        self.waits = (any(not task.done() for task in openings or ())
+                      or bool(lock and lock.locked())
+                      or engine.streaming_playback_manager.is_stream_active(call_id))
         self.opening = asyncio.create_task(self._open(encoding, sample_rate))
+        if openings is not None:
+            openings.add(self.opening)
+            self.opening.add_done_callback(openings.discard)
         self.opening.add_done_callback(lambda task: task.cancelled() or task.exception())
 
     def _current(self) -> bool:
@@ -297,6 +305,8 @@ class _PipelineReplyStream:
             await self.opened()
 
     async def put(self, chunk: Optional[bytes]) -> None:
+        if not self._current():
+            raise _PipelinePlaybackInterrupted("The caller turn changed during synthesis")
         if chunk:
             self.audio_bytes += len(chunk)
         if not self.opening.done():
@@ -21539,9 +21549,9 @@ class Engine:
                         opening.cancel()
 
                 async def open_reply_stream(queue: asyncio.Queue, encoding: str, sample_rate: int) -> _PipelineReplyStream:
-                    reply = _PipelineReplyStream(self, call_id, session, queue, encoding, sample_rate)
-                    reply_openings.add(reply.opening)
-                    reply.opening.add_done_callback(reply_openings.discard)
+                    reply = _PipelineReplyStream(
+                        self, call_id, session, queue, encoding, sample_rate, openings=reply_openings,
+                    )
                     if not reply.waits:
                         await reply.opened()
                     return reply
@@ -21944,6 +21954,12 @@ class Engine:
                             if reply_stream is not None:
                                 with contextlib.suppress(Exception):
                                     await reply_stream.stop()
+                            # The transcript was consumed before synthesis. Preserve it
+                            # once without replaying the request or the abandoned speech.
+                            if (self.session_store.is_current_call(session)
+                                    and self._pipeline_output_allowed(call_id, session, stage="interrupted-reply-history")):
+                                append_history(session, "user", transcript_text)
+                                conversation_history = list(session.conversation_history)
                             return
                         except Exception:
                             logger.error(
@@ -21964,7 +21980,7 @@ class Engine:
                                     await tts_stream_task
                             try:
                                 self._assign_session_provider(session, old_provider_name)
-                                await self.session_store.upsert_call(session)
+                                await self.session_store.upsert_call(session, require_current=True)
                             except Exception:
                                 pass
 
