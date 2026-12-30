@@ -319,6 +319,7 @@ def include_admin_router(router, **kwargs):
     app.include_router(router, **kwargs)
 
 
+app.state.api_docs_enabled = _enable_api_docs
 if _enable_api_docs:
     from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html, get_swagger_ui_oauth2_redirect_html
 

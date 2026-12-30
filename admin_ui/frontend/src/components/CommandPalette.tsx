@@ -41,7 +41,7 @@ export default function CommandPalette() {
                     )
                     .map(item => ({ item, group: group.title }))
             ),
-        [access.isAdmin, access.capabilities, search]
+        [access.isAdmin, access.capabilities, access.apiDocsEnabled, search]
     );
     const ask =
         access.capabilities.includes('calls.read') &&

@@ -42,12 +42,14 @@ async def make_stream(monkeypatch, *, transport='audiosocket', kind='greeting',
                           audiosocket_conn_id='conn', external_media_id='rtp-leg')
     session.external_media_codec = fmt
     await store.upsert_call(session)
+    # get_binding returns the same ready connection until it is replaced.
+    binding = SimpleNamespace(codec=fmt, sample_rate=rate)
     manager = StreamingPlaybackManager(
         store, Mock(), streaming_config={
             'greeting_media_ready_delay_ms': delay, 'greeting_media_ready_timeout_ms': timeout,
             'provider_grace_ms': 0, 'attack_ms': 0, 'normalizer': {'enabled': False},
         }, audio_transport=transport,
-        websocket_server=SimpleNamespace(get_binding=lambda _call: SimpleNamespace(codec=fmt, sample_rate=rate)),
+        websocket_server=SimpleNamespace(get_binding=lambda _call: binding),
     )
     manager.audiosocket_format = fmt
     clock = SimpleNamespace(now=10.0)

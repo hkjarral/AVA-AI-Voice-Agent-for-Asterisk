@@ -29,7 +29,7 @@ Set these in `.env`:
 
 ### Admin API documentation
 
-The production Admin images disable Swagger, ReDoc and the full OpenAPI document by default. To enable them, set `ENABLE_API_DOCS=true` and recreate Admin UI. Requests to `/docs`, `/redoc` and `/openapi.json` require an administrator session. The scoped read API serves its own schema at `/api/v1/openapi.json`.
+The production Admin images disable Swagger, ReDoc and the full OpenAPI document by default. To enable them, set `ENABLE_API_DOCS=true` in the Admin container environment, recreate Admin UI and refresh the browser. Administrators can then open the [read-only API reference](ADMIN_UI_GUIDE.md#api-docs) in the sidebar or command palette. Requests to `/docs`, `/redoc` and `/openapi.json` require an administrator session. The scoped read API serves its own schema at `/api/v1/openapi.json`.
 
 ### Local transcription API
 

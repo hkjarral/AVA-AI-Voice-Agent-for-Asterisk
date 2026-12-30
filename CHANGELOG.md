@@ -22,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added the [Core caller identity contract](docs/contributing/references/ISSUE_977_CALLER_VERIFICATION_V1.md) and synthetic tests for permissions, expiry and isolation. Live calls are unchanged. Thanks to @olliemaller for the verification proposal ([#977](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/977)) and @ishaanxgupta for the identity and privacy design ([#1050](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/1050)).
 - Added private keypad PIN entry for that contract, with synthetic tests for dropped keys, interruption, timeout, transfer, hangup and restoring media. Live calls are unchanged ([#977](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/977)).
 
+### Fixed
+
+- Queue overlapping pipeline replies behind the active speaker and discard waiting speech on interruption or transfer. Roll back failed audio setup and avoid replaying a slow goodbye. Thanks to @olliemaller for the fix and overlap tests ([#1100](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/1100)).
+- Admin UI shows API Docs only to administrators when the server enables documentation. The sidebar and command palette now open a searchable, read-only reference using the current session.
+- On live calls Faster-Whisper now retries an unclear utterance once. Its default is up to five retries, which could delay a reply by many seconds. One-shot transcription is unchanged. Thanks to @olliemaller for the patch and measurements ([#1099](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/1099)).
+
 ## [8.0.4] - 2026-12-27
 
 ### Security
