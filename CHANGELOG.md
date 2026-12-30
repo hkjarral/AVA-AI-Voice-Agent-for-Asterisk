@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A pipeline reply that starts while the previous reply is still playing now plays after it. Before, the caller never heard the second reply, although the history recorded it as spoken. Tools still run without waiting.
+- On live calls Faster-Whisper now retries an unclear utterance once. Its default is up to five retries, which could delay a reply by many seconds. One-shot transcription is unchanged.
 
 ## [8.0.4] - 2026-12-27
 
