@@ -814,19 +814,21 @@ it('saves caller policy through the Tools document without changing tool permiss
     vi.mocked(axios.get).mockImplementation(async url => ({ data: url === '/api/agents'
         ? [{ slug: 'desk' }] : { tools: [{ name: 'lamp', description: 'Light' }] } }));
     render(<ToolsPage />);
-    fireEvent.click(await screen.findByText('Caller verification'));
-    const enabled = await screen.findByLabelText('Allow verification when connected');
+    const summary = await screen.findByText('Caller verification');
+    const panel = within(summary.closest('details')!);
+    fireEvent.click(summary);
+    const enabled = await panel.findByLabelText('Allow verification when connected');
     expect(enabled).not.toBeChecked();
-    expect(screen.getByText(/No live verifier/)).toBeVisible();
+    expect(panel.getByText(/No live verifier/)).toBeVisible();
     fireEvent.click(enabled);
-    fireEvent.click(screen.getByLabelText(/Allow callers to enroll/));
-    await screen.findByRole('option', { name: 'desk' });
+    fireEvent.click(panel.getByLabelText(/Allow callers to enroll/));
+    await panel.findByRole('option', { name: 'desk' });
     for (const [label, value] of [['Global requirement', 'either'], ['Agent restriction', 'desk'],
         ['Agent method', 'pin'], ['Tool restriction', 'lamp'], ['Tool method', 'external'],
         ['Challenge timeout', '15']]) {
-        fireEvent.change(screen.getByLabelText(label), { target: { value } });
+        fireEvent.change(panel.getByLabelText(label), { target: { value } });
     }
-    expect(screen.getByText('Protected actions blocked')).toBeVisible();
+    expect(panel.getByText('Protected actions blocked')).toBeVisible();
     expectNoConfigurationWrites();
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => expect(postedConfig()).toMatchObject({
