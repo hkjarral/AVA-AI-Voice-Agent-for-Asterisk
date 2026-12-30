@@ -631,20 +631,6 @@ class StreamingPlaybackManager:
             except Exception:
                 jb_chunks = 10
             jitter_buffer = asyncio.Queue(maxsize=jb_chunks)
-            self.jitter_buffers[call_id] = jitter_buffer
-            
-            # 🧠 Initialize adaptive streaming components
-            stream_characterizer = StreamCharacterizer()
-            adaptive_controller = AdaptiveBufferController(intelligent_buffer_ms)
-            
-            # Store adaptive components for this stream
-            if not hasattr(self, 'adaptive_controllers'):
-                self.adaptive_controllers = {}
-            if not hasattr(self, 'stream_characterizers'):
-                self.stream_characterizers = {}
-            
-            self.adaptive_controllers[call_id] = adaptive_controller
-            self.stream_characterizers[call_id] = stream_characterizer
             # 🧠 Use intelligent buffer instead of legacy heuristics
             # Convert intelligent_buffer_ms to chunks
             min_start_chunks = max(1, int(math.ceil(intelligent_buffer_ms / chunk_ms)))
@@ -712,54 +698,6 @@ class StreamingPlaybackManager:
             except Exception:
                 pass
 
-            # Mark streaming active in session (metrics are aggregate; updated after stream registration)
-            if session:
-                session.streaming_started = True
-                session.current_stream_id = stream_id
-                await self.session_store.upsert_call(session)
-            
-            # Set TTS gating before starting stream
-            # Skip gating for full agent providers that handle turn-taking internally
-            # These providers have server-side VAD and don't need client-side audio gating
-            # NOTE: google_live is intentionally EXCLUDED — it lacks server-side echo cancellation,
-            # so engine-side gating is required to prevent echoed model audio from confusing its VAD.
-            provider_name = getattr(session, 'provider_name', None) if session else None
-            provider_kind = getattr(session, 'provider_kind', None) if session else None
-            provider_kind = provider_kind or provider_name
-            skip_gating = provider_kind in FULL_AGENT_KINDS_WITH_NATIVE_TTS_GATING
-            
-            gating_success = True
-            if skip_gating:
-                logger.debug("Skipping TTS gating for full agent provider",
-                           call_id=call_id,
-                           provider=provider_name,
-                           stream_id=stream_id)
-            elif self.conversation_coordinator:
-                gating_success = await self.conversation_coordinator.on_tts_start(call_id, stream_id)
-            else:
-                gating_success = await self.session_store.set_gating_token(call_id, stream_id)
-
-            if not gating_success:
-                logger.error("Failed to start streaming gating",
-                           call_id=call_id,
-                           stream_id=stream_id)
-                return None
-            
-            # Start streaming task
-            streaming_task = asyncio.create_task(
-                self._stream_audio_loop(call_id, stream_id, audio_chunks, jitter_buffer)
-            )
-            
-            # Start pacer (consumer) task to drain jitter buffer independently of producer
-            pacer_task = asyncio.create_task(
-                self._pacer_loop(call_id, stream_id, jitter_buffer, call_chunk_ms)
-            )
-            # Start keepalive task
-            keepalive_task = asyncio.create_task(
-                self._keepalive_loop(call_id, stream_id)
-            )
-            self.keepalive_tasks[call_id] = keepalive_task
-            
             src_encoding = self._canonicalize_encoding(source_encoding) or "slin16"
             try:
                 src_rate = int(source_sample_rate) if source_sample_rate is not None else self.sample_rate
@@ -807,7 +745,7 @@ class StreamingPlaybackManager:
             # ExternalMedia/RTP remains channel-owned and uses the codec ARI
             # negotiated for that specific media channel.
             if self.audio_transport == "externalmedia":
-                session = await self.session_store.get_by_call_id(call_id)
+                # Use the session already acquired for this stream.
                 if session and hasattr(session, 'external_media_codec') and session.external_media_codec:
                     transport_format = session.external_media_codec
                     logger.debug(
@@ -863,7 +801,6 @@ class StreamingPlaybackManager:
                     resolved_target_rate,
                 )
 
-            self._resample_states[call_id] = None
             # Store stream info
             try:
                 idle_cutoff_ticks = max(
@@ -878,7 +815,7 @@ class StreamingPlaybackManager:
             self._ensure_call_tap_buffers(call_id, resolved_target_rate)
 
             rec = getattr(session, 'stage_events', None)
-            self.active_streams[call_id] = {
+            info = {
                 'stream_id': stream_id,
                 'audio_source_queue': audio_chunks,
                 'segment_gate_epoch': 0,
@@ -887,9 +824,6 @@ class StreamingPlaybackManager:
                 'pending_stage': rec.pending_audio(
                     stage_purpose or {"pipeline-tts": "model_reply", "pipeline-tts-greeting": "greeting"}.get(playback_type)
                 ) if rec else None,
-                'streaming_task': streaming_task,
-                'pacer_task': pacer_task,
-                'keepalive_task': keepalive_task,
                 'start_time': time.time(),
                 'seg_start_ts': time.time(),
                 'chunks_sent': 0,
@@ -931,6 +865,83 @@ class StreamingPlaybackManager:
                 'last_real_emit_ts': None,
                 'last_emit_was_filler': False,
             }
+            # Set TTS gating before starting stream
+            # Skip gating for full agent providers that handle turn-taking internally
+            # These providers have server-side VAD and don't need client-side audio gating
+            # NOTE: google_live is intentionally EXCLUDED — it lacks server-side echo cancellation,
+            # so engine-side gating is required to prevent echoed model audio from confusing its VAD.
+            provider_name = getattr(session, 'provider_name', None) if session else None
+            provider_kind = getattr(session, 'provider_kind', None) if session else None
+            provider_kind = provider_kind or provider_name
+            skip_gating = provider_kind in FULL_AGENT_KINDS_WITH_NATIVE_TTS_GATING
+
+            # Do not publish per-call buffers or launch a producer before all
+            # awaits succeed. A cancelled start has no producer to undo gating.
+            registered = False
+            try:
+                session.streaming_started = True
+                session.current_stream_id = stream_id
+                await self.session_store.upsert_call(session)
+                if not skip_gating:
+                    if self.conversation_coordinator:
+                        gated = await self.conversation_coordinator.on_tts_start(call_id, stream_id)
+                    else:
+                        gated = await self.session_store.set_gating_token(call_id, stream_id)
+                    if not gated:
+                        logger.error("Failed to start streaming gating", call_id=call_id, stream_id=stream_id)
+                        return None
+                if (source_owner_check is not None and not source_owner_check()
+                        or session.current_stream_id != stream_id or call_id in self.active_streams):
+                    return None
+                if self.audio_transport == "websocket" and self.websocket_server.get_binding(call_id) is not binding:
+                    return None
+                registered = True
+            finally:
+                if not registered:
+                    if session.current_stream_id == stream_id:
+                        session.current_stream_id = None
+                        session.streaming_started = False
+                    if not skip_gating and stream_id in session.tts_tokens:
+                        if self.conversation_coordinator:
+                            await self.conversation_coordinator.on_tts_end(
+                                call_id, stream_id, "startup-aborted", expected_session=session,
+                            )
+                        else:
+                            await self.session_store.clear_gating_token(
+                                call_id, stream_id, expected_session=session,
+                            )
+
+            self.jitter_buffers[call_id] = jitter_buffer
+
+            # 🧠 Initialize adaptive streaming components
+            stream_characterizer = StreamCharacterizer()
+            adaptive_controller = AdaptiveBufferController(intelligent_buffer_ms)
+
+            # Store adaptive components for this stream
+            if not hasattr(self, 'adaptive_controllers'):
+                self.adaptive_controllers = {}
+            if not hasattr(self, 'stream_characterizers'):
+                self.stream_characterizers = {}
+
+            self.adaptive_controllers[call_id] = adaptive_controller
+            self.stream_characterizers[call_id] = stream_characterizer
+            self._resample_states[call_id] = None
+            # Start streaming task
+            streaming_task = asyncio.create_task(
+                self._stream_audio_loop(call_id, stream_id, audio_chunks, jitter_buffer)
+            )
+
+            # Start pacer (consumer) task to drain jitter buffer independently of producer
+            pacer_task = asyncio.create_task(
+                self._pacer_loop(call_id, stream_id, jitter_buffer, call_chunk_ms)
+            )
+            # Start keepalive task
+            keepalive_task = asyncio.create_task(
+                self._keepalive_loop(call_id, stream_id)
+            )
+            self.keepalive_tasks[call_id] = keepalive_task
+            info.update(streaming_task=streaming_task, pacer_task=pacer_task, keepalive_task=keepalive_task)
+            self.active_streams[call_id] = info
             self._startup_ready[call_id] = bool(initial_startup_ready)
             self._attach_greeting_media_guard(session, self.active_streams[call_id])
             try:

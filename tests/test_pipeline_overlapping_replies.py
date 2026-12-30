@@ -335,3 +335,66 @@ async def test_goodbye_that_waited_is_played_once_and_in_full(call, monkeypatch)
     await call.until(lambda: ended.await_count)
     assert call.heard()[0][1] >= FIRST_FRAMES and call.heard()[1][1] >= 190
     again.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", ["cancel", "reject", "error"])
+async def test_rtp_startup_rollback_before_registration(call, monkeypatch, end):
+    engine = call.engine
+    manager = engine.streaming_playback_manager
+    manager.audio_transport = "externalmedia"
+    coordinator = manager.conversation_coordinator
+    original = coordinator.on_tts_start
+    gated = asyncio.Event()
+
+    async def blocked(*args):
+        assert await original(*args)
+        gated.set()
+        if end == "cancel":
+            await asyncio.Event().wait()
+        if end == "error":
+            raise RuntimeError("setup failed")
+        return False
+
+    monkeypatch.setattr(coordinator, "on_tts_start", blocked)
+    reply = _PipelineReplyStream(engine, CALL, call.session, asyncio.Queue(), "mulaw", 8000)
+    await asyncio.wait_for(gated.wait(), 2)
+    if end == "cancel":
+        await reply.stop()
+    await asyncio.wait([reply.opening], timeout=6)
+    assert reply.opening.done()
+    assert not call.session.tts_tokens and call.session.audio_capture_enabled
+    assert not call.session.streaming_started and call.session.current_stream_id is None
+    for resources in (manager.active_streams, manager.keepalive_tasks, manager.jitter_buffers,
+                      getattr(manager, "adaptive_controllers", {}), getattr(manager, "stream_characterizers", {})):
+        assert CALL not in resources
+    assert not call.heard()
+
+
+@pytest.mark.asyncio
+async def test_slow_goodbye_still_playing_is_never_replayed(call, monkeypatch):
+    again, ended = AsyncMock(return_value=True), AsyncMock(return_value=True)
+    monkeypatch.setattr(call.engine, "_play_pipeline_completion_farewell", again)
+    monkeypatch.setattr(call.engine, "_terminate_call_after_audio", ended)
+    # Accelerate the deadline independently of the pacer.
+    monkeypatch.setattr(_PipelineReplyStream, "farewell_timeout", lambda self: 0.15)
+    await call.start_first_reply()
+    call.say("no thank you that is all for today")
+    await call.until(lambda: ended.await_count)
+    assert call.engine.streaming_playback_manager.is_stream_active(CALL)
+    again.assert_not_awaited()
+    assert ended.await_args.kwargs["audio_drain_confirmed"] is False
+    assert not ended.await_args.kwargs.get("audio_already_drained")
+
+
+@pytest.mark.asyncio
+async def test_long_queued_farewell_budget_uses_audio_and_is_bounded(call):
+    await call.start_first_reply()
+    reply = _PipelineReplyStream(call.engine, CALL, call.session, asyncio.Queue(), "mulaw", 8000)
+    try:
+        await reply.put(bytes(8000 * 35))
+        assert 35 < reply.farewell_timeout() < 45
+        await reply.put(bytes(8000 * 120))
+        assert reply.farewell_timeout() == 120
+    finally:
+        await reply.stop()

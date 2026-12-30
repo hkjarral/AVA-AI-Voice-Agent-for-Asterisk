@@ -234,6 +234,9 @@ class _PipelineReplyStream:
     def __init__(self, engine, call_id: str, session, queue: asyncio.Queue, encoding: str, sample_rate: int):
         self.engine, self.call_id, self.session, self.queue = engine, call_id, session, queue
         self.stream_id: Optional[str] = None
+        self.audio_bytes = 0
+        width = 1 if encoding.lower() in ("mulaw", "ulaw", "alaw", "g711_ulaw", "g711_alaw", "pcmu", "pcma") else 2
+        self.bytes_per_second = max(1, sample_rate) * width
         self.withdrawn = False
         self.interruptions = int(getattr(session, "barge_in_count", 0) or 0)
         lock = engine.__dict__.get("_pipeline_stream_locks", {}).get(call_id)
@@ -255,17 +258,20 @@ class _PipelineReplyStream:
                 source_encoding=encoding, source_sample_rate=sample_rate,
                 reuse_existing=False, source_owner_check=self._current,
             ))
-            # A start cut off halfway would leave the caller muted, so let it finish and then stop the stream.
+            # Isolate startup rollback from repeated cancellation of the runner.
             try:
                 stream_id = await asyncio.shield(starting)
             except asyncio.CancelledError:
                 self.withdrawn = True
+                if not starting.done():
+                    starting.cancel()
                 undoing = asyncio.ensure_future(self._stop_when_started(starting))
                 give_up = asyncio.get_running_loop().time() + 5.0  # the end of the call waits for this
                 while not undoing.done() and (left := give_up - asyncio.get_running_loop().time()) > 0:
                     with contextlib.suppress(asyncio.CancelledError):  # cancelled again: still stop the stream
                         await asyncio.wait([undoing], timeout=left)
-                undoing.cancel()
+                # Never cascade a second cancellation into the gate rollback.
+                undoing.add_done_callback(lambda task: task.cancelled() or task.exception())
                 raise
             if stream_id and not self._current():
                 await self._stop_stream(stream_id)
@@ -291,6 +297,8 @@ class _PipelineReplyStream:
             await self.opened()
 
     async def put(self, chunk: Optional[bytes]) -> None:
+        if chunk:
+            self.audio_bytes += len(chunk)
         if not self.opening.done():
             try:
                 self.queue.put_nowait(chunk)
@@ -298,6 +306,11 @@ class _PipelineReplyStream:
             except asyncio.QueueFull:
                 pass
         await self.engine._put_pipeline_stream_chunk(self.call_id, await self.opened(), self.queue, chunk)
+
+    def farewell_timeout(self) -> float:
+        # Include queued audio and a little drain time. Completion, not this
+        # estimate, establishes whether the transport finished successfully.
+        return min(120.0, 3.0 + self.audio_bytes / self.bytes_per_second)
 
     def completion(self) -> asyncio.Future:
         """True once this reply has played in full. Call before its end-of-segment sentinel."""
@@ -22504,11 +22517,9 @@ class Engine:
                             except Exception:
                                 logger.error("Pipeline streaming playback failed; falling back to file playback", call_id=call_id, exc_info=True)
                                 if reply_stream is not None:
-                                    reply_stream.opening.cancel()  # its words are played from a file instead
-                                try:
-                                    await self.streaming_playback_manager.stop_streaming_playback(call_id)
-                                except Exception:
-                                    logger.debug("Pipeline stop_streaming_playback failed", call_id=call_id, exc_info=True)
+                                    # A failed queued synthesis cannot stop the preceding speaker.
+                                    with contextlib.suppress(Exception):
+                                        await reply_stream.stop()
                                 # Fall back to file-based playback using existing behavior
                                 try:
                                     tts_bytes = bytearray()
@@ -22525,7 +22536,7 @@ class Engine:
                                                 except Exception:
                                                     pass
                                             tts_bytes.extend(tts_chunk)
-                                    if tts_bytes:
+                                    if tts_bytes and not self.streaming_playback_manager.is_stream_active(call_id):
                                         tts_bytes = self._pipeline_audio_for_file_playback(pipeline.tts_options, bytes(tts_bytes))
                                         playback_id = await self.playback_manager.play_audio(call_id, tts_bytes, "pipeline-tts")
                                         reply_stream_completion = None
@@ -22699,11 +22710,16 @@ class Engine:
                                      and result.get("next_step") == "hangup" and played_text
                                      and is_spoken_farewell(played_text, farewell, hangup_policy))
                             if reuse and completion is not None:
-                                # The duration estimate is not evidence of successful output.
-                                # A goodbye that had to wait has only just started, so give it time to play.
-                                waited = reply_stream is not None and reply_stream.waits
-                                done, _ = await asyncio.wait([completion], timeout=30.0 if waited else 3.0)
-                                reuse = bool(done and not completion.cancelled() and completion.result())
+                                timeout = reply_stream.farewell_timeout() if reply_stream else 3.0
+                                done, _ = await asyncio.wait([completion], timeout=timeout)
+                                if done:
+                                    reuse = not completion.cancelled() and completion.result()
+                                else:
+                                    # A slow, still-owned stream may already be audible.
+                                    # Let terminal drain finish it without replaying the text.
+                                    reuse = bool(reply_stream and reply_stream.stream_id and
+                                                 self.streaming_playback_manager.is_stream_active(
+                                                     call_id, reply_stream.stream_id))
                             if reuse:
                                 # Wait for quiet, but only a dedicated PlaybackFinished
                                 # event can attest to the entire farewell in Call History.
