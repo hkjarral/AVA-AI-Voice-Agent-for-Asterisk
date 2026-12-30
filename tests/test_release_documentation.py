@@ -56,6 +56,11 @@ def test_new_contributors_have_matching_profile_badges_and_credit():
         entries = [line for line in credits.splitlines() if f'alt="{login}"' in line]
         assert len(entries) == 1
         assert all(f"/{ref})" in entries[0] for ref in refs)
+    # The profile and PR are unavailable. Keep the original author's merged commit reachable.
+    for page in (readme, credits):
+        badge = next(line for line in page.splitlines() if 'alt="theluckystrike contributor badge"' in line)
+        assert "Michael (theluckystrike)" in badge
+        assert "/commit/9576c996f05c452a486cce1ad3e6b0f80f2e3496" in badge
     rows = re.findall(r'<td\b', readme)
     credited_rows = re.findall(r'^\| <img ', credits, flags=re.MULTILINE)
     assert len(rows) == len(credited_rows)
