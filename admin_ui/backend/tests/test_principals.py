@@ -266,3 +266,18 @@ def test_previous_names_and_passwords_continue_to_sign_in_without_new_account_va
         db.execute('UPDATE accounts SET username=?,username_key=?,password_hash=? WHERE id=?',('Résumé','résumé',auth.get_password_hash('old'),acc.id))
     token=login(client,'Résumé','old')
     assert client.get('/api/auth/me',headers=bearer(token)).json()['username']=='Résumé'
+
+
+@pytest.mark.parametrize("enabled", [None, False, True])
+def test_api_docs_visibility_is_bound_to_server_and_admin_session(site, enabled):
+    client, store = site
+    if enabled is not None:
+        client.app.state.api_docs_enabled = enabled
+    store.create("reader", "fixture-user", "viewer")
+    store.create("operator", "fixture-user", "admin")
+    for username, password in [("admin", "legacy-fixture"), ("operator", "fixture-user"), ("reader", "fixture-user")]:
+        response = client.get("/api/auth/me", headers=bearer(login(client, username, password)))
+        assert response.status_code == 200
+        info = response.json()
+        assert info["api_docs_enabled"] is (enabled is True and username != "reader")
+        assert set(info) == set(auth.User.model_fields) | {"api_docs_enabled"}

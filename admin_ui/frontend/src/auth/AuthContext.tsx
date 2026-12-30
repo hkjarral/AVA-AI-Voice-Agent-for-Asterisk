@@ -18,6 +18,7 @@ interface User {
     disabled?: boolean;
     is_recovery?: boolean;
     role: 'admin' | 'viewer';
+    api_docs_enabled?: boolean;
     capabilities: string[];
 }
 
@@ -25,6 +26,7 @@ interface AuthContextType {
     user: User | null;
     token: string | null;
     isAdmin: boolean;
+    apiDocsEnabled: boolean;
     hadExistingSession: boolean;
     hadNavigationPreferences: boolean;
     capabilities: string[];
@@ -219,7 +221,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }, []);
 
     return (
-        <AuthContext.Provider value={{ user, token, hadExistingSession, hadNavigationPreferences, isAdmin: user?.role === 'admin', capabilities: user?.capabilities ?? [], login, logout, changePassword, isAuthenticated: !!user, loading, mustChangePassword, recoveryPasswordChanged }}>
+        <AuthContext.Provider value={{ user, token, hadExistingSession, hadNavigationPreferences, isAdmin: user?.role === 'admin',
+            apiDocsEnabled: user?.api_docs_enabled === true,
+            capabilities: user?.capabilities ?? [], login, logout, changePassword, isAuthenticated: !!user, loading, mustChangePassword, recoveryPasswordChanged }}>
             {children}
         </AuthContext.Provider>
     );

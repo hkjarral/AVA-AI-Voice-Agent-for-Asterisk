@@ -7,26 +7,21 @@ Asterisk AI Voice Agent exposes two HTTP API services:
 
 ---
 
-## Interactive API Documentation
+## Admin API documentation
 
-The Admin UI Backend provides **OpenAPI 3.0** documentation via Swagger UI and ReDoc.
+Production Admin images set `ENABLE_API_DOCS=false`. To enable documentation, set `ENABLE_API_DOCS=true` in the Admin container environment, recreate Admin UI and refresh the browser. Source runs default to enabled when the variable is absent.
 
-| URL | Description |
-|-----|-------------|
-| `http://<host>:3003/docs` | **Swagger UI** — Interactive API explorer with "Try it out" |
-| `http://<host>:3003/redoc` | **ReDoc** — Clean, readable API reference |
-| `http://<host>:3003/openapi.json` | **OpenAPI spec** — Import into Postman, Insomnia, or SDK generators |
+Administrators can open **Support → API Docs** at `/reference/api` for a searchable, read-only reference. It fetches the schema using the current session. The sidebar, command palette and page require an administrator and an explicit `api_docs_enabled` flag from `/api/auth/me`.
 
-### Disabling API Docs in Production
+The following endpoints require an administrator bearer header. Direct browser navigation does not supply the Admin UI header. When disabled, all three return HTTP 404.
 
-For security-hardened deployments, you can disable API documentation endpoints by setting:
+| Endpoint | Response |
+|---|---|
+| `/docs` | Swagger UI HTML |
+| `/redoc` | ReDoc HTML |
+| `/openapi.json` | Full OpenAPI schema |
 
-```bash
-# In .env file
-ENABLE_API_DOCS=false
-```
-
-When disabled, `/docs`, `/redoc`, and `/openapi.json` will return 404. Default is `true` (enabled).
+This setting does not change the Help browser or the scoped read API schema at `/api/v1/openapi.json`.
 
 ### Authentication
 

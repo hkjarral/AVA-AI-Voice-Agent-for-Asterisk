@@ -8,6 +8,7 @@ import AppShell from './AppShell';
 import axios from 'axios';
 vi.mock('axios');
 import { NAV } from './nav';
+import { canVisitPage } from '../../auth/pageAccess';
 import snapshot from './nav.snapshot.json';
 const access = vi.hoisted(() => ({
     user: { username: 'fixture', role: 'admin' },
@@ -18,6 +19,7 @@ const access = vi.hoisted(() => ({
         );
     },
     isAdmin: true,
+    apiDocsEnabled: false,
     capabilities: ['calls.read', 'config.read'],
     logout: vi.fn(),
 }));
@@ -41,6 +43,7 @@ beforeEach(() => {
     mobile = false;
     access.hadExistingSession = false;
     access.isAdmin = true;
+    access.apiDocsEnabled = false;
     access.capabilities = ['calls.read', 'config.read'];
     vi.stubGlobal('matchMedia', (q: string) => ({
         matches: mobile && q.includes('767'),
@@ -51,7 +54,9 @@ beforeEach(() => {
 it('keeps historical destinations directly linked or covered by explicit compatibility routes', () => {
     const compatibility = ['/wizard', '/llm', '/barge-in', '/mcp', '/asterisk'];
     for (const entry of snapshot) {
-        expect(NAV.some(group => group.items.some(item => item.path === entry.path)) || compatibility.includes(entry.path)).toBe(true);
+        // The old external Swagger link requires an Authorization header a new tab cannot send.
+        const path = entry.path === '/docs' ? '/reference/api' : entry.path;
+        expect(NAV.some(group => group.items.some(item => item.path === path)) || compatibility.includes(path)).toBe(true);
     }
 });
 it('fresh preferences survive remounts and active ancestors always open', async () => {
@@ -139,4 +144,26 @@ it('lets a submitted Home prompt use the same drawer and call API as a typed que
 it('offers Knowledge under Configuration with the configuration read grant',()=>{
     expect(NAV.find(group=>group.title==='Configuration')?.items).toContainEqual(
         expect.objectContaining({path:'/knowledge',label:'Knowledge',required:'config.read'}));
+});
+
+it.each([
+    [true, true, true],
+    [true, false, false],
+    [false, true, false],
+    [false, false, false],
+])('gates API Docs in navigation, search and direct routes (admin=%s, enabled=%s)', async (admin, enabled, visible) => {
+    access.isAdmin = admin;
+    access.apiDocsEnabled = enabled;
+    const user = userEvent.setup();
+    mount();
+    const link = screen.queryByRole('link', { name: 'API Docs' });
+    expect(Boolean(link)).toBe(visible);
+    if (link) expect(link).toHaveAttribute('href', '/reference/api');
+    expect(Boolean(screen.queryByRole('link', { name: 'Help' }))).toBe(admin);
+    expect(canVisitPage('/reference/api', access)).toBe(visible);
+    expect(canVisitPage('/REFERENCE/API/', access)).toBe(visible);
+    await user.click(screen.getByRole('button', { name: 'Search or ask AVA' }));
+    await user.type(screen.getByRole('textbox', { name: 'Search or ask AVA' }), 'swagger');
+    expect(Boolean(screen.queryByRole('button', { name: /API Docs/ }))).toBe(visible);
+    expect(within(screen.getByRole('dialog')).queryByRole('link', { name: /API Docs/ })).toBeNull();
 });

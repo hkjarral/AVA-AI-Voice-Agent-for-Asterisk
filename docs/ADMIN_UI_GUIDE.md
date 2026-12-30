@@ -73,6 +73,12 @@ and Save affects new calls. See [inbound inactivity fallback](AGENTS.md#inbound-
 
 ## Pages Overview
 
+### API Docs
+
+When [API documentation is enabled](ENVIRONMENT_VARIABLES.md), administrators can open **Support → API Docs** or search for **API Docs** in the command palette. Search by HTTP method, path, summary or schema name. Expand an entry to inspect its OpenAPI definition. The page is read-only and uses your signed-in session.
+
+Production images disable API documentation by default. The link stays hidden for viewers and when the server omits the setting. **Help** remains available to administrators independently.
+
 ### Dashboard
 
 The dashboard shows a live system topology with:

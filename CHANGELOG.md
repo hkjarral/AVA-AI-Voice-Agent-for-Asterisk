@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Admin UI shows API Docs only to administrators when the server enables documentation. The sidebar and command palette now open a searchable, read-only reference using the current session.
 - On live calls Faster-Whisper now retries an unclear utterance once. Its default is up to five retries, which could delay a reply by many seconds. One-shot transcription is unchanged.
 
 ## [8.0.4] - 2026-12-27
