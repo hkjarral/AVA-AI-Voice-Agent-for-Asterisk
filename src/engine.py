@@ -22531,12 +22531,12 @@ class Engine:
                                         await reply_stream.stop()
                                 return
                             except Exception:
-                                logger.error("Pipeline streaming playback failed; falling back to file playback", call_id=call_id, exc_info=True)
+                                logger.error("Pipeline streaming playback failed; retrying synthesis", call_id=call_id, exc_info=True)
                                 if reply_stream is not None:
                                     # A failed queued synthesis cannot stop the preceding speaker.
                                     with contextlib.suppress(Exception):
                                         await reply_stream.stop()
-                                # Fall back to file-based playback using existing behavior
+                                # Retry synthesis once. Keep the original format until we know who owns playback.
                                 try:
                                     tts_bytes = bytearray()
                                     first_tts_ts = None
@@ -22552,13 +22552,37 @@ class Engine:
                                                 except Exception:
                                                     pass
                                             tts_bytes.extend(tts_chunk)
-                                    if tts_bytes and not self.streaming_playback_manager.is_stream_active(call_id):
+                                    if tts_bytes and not continuation_current("retry-synthesis"):
+                                        return
+                                    if tts_bytes and (
+                                        (reply_stream is not None and reply_stream.waits)
+                                        or self.streaming_playback_manager.is_stream_active(call_id)
+                                        or any(not opening.done() for opening in reply_openings)
+                                    ):
+                                        # File playback would talk over the earlier reply. The
+                                        # recovered audio needs a new queue and its own drain.
+                                        reply_stream = await open_reply_stream(
+                                            asyncio.Queue(maxsize=256), tts_encoding, tts_rate,
+                                        )
+                                        await reply_stream.put(bytes(tts_bytes))
+                                        reply_stream_completion = reply_stream.completion() if may_hangup else None
+                                        await reply_stream.put(None)
+                                        playback_id = reply_stream.stream_id or call_id
+                                        reply_audio_started = True
+                                    elif tts_bytes:
                                         tts_bytes = self._pipeline_audio_for_file_playback(pipeline.tts_options, bytes(tts_bytes))
                                         playback_id = await self.playback_manager.play_audio(call_id, tts_bytes, "pipeline-tts")
                                         reply_stream_completion = None
                                         reply_audio_started = bool(playback_id)
+                                except _PipelinePlaybackInterrupted:
+                                    if reply_stream is not None:
+                                        await reply_stream.stop()
+                                    return
                                 except Exception:
-                                    logger.debug("Pipeline file-playback fallback failed", call_id=call_id, exc_info=True)
+                                    if reply_stream is not None:
+                                        with contextlib.suppress(Exception):
+                                            await reply_stream.stop()
+                                    logger.debug("Pipeline synthesis retry failed", call_id=call_id, exc_info=True)
                                     if not tool_calls:
                                         return
                             finally:

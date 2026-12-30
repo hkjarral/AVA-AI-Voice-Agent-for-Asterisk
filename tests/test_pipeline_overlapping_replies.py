@@ -290,11 +290,12 @@ async def test_reply_retired_while_its_stream_starts_leaves_nothing_behind(call,
 @pytest.mark.parametrize("ended_by", ["barge-in", "withdrawal"])
 async def test_reply_retired_during_startup_does_not_cut_off_the_next_one(call, ended_by, ticks):
     engine, manager = call.engine, call.engine.streaming_playback_manager
-    release = asyncio.Event()
+    gated, release = asyncio.Event(), asyncio.Event()
     on_tts_start = manager.conversation_coordinator.on_tts_start
 
     async def slow_start(*args):
         result = await on_tts_start(*args)
+        gated.set()
         await release.wait()
         return result
 
@@ -305,7 +306,7 @@ async def test_reply_retired_during_startup_does_not_cut_off_the_next_one(call, 
 
     manager.conversation_coordinator.on_tts_start = slow_start
     retired = await reply("Sam is coming.")
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(gated.wait(), 2)
     release.set()
     for _ in range(ticks):
         await asyncio.sleep(0)
@@ -445,3 +446,46 @@ async def test_simultaneous_openings_wait_even_before_lock_acquisition(call):
         await second.stop()
         await asyncio.gather(first.opening, second.opening, return_exceptions=True)
     assert not pending
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call", [False], indirect=True)
+@pytest.mark.parametrize("interrupt", [False, True])
+async def test_serial_retry_queues_recovered_audio_behind_the_first_reply(call, monkeypatch, interrupt):
+    original = _TTS.synthesize
+    retry, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    attempts = []
+
+    async def fail_once(self, call_id, text, options):
+        if text == "Sam is coming.":
+            attempts.append(text)
+            if len(attempts) == 1:
+                raise RuntimeError("synthetic TTS failure")
+            retry.set()
+            await release.wait()
+        async for chunk in original(self, call_id, text, options):
+            yield chunk
+        if text == "Sam is coming.":
+            finished.set()
+
+    files = AsyncMock(return_value="unexpected")
+    monkeypatch.setattr(call.engine.playback_manager, "play_audio", files)
+    monkeypatch.setattr(_TTS, "synthesize", fail_once)
+    await call.start_first_reply()
+    call.say("and who is coming to dinner tonight")
+    await asyncio.wait_for(retry.wait(), 2)
+    assert call.engine.streaming_playback_manager.is_stream_active(CALL)
+    if interrupt:
+        await call.engine._apply_barge_in_action(CALL, source="test", reason="test")
+    release.set()
+    await asyncio.wait_for(finished.wait(), 2)
+    if not interrupt:
+        await call.until(lambda: call.heard()[-1][0] == SECOND and call.heard()[-1][1] >= 20)
+        assert call.heard()[0][1] >= FIRST_FRAMES
+        assert [number for number, _ in call.heard()] == [FIRST, SECOND]
+    else:
+        call.say("please save a message for Sam")
+        await call.until(lambda: call.heard()[-1][0] == SAVED)
+        assert [number for number, _ in call.heard()] == [FIRST, SAVED]
+    assert len(attempts) == 2
+    files.assert_not_awaited()
