@@ -888,7 +888,7 @@ def test_requirement_source_failure_matches_admin_unchecked_result(monkeypatch,t
     assert cli['observations']['config_agents']['reason']==expected
 
 
-@pytest.mark.parametrize('patch', ['8.0.2', '8.0.3', '8.0.4'])
+@pytest.mark.parametrize('patch', ['8.0.2', '8.0.3', '8.0.4', '8.0.5'])
 @pytest.mark.parametrize('state', ['pass', 'unknown'])
 def test_cli_checks_manifest_against_patch_tree(monkeypatch,tmp_path,patch,state):
     manifest = patch if state == 'pass' else '8.0.0'

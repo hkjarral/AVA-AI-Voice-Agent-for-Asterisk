@@ -9,7 +9,7 @@ main revision. CI success does not exempt preexisting alerts. All open CodeQL
 high/critical alerts on main block by default.
 
 ```bash
-python3 scripts/check_release_codeql.py --release v8.0.4 --sha "$(git rev-parse HEAD)"
+python3 scripts/check_release_codeql.py --release v8.0.5 --sha "$(git rev-parse HEAD)"
 ```
 
 The authenticated `gh` session requires read access to code scanning. The gate
@@ -24,7 +24,7 @@ JSON file outside the repository. Use the reviewed release, commit, alert number
 
 ```json
 {
-  "release": "v8.0.4",
+  "release": "v8.0.5",
   "sha": "<40-character-main-SHA>",
   "acceptances": [
     {"number": 123, "maintainer": "<login>", "reason": "<specific reviewed rationale>"}
@@ -65,7 +65,7 @@ read access, run the following example with the proposed and previous versions.
 Keep the output private and outside the checkout.
 
 ~~~sh
-python3 -m scripts.maintainer_report release --target 8.0.4 --previous 8.0.3
+python3 -m scripts.maintainer_report release --target 8.0.5 --previous 8.0.4
 ~~~
 
 The report links squash PRs, lists exact push attempts and job outcomes, runs

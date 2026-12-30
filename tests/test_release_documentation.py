@@ -37,16 +37,18 @@ def test_new_release_guides_have_resolvable_local_links(relative):
 def test_new_contributors_have_matching_profile_badges_and_credit():
     readme = (ROOT / "README.md").read_text()
     credits = (ROOT / "CONTRIBUTORS.md").read_text()
-    for login in ("gudge25", "pcbeingused33", "nemesistms", "mohamed-younis-eg", "Anandb71", "phloya", "olliemaller", "lucamancusodev", "abaichuan1017", "Andrew-Engelbrecht", "jjaroztegi", "ibewackofreak", "lucivan212", "comedianhhh", "LauraGPT"):
+    for login in ("gudge25", "ishaanxgupta", "pcbeingused33", "nemesistms", "mohamed-younis-eg", "Anandb71", "phloya", "olliemaller", "lucamancusodev", "abaichuan1017", "Andrew-Engelbrecht", "jjaroztegi", "ibewackofreak", "lucivan212", "comedianhhh", "LauraGPT"):
         assert f'href="https://github.com/{login}"' in readme
         assert f'src="https://github.com/{login}.png"' in readme
         assert f"(https://github.com/{login})" in credits
     for login, refs in {
         "Anandb71": ("pull/1005", "pull/1040"),
         "phloya": ("issues/979",),
-        "gudge25": ("issues/1095",),
         "olliemaller": ("pull/1029", "pull/1038", "pull/1047", "pull/1048", "pull/1051",
-                        "pull/1054", "pull/1055", "pull/1056", "pull/1070", "pull/976", "pull/1075"),
+                        "pull/1054", "pull/1055", "pull/1056", "pull/1070", "pull/976", "pull/1075",
+                        "pull/1085", "pull/1086", "pull/1099", "pull/1100", "pull/1103", "issues/977"),
+        "ishaanxgupta": ("pull/1050",),
+        "gudge25": ("issues/1095", "pull/1097"),
         "pcbeingused33": ("pull/1039", "pull/1060", "pull/1061", "pull/1064"),
         "nemesistms": ("pull/1049", "pull/1055", "issues/995", "pull/1067"),
         "mohamed-younis-eg": ("issues/1052", "pull/1053"),
@@ -54,6 +56,11 @@ def test_new_contributors_have_matching_profile_badges_and_credit():
         entries = [line for line in credits.splitlines() if f'alt="{login}"' in line]
         assert len(entries) == 1
         assert all(f"/{ref})" in entries[0] for ref in refs)
+    # The profile and PR are unavailable. Keep the original author's merged commit reachable.
+    for page in (readme, credits):
+        badge = next(line for line in page.splitlines() if 'alt="theluckystrike contributor badge"' in line)
+        assert "Michael (theluckystrike)" in badge
+        assert "/commit/9576c996f05c452a486cce1ad3e6b0f80f2e3496" in badge
     rows = re.findall(r'<td\b', readme)
     credited_rows = re.findall(r'^\| <img ', credits, flags=re.MULTILINE)
     assert len(rows) == len(credited_rows)

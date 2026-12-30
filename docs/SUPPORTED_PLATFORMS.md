@@ -15,7 +15,7 @@ For new installations prioritize the following x86_64 Linux combinations.
 
 | Target host | PBX use | Evidence and outstanding checks |
 |---|---|---|
-| Debian 12 | Primary FreePBX 17 target | The [8.0 matrix](baselines/golden/v8.0.0-validation-matrix.md) records a FreePBX 17 upgrade and provider calls, including a failed hybrid path. Verify the exact OS and candidate for each run. |
+| Debian 12 | Primary FreePBX 17 target | The [8.0.5 candidate](baselines/golden/v8.0.5-validation-matrix.md) passed four WebSocket calls on Debian 12.15 with FreePBX 17.0.35 and Asterisk 20.20.1. The [8.0 matrix](baselines/golden/v8.0.0-validation-matrix.md) records a FreePBX 17 upgrade and provider calls, including a failed hybrid path. Verify the exact OS and candidate for each run. |
 | Ubuntu 24.04 LTS | Standalone Asterisk or AVA connected to a separate PBX | Host detection fixture only. Fresh install, upgrade and call qualification pending. |
 | RHEL 9 | Standalone Asterisk or AVA connected to a separate PBX | Host detection fixture only. Preinstall [Docker Engine for RHEL](https://docs.docker.com/engine/install/rhel/) and Compose v2. Verify SELinux, mounts, permissions, upgrade and media on a real host. |
 
