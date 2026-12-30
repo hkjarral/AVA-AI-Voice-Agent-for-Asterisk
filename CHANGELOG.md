@@ -23,8 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Queue overlapping pipeline replies behind the active speaker and discard waiting speech on interruption or transfer. Roll back failed audio setup and avoid replaying a slow goodbye. Thanks to @olliemaller for the fix and overlap tests ([#1100](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/1100)).
 - Admin UI shows API Docs only to administrators when the server enables documentation. The sidebar and command palette now open a searchable, read-only reference using the current session.
-- On live calls Faster-Whisper now retries an unclear utterance once. Its default is up to five retries, which could delay a reply by many seconds. One-shot transcription is unchanged.
+- On live calls Faster-Whisper now retries an unclear utterance once. Its default is up to five retries, which could delay a reply by many seconds. One-shot transcription is unchanged. Thanks to @olliemaller for the patch and measurements ([#1099](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/1099)).
 
 ## [8.0.4] - 2026-12-27
 

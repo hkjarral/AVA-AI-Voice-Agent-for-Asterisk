@@ -408,3 +408,25 @@ async def test_rtp_converts_before_packetization_and_preserves_matching_g711(cod
     assert len(frame) == mgr._frame_size_bytes("call") == 160
     info.update(source_encoding=codec, source_sample_rate=8000)
     assert await mgr._process_audio_chunk("call", frame) == frame
+
+
+@pytest.mark.asyncio
+async def test_replaced_websocket_during_gating_cannot_inherit_old_reply(monkeypatch):
+    mgr, server, store = manager()
+    mgr.active_streams.clear()
+    session = CallSession(call_id="call", caller_channel_id="call", provider_name="pipeline")
+    await store.upsert_call(session)
+    original = store.set_gating_token
+
+    async def reconnect(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        server.binding = SimpleNamespace(codec="ulaw", sample_rate=8000)
+        return result
+
+    monkeypatch.setattr(store, "set_gating_token", reconnect)
+    source = asyncio.Queue()
+    await source.put(bytes(160))
+    assert await mgr.start_streaming_playback("call", source, reuse_existing=False) is None
+    assert not mgr.active_streams and not session.tts_tokens
+    assert session.audio_capture_enabled and session.current_stream_id is None
+    server.send_audio.assert_not_awaited()
