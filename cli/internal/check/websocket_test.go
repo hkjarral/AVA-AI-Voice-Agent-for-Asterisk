@@ -23,7 +23,7 @@ func TestWebSocketAdvertiseCheckUsesConfiguredSecretAndHonorsLocalAuthOptOut(t *
 	cfg.WebSocketMedia.AdvertiseHost = "127.0.0.1"
 	cfg.WebSocketMedia.AuthRequired = true
 	cfg.WebSocketMedia.PasswordEnv = "CUSTOM_MEDIA_PASSWORD"
-	env := &envSummary{AsteriskHost: "127.0.0.1"}
+	env := &envSummary{AsteriskHost: "127.0.0.1", ARILocal: true}
 	container := &containerInspect{}
 	missing := runner.checkAdvertiseHosts(cfg, env, container)
 	if missing.Status != StatusWarn || !strings.Contains(missing.Details, "CUSTOM_MEDIA_PASSWORD") {
@@ -60,16 +60,5 @@ func TestWebSocketTransportCompatibilityAcceptsEveryWireCodec(t *testing.T) {
 				t.Fatalf("valid WebSocket codec rejected: %+v", result)
 			}
 		})
-	}
-}
-
-func TestARIPlacementAdvisory(t *testing.T) {
-	cfg := &configSummary{AudioTransport: "externalmedia"}
-	cfg.ExternalMedia.RTPHost = "127.0.0.1"
-	for host, want := range map[string]Status{"::1": StatusPass, "LOCALHOST.": StatusPass, "192.0.2.1": StatusWarn} {
-		result := new(Runner).checkAdvertiseHosts(cfg, &envSummary{AsteriskHost: host}, &containerInspect{})
-		if result.Status != want {
-			t.Errorf("host %q: got %v, want %v", host, result.Status, want)
-		}
 	}
 }

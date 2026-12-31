@@ -2,7 +2,6 @@ package health
 
 import (
 	"fmt"
-	"github.com/hkjarral/ava-ai-voice-agent-for-asterisk/cli/internal/aritopology"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -555,7 +554,7 @@ func (c *Checker) checkNetwork() Check {
 	}
 
 	var networkMode string
-	if aritopology.Local(ariHost) {
+	if ariHost == "127.0.0.1" || ariHost == "localhost" {
 		networkMode = "host network (localhost)"
 	} else if strings.Contains(ariHost, ".") {
 		networkMode = fmt.Sprintf("remote host (%s)", ariHost)

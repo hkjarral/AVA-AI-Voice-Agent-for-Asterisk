@@ -60,7 +60,7 @@ authenticated editors; they use managed secret files, not new plaintext env keys
 
 - `ASTERISK_HOST` sets the IP or hostname that AVA uses to reach ARI. For verified HTTPS, keep the name on the certificate.
   If AVA and Asterisk share a host and network namespace, you can map that name to loopback in `/etc/hosts` (for example, `127.0.0.1 pbx.example`).
-  Check the mapping on the CLI host and inside both the engine and Admin containers. Admin and CLI recognize a custom name as local only when its hosts-file entries and resolved addresses are all loopback. DNS alone does not establish local placement.
+  Check the mapping inside both the engine and Admin containers. The CLI checks from inside the engine, independently of the host running the CLI. Admin and CLI recognize a custom name as local only when its hosts-file entries and resolved addresses are all loopback. DNS alone does not establish local placement.
   This affects the status display, wizard defaults and CLI diagnostics. It does not authorize automatic PBX edits. Confirm the deployment topology before saving media settings.
 - `ASTERISK_ARI_PORT`: ARI port (default `8088`).
 - `ASTERISK_ARI_SCHEME`: `http` (default) or `https`. Use `https` when ARI is behind TLS / for WSS.
