@@ -2,7 +2,7 @@ websockets==17.4
 vosk==0.3.45
 llama-cpp-python==0.3.38
 piper-tts==1.2.0
-numpy==1.26.4
+numpy==2.5.5
 sherpa-onnx==1.13.4
 faster-whisper==1.2.1
 # Preserve the existing Requests pin in both Whisper image profiles.
