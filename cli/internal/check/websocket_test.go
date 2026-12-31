@@ -23,7 +23,7 @@ func TestWebSocketAdvertiseCheckUsesConfiguredSecretAndHonorsLocalAuthOptOut(t *
 	cfg.WebSocketMedia.AdvertiseHost = "127.0.0.1"
 	cfg.WebSocketMedia.AuthRequired = true
 	cfg.WebSocketMedia.PasswordEnv = "CUSTOM_MEDIA_PASSWORD"
-	env := &envSummary{AsteriskHost: "127.0.0.1"}
+	env := &envSummary{AsteriskHost: "127.0.0.1", ARILocal: true}
 	container := &containerInspect{}
 	missing := runner.checkAdvertiseHosts(cfg, env, container)
 	if missing.Status != StatusWarn || !strings.Contains(missing.Details, "CUSTOM_MEDIA_PASSWORD") {

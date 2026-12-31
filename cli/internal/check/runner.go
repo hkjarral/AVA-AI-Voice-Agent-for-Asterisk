@@ -2,6 +2,7 @@ package check
 
 import (
 	"bytes"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -807,6 +808,7 @@ print(json.dumps(out))
 }
 
 type envSummary struct {
+	ARILocal                     bool   `json:"ari_local"`
 	AsteriskHost                 string `json:"ASTERISK_HOST"`
 	AsteriskARIPort              string `json:"ASTERISK_ARI_PORT"`
 	AsteriskARIScheme            string `json:"ASTERISK_ARI_SCHEME"`
@@ -827,8 +829,14 @@ func websocketPasswordEnv(cfg *configSummary) string {
 	return "ASTERISK_MEDIA_WS_PASSWORD"
 }
 
-func (r *Runner) readEnvSummary(cfg *configSummary) (*envSummary, Item) {
-	script := `
+// Run in ai_engine. Even with host networking, the CLI and container can
+// have different hosts files and resolvers.
+//
+//go:embed ari_topology.py
+var topologyProbe string
+
+func envProbeScript(cfg *configSummary) string {
+	script := topologyProbe + `
 import json, os
 
 keys = [
@@ -846,13 +854,17 @@ keys = [
 ]
 
 out = {k: (os.getenv(k, "") or "") for k in keys}
+out["ari_local"] = local_ari(out["ASTERISK_HOST"])
 out["ASTERISK_MEDIA_WS_SECRET_PRESENT"] = bool(os.getenv(__MEDIA_PASSWORD_ENV__, "").strip())
 print(json.dumps(out))
 `
 	passwordEnv := websocketPasswordEnv(cfg)
 	encodedEnv, _ := json.Marshal(passwordEnv)
-	script = strings.Replace(script, "__MEDIA_PASSWORD_ENV__", string(encodedEnv), 1)
-	raw, err := r.dockerExecPython(script)
+	return strings.Replace(script, "__MEDIA_PASSWORD_ENV__", string(encodedEnv), 1)
+}
+
+func (r *Runner) readEnvSummary(cfg *configSummary) (*envSummary, Item) {
+	raw, err := r.dockerExecPython(envProbeScript(cfg))
 	if err != nil {
 		return nil, Item{Name: "Env", Status: StatusWarn, Message: "cannot read env from container", Details: err.Error()}
 	}
@@ -869,7 +881,7 @@ print(json.dumps(out))
 		"CALL_HISTORY_DB_PATH=" + emptyTo(env.CallHistoryDBPath, "(unset)"),
 		"EXTERNAL_MEDIA_ADVERTISE_HOST=" + emptyTo(env.ExternalAdvertiseHost, "(unset)"),
 		"AUDIOSOCKET_ADVERTISE_HOST=" + emptyTo(env.AudioSocketAdvertiseHost, "(unset)"),
-		passwordEnv + "=" + map[bool]string{true: "present", false: "missing"}[env.AsteriskMediaWSSecretPresent],
+		websocketPasswordEnv(cfg) + "=" + map[bool]string{true: "present", false: "missing"}[env.AsteriskMediaWSSecretPresent],
 		"LOCAL_WS_URL=" + emptyTo(env.LocalWSURL, "(unset)"),
 	}
 	return &env, Item{Name: "Env", Status: StatusPass, Message: "loaded (values redacted by design)", Details: strings.Join(details, "\n")}
@@ -958,10 +970,9 @@ func (r *Runner) checkAdvertiseHosts(cfg *configSummary, env *envSummary, ci *co
 	var notes []string
 	var remediation []string
 
-	ariHost := strings.TrimSpace(env.AsteriskHost)
 	networkMode := strings.TrimSpace(ci.HostConfig.NetworkMode)
 
-	isLocalARI := ariHost == "" || ariHost == "127.0.0.1" || ariHost == "localhost"
+	isLocalARI := env.ARILocal
 	if !isLocalARI && strings.ToLower(networkMode) != "host" {
 		if strings.TrimSpace(env.ExternalAdvertiseHost) == "" && strings.ToLower(strings.TrimSpace(cfg.AudioTransport)) == "externalmedia" {
 			notes = append(notes, "EXTERNAL_MEDIA_ADVERTISE_HOST is not set (recommended for NAT/remote Asterisk)")

@@ -462,3 +462,22 @@ def test_wizard_google_discovery_only_replaces_unpinned_developer_default(instal
         assert actual == (default if pinned or vertex else legacy)
         if pinned:
             assert yaml.safe_load(local.read_text())["providers"]["google_live"]["llm_model"] == default
+
+
+def test_pinned_ari_name_round_trips_with_verified_tls(install, monkeypatch):
+    from services import ari_topology
+    client, root = install
+    monkeypatch.setattr(ari_topology, "_pinned_loopback", lambda host: host == "pbx.example")
+    cfg = setup(deployment_topology="same_host", audio_transport="externalmedia",
+                asterisk_host="pbx.example", asterisk_scheme="https",
+                asterisk_port=8089, asterisk_ssl_verify=True)
+    assert client.post("/wizard/save", json=cfg).status_code == 200
+    loaded = client.get("/wizard/load-config").json()
+    assert loaded["deployment_topology"] == "same_host"
+    assert loaded["asterisk_host"] == "pbx.example"
+    assert loaded["asterisk_ssl_verify"] is True
+    assert loaded["media_advertise_host"] == "127.0.0.1"
+    local = yaml.safe_load((root / "config/ai-agent.local.yaml").read_text())
+    assert local["external_media"]["allowed_remote_hosts"] == ["127.0.0.1"]
+    monkeypatch.setattr(ari_topology, "_pinned_loopback", lambda host: False)
+    assert client.get("/wizard/load-config").json()["deployment_topology"] == "remote"

@@ -352,3 +352,31 @@ async def test_app_registration_disproval_preserved(monkeypatch):
     assert result["live"]["app_registered"] is False
     assert "_app_registration_checked" not in result["live"]
     assert result["live"]["ari_reachable"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scheme,final_header", [("https", "close"), ("http", "keep-alive")])
+async def test_probe_closes_only_final_tls_request(monkeypatch, scheme, final_header):
+    import httpx
+
+    seen = []
+
+    def reply(request):
+        seen.append((request.url.path, request.headers["connection"]))
+        return httpx.Response(200, json={
+            "/ari/asterisk/info": {"system": {"version": "20"}},
+            "/ari/asterisk/modules": [],
+            "/ari/applications": [{"name": "fixture"}],
+        }[request.url.path])
+
+    def transport(**options):
+        assert options == {"verify": True, "retries": 2}
+        return httpx.MockTransport(reply)
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", transport)
+    settings = dict(host="pbx.example", scheme=scheme, port=8089, username="u", password="p", ssl_verify=True)
+    live = dict(ari_reachable=False, modules={}, app_name="fixture", app_registered=False)
+    await system._probe_asterisk_ari(settings, live)
+    assert seen == [("/ari/asterisk/info", "keep-alive"), ("/ari/asterisk/modules", "keep-alive"),
+                    ("/ari/applications", final_header)]
+    assert live["ari_reachable"] and live["app_registered"]

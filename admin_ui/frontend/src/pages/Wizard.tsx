@@ -156,7 +156,9 @@ const Wizard = () => {
     };
 
     // Check if hostname is being used (requires server IP for RTP security)
-    const isUsingHostname = !isIPAddress(config.asterisk_host) && config.asterisk_host !== 'localhost';
+    const needsRemoteRtpAddress = config.deployment_topology !== 'same_host' &&
+        config.audio_transport === 'externalmedia' && !isIPAddress(config.asterisk_host) &&
+        config.asterisk_host !== 'localhost';
 
     const [loadError, setLoadError] = useState(false);
     const [savedConnection, setSavedConnection] = useState<string | null>(null);
@@ -820,7 +822,7 @@ const Wizard = () => {
                 missing.push('AVA media IPv4 address reachable from Asterisk');
             }
             // Require server IP when using hostname (for RTP security)
-            if (isUsingHostname && config.audio_transport === 'externalmedia' && !config.asterisk_server_ip) {
+            if (needsRemoteRtpAddress && !config.asterisk_server_ip) {
                 missing.push('Asterisk Server IP (required when using hostname)');
             }
 
@@ -830,7 +832,7 @@ const Wizard = () => {
             }
 
             // Validate server IP format if provided
-            if (config.asterisk_server_ip && !isIPAddress(config.asterisk_server_ip)) {
+            if (config.deployment_topology !== 'same_host' && config.asterisk_server_ip && !isIPAddress(config.asterisk_server_ip)) {
                 showToast('Asterisk Server IP must be a valid IP address (e.g., 192.168.1.100)', 'error');
                 return;
             }
@@ -2737,9 +2739,9 @@ const Wizard = () => {
                                     <>
                                         <strong>Asterisk Host</strong> — IP or hostname where Asterisk is reachable from the AI engine.
                                         <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                            <li>Use <code>127.0.0.1</code> when Asterisk runs on the same host</li>
+                                            <li>For a local PBX, use <code>127.0.0.1</code> or a certificate hostname mapped to loopback</li>
                                             <li>Use the LAN IP for a remote PBX</li>
-                                            <li>If you enter a hostname, you'll be asked for the server IP separately (for RTP)</li>
+                                            <li>For remote RTP with a hostname, also enter the PBX IP address</li>
                                         </ul>
                                     </>
                                 }
@@ -2853,7 +2855,7 @@ const Wizard = () => {
                         </div>
 
                         {/* Show Server IP field when using hostname for RTP security */}
-                        {isUsingHostname && config.audio_transport === 'externalmedia' && (
+                        {needsRemoteRtpAddress && (
                             <div className="p-4 rounded-md border border-yellow-500/50 bg-yellow-500/10">
                                 <div className="flex items-start gap-2 mb-3">
                                     <AlertTriangle className="w-5 h-5 text-yellow-500 mt-0.5" />
