@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Admin asks Asterisk to close HTTPS after the last ARI status request to prevent repeated `SSL_shutdown()` errors during normal polling.
+- Admin status, setup and CLI diagnostics recognize local PBXs using certificate hostnames pinned to loopback. The setup wizard only asks for a separate RTP address for remote hostnames.
+
 ## [8.0.5] - 2026-12-30
 
 ### Changed

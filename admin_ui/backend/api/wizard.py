@@ -3,6 +3,7 @@ import docker
 import logging
 import copy
 from fastapi import APIRouter, HTTPException
+from services.ari_topology import is_local_ari
 from services.private_inputs import PrivateInputRoute
 from pydantic import BaseModel
 import httpx
@@ -844,7 +845,7 @@ async def load_existing_config():
             config["provider"] = target
         transport = yaml_config.get("audio_transport", "audiosocket")
         config["audio_transport"] = transport
-        config["deployment_topology"] = "same_host" if config.get("asterisk_host", "127.0.0.1") in {"localhost", "127.0.0.1", "::1"} else "remote"
+        config["deployment_topology"] = "same_host" if await is_local_ari(config.get("asterisk_host") or "127.0.0.1") else "remote"
         media = yaml_config.get("audiosocket" if transport == "audiosocket" else "external_media") or {}
         advertise_key = "AUDIOSOCKET_ADVERTISE_HOST" if transport == "audiosocket" else "EXTERNAL_MEDIA_ADVERTISE_HOST"
         config["media_advertise_host"] = env_values.get(advertise_key) or media.get("advertise_host") or ""

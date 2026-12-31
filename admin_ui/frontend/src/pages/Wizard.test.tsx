@@ -32,6 +32,27 @@ describe('Fresh setup journey', () => {
         }));
         vi.mocked(axios.post).mockResolvedValue({ data: { valid: true, status: 'success' } });
     });
+    it('only asks for the RTP address of a remote PBX when using a hostname', async () => {
+        render(<MemoryRouter><Wizard /></MemoryRouter>);
+        await waitFor(() => expect(axios.get).toHaveBeenCalledWith('/api/wizard/load-config'));
+        fireEvent.click(screen.getByText('Next'));
+        fireEvent.click(screen.getByText('Next'));
+        await screen.findByText('Set');
+        fireEvent.click(screen.getByText('Next'));
+        const topology = await screen.findByLabelText('Deployment topology');
+        fireEvent.change(screen.getByDisplayValue('127.0.0.1'), { target: { value: 'pbx.example' } });
+        fireEvent.change(screen.getByLabelText('Audio transport'), { target: { value: 'externalmedia' } });
+        expect(screen.queryByText('Remote Asterisk Detected')).not.toBeInTheDocument();
+        fireEvent.change(topology, { target: { value: 'remote' } });
+        expect(screen.getByText('Remote Asterisk Detected')).toBeInTheDocument();
+        fireEvent.change(topology, { target: { value: 'same_host' } });
+        fireEvent.click(screen.getByText('Finish Setup'));
+        expect(await screen.findByText('Configuration saved')).toBeTruthy();
+        expect(axios.post).toHaveBeenCalledWith('/api/wizard/save', expect.objectContaining({
+            deployment_topology: 'same_host', asterisk_host: 'pbx.example', audio_transport: 'externalmedia',
+        }));
+    });
+
     it('validates a key, saves the selected topology, then offers engine start and first-call instructions', async () => {
         render(<MemoryRouter><Wizard /></MemoryRouter>);
         await waitFor(() => expect(axios.get).toHaveBeenCalledWith('/api/wizard/load-config'));

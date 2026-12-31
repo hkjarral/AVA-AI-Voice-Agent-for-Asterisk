@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hkjarral/ava-ai-voice-agent-for-asterisk/cli/internal/aritopology"
 	"github.com/hkjarral/ava-ai-voice-agent-for-asterisk/cli/internal/composehint"
 	"os"
 	"os/exec"
@@ -961,7 +962,7 @@ func (r *Runner) checkAdvertiseHosts(cfg *configSummary, env *envSummary, ci *co
 	ariHost := strings.TrimSpace(env.AsteriskHost)
 	networkMode := strings.TrimSpace(ci.HostConfig.NetworkMode)
 
-	isLocalARI := ariHost == "" || ariHost == "127.0.0.1" || ariHost == "localhost"
+	isLocalARI := aritopology.Local(ariHost)
 	if !isLocalARI && strings.ToLower(networkMode) != "host" {
 		if strings.TrimSpace(env.ExternalAdvertiseHost) == "" && strings.ToLower(strings.TrimSpace(cfg.AudioTransport)) == "externalmedia" {
 			notes = append(notes, "EXTERNAL_MEDIA_ADVERTISE_HOST is not set (recommended for NAT/remote Asterisk)")

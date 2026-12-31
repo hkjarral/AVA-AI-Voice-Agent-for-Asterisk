@@ -62,3 +62,14 @@ func TestWebSocketTransportCompatibilityAcceptsEveryWireCodec(t *testing.T) {
 		})
 	}
 }
+
+func TestARIPlacementAdvisory(t *testing.T) {
+	cfg := &configSummary{AudioTransport: "externalmedia"}
+	cfg.ExternalMedia.RTPHost = "127.0.0.1"
+	for host, want := range map[string]Status{"::1": StatusPass, "LOCALHOST.": StatusPass, "192.0.2.1": StatusWarn} {
+		result := new(Runner).checkAdvertiseHosts(cfg, &envSummary{AsteriskHost: host}, &containerInspect{})
+		if result.Status != want {
+			t.Errorf("host %q: got %v, want %v", host, result.Status, want)
+		}
+	}
+}

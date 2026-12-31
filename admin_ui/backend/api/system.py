@@ -23,6 +23,7 @@ import tempfile
 import time
 import uuid
 import yaml
+from services.ari_topology import is_local_ari
 from services.env_writes import upsert_env_vars
 from services.update_build_retry import RetryBinding
 
@@ -8927,6 +8928,10 @@ async def _probe_asterisk_ari(settings: dict, live: dict) -> None:
 
             # 3. App registration check
             try:
+                # Let Asterisk close TLS after the final response. Otherwise
+                # tearing down the HTTPX pool can produce SSL_shutdown errors.
+                if settings["scheme"] == "https":
+                    client.headers["Connection"] = "close"
                 resp = await client.get(f"{base_url}/ari/applications", auth=auth)
                 if resp.status_code == 200:
                     apps = resp.json()
@@ -8969,7 +8974,7 @@ async def asterisk_status():
     host = settings["host"]
 
     # Determine mode
-    mode = "local" if host in ("127.0.0.1", "localhost", "", "::1") else "remote"
+    mode = "local" if await is_local_ari(host) else "remote"
 
     # --- Read preflight manifest ---
     manifest = None
