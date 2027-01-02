@@ -353,6 +353,8 @@ and [Ko-fi](https://ko-fi.com/asteriskaivoiceagent) support compatibility testin
 maintenance, and release infrastructure.
 [Book a consultation](https://meetify.com/aava1) for dedicated help.
 
+Need professional installation, troubleshooting, integrations or managed support? [Explore AVA services by Jugaar](https://jugaar.llc/ava-support?utm_source=github&utm_medium=referral&utm_campaign=ava_readme).
+
 <a id="star-history"></a>
 
 [Product Hunt](https://www.producthunt.com/products/ava-ai-voice-agent-for-asterisk) ·
