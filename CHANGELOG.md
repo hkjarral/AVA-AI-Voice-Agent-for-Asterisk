@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added a [caller PIN store](docs/contributing/references/ISSUE_977_CALLER_PIN_STORE_V1.md) with durable limits, reset and restore detection, covered by synthetic tests ([#977](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/977)). Nothing uses it yet and live calls are unchanged. Configuration downloads refuse its files.
 - Google Live Agents can now [hint which languages callers speak](docs/Provider-Google-Setup.md#caller-transcription-language-hints) on the Developer API. Automatic detection remains the default. Thanks to @gudge25 for the report, design and Ukrainian call test ([#1095](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/1095)).
 - Added [caller verification rules](docs/Caller-Verification.md) in Tools and a synthetic preference enrollment flow for #977. Protected actions stay blocked without a verifier. Thanks to @olliemaller for the verification design and keypad work and @ishaanxgupta for the memory contract.
 - Added a provider-neutral caller memory contract and synthetic tests for consent, identity, tenant isolation and concurrent calls. No live integration or settings. Thanks to @ishaanxgupta ([#1050](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/pull/1050)).

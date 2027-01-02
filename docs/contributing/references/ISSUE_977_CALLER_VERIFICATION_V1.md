@@ -105,6 +105,7 @@ Please claim one piece on #977 and confirm ownership before starting.
 
 - Maintainers coordinate the Core contract, dispatch enforcement and external
   verifier. Private keypad entry needs a separate media and recording review.
+- Admin owns the [caller PIN store](ISSUE_977_CALLER_PIN_STORE_V1.md), its limits and reset.
 - Keep #1050 independent. The later [memory adapter](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/issues/997)
   maps only a current verified identity using tenant, subject and the explicit
   `pin` or `external` trust value. Never release waiting writes on a stale reply.
